@@ -587,6 +587,11 @@ fn link_urls(runs: &[Run]) -> Vec<Option<&str>> {
 /// and so does the space in front of it: a space is not a run of its own, and one
 /// dropped between two runs is the difference between `is two` and `istwo`.
 ///
+/// A word is the characters between two spaces, not the run they arrived in: a
+/// styled word, a link and a swept one all arrive in pieces, and a piece is not a
+/// word. Grouping them back is what keeps a highlight -- one run per character, and
+/// so not one word among them -- from wrapping in the middle of a word.
+///
 /// Columns, not characters: a wide glyph is two of the width it takes up, and a
 /// line counted in characters draws past the edge it was wrapped to. Everything
 /// here that measures a word measures it in columns for that reason.
@@ -596,88 +601,130 @@ fn wrap_runs(runs: &[Run], urls: &[Option<&str>], width: usize) -> Vec<Wrapped> 
     if runs.is_empty() {
         return vec![Wrapped { runs: Vec::new(), links: Vec::new() }];
     }
-    let mut out: Vec<Wrapped> = Vec::new();
-    let mut line: Vec<Run> = Vec::new();
-    let mut links: Vec<(usize, usize, String)> = Vec::new();
-    let mut used = 0usize;
-    // How many spaces have been seen and not yet put anywhere. They are written
-    // in front of the next word, and taken by a wrap, which is the one place they
-    // were a separator rather than part of the line.
-    //
-    // A count, and not a flag: a code line's indent and a box's padding are runs
-    // of spaces, and a row that collapsed them would be lying about the two
-    // things this drawing is for. Only the space *between* two words is one space.
-    //
-    // The style is the one the spaces were written in, not the next word's: a
-    // space in front of a link is not part of the link, and drawn in the link's
-    // underline it is a line running on past the word it belongs to.
-    let mut pending = 0usize;
-    let mut pending_style = Style::new();
-    let mut pending_url: Option<&str> = None;
-    let chunks = runs
-        .iter()
-        .enumerate()
-        .flat_map(|(n, (text, style))| text.split_inclusive(' ').map(move |c| (n, c, *style)));
-    for (n, chunk, style) in chunks {
-        let word = chunk.trim_end_matches(' ');
-        let trailed = word.len() < chunk.len();
+    let mut fill = Filling::new(width);
+    // The word being read, in the parts it arrived in.
+    let mut word: Vec<Bit> = Vec::new();
+    for (n, (text, style)) in runs.iter().enumerate() {
         let url = urls.get(n).copied().flatten();
-        if !word.is_empty() {
-            if used + pending + columns(word) > width && !line.is_empty() {
-                out.push(Wrapped { runs: std::mem::take(&mut line), links: std::mem::take(&mut links) });
-                used = 0;
-                pending = 0;
+        for chunk in text.split_inclusive(' ') {
+            let part = chunk.trim_end_matches(' ');
+            let trailed = part.len() < chunk.len();
+            if !part.is_empty() {
+                word.push(Bit { text: part, style: *style, url });
             }
-            if pending > 0 {
+            if trailed {
+                if !word.is_empty() {
+                    fill.word(&word);
+                    word.clear();
+                }
                 // The spaces go with the run they were written in: one in front of
                 // a label is not part of the label, and a link that covered it would
                 // answer a press on the gap before the word.
-                if let Some(url) = pending_url {
-                    record(&mut links, used, pending, url);
-                }
-                push(&mut line, &" ".repeat(pending), pending_style);
-                used += pending;
-                pending = 0;
-            }
-            let mut word = word.to_string();
-            // A word longer than the room left on its line is split rather than
-            // allowed to run off the edge, and the room is what is left of the
-            // line: a row that had already spent its indent splitting at the full
-            // width would draw the indent's worth of columns past the edge.
-            let mut room = width.saturating_sub(used).max(1);
-            while columns(&word) > room {
-                let cut = split_at(&word, room);
-                let rest = word[cut..].to_string();
-                word.truncate(cut);
-                let wide = columns(&word);
-                if let Some(url) = url {
-                    record(&mut links, used, wide, url);
-                }
-                push(&mut line, &word, style);
-                out.push(Wrapped { runs: std::mem::take(&mut line), links: std::mem::take(&mut links) });
-                word = rest;
-                room = width;
-                used = 0;
-            }
-            let wide = columns(&word);
-            if let Some(url) = url {
-                record(&mut links, used, wide, url);
-            }
-            used += wide;
-            if !word.is_empty() {
-                push(&mut line, &word, style);
+                fill.pending += 1;
+                fill.pending_style = *style;
+                fill.pending_url = url;
             }
         }
-        if trailed {
-            pending += 1;
-            pending_style = style;
-            pending_url = url;
+    }
+    if !word.is_empty() {
+        fill.word(&word);
+    }
+    if !fill.line.is_empty() {
+        fill.out.push(Wrapped { runs: fill.line, links: fill.links });
+    }
+    fill.out
+}
+
+/// One part of a word: what a run contributed to it, and how that part is drawn.
+struct Bit<'a> {
+    text: &'a str,
+    style: Style,
+    url: Option<&'a str>,
+}
+
+/// The line `wrap_runs` is filling, and the spaces waiting for the next word.
+struct Filling<'a> {
+    out: Vec<Wrapped>,
+    line: Vec<Run>,
+    links: Vec<(usize, usize, String)>,
+    used: usize,
+    /// How many spaces have been seen and not yet put anywhere. They are written
+    /// in front of the next word, and taken by a wrap, which is the one place they
+    /// were a separator rather than part of the line.
+    ///
+    /// A count, and not a flag: a code line's indent and a box's padding are runs
+    /// of spaces, and a row that collapsed them would be lying about the two
+    /// things this drawing is for. Only the space *between* two words is one space.
+    ///
+    /// The style is the one the spaces were written in, not the next word's: a
+    /// space in front of a link is not part of the link, and drawn in the link's
+    /// underline it is a line running on past the word it belongs to.
+    pending: usize,
+    pending_style: Style,
+    pending_url: Option<&'a str>,
+    width: usize,
+}
+
+impl<'a> Filling<'a> {
+    fn new(width: usize) -> Filling<'a> {
+        Filling {
+            out: Vec::new(),
+            line: Vec::new(),
+            links: Vec::new(),
+            used: 0,
+            pending: 0,
+            pending_style: Style::new(),
+            pending_url: None,
+            width,
         }
     }
-    if !line.is_empty() {
-        out.push(Wrapped { runs: line, links });
+
+    fn break_line(&mut self) {
+        self.out.push(Wrapped { runs: std::mem::take(&mut self.line), links: std::mem::take(&mut self.links) });
+        self.used = 0;
+        self.pending = 0;
     }
-    out
+
+    /// One whole word, with the spaces in front of it: broken to the next line when
+    /// it does not fit, and split when it is longer than a line by itself.
+    ///
+    /// The room a split gets is what is left of the line: a row that had already
+    /// spent its indent splitting at the full width would draw the indent's worth of
+    /// columns past the edge.
+    fn word(&mut self, word: &[Bit<'a>]) {
+        let wide: usize = word.iter().map(|bit| columns(bit.text)).sum();
+        if self.used + self.pending + wide > self.width && !self.line.is_empty() {
+            self.break_line();
+        }
+        if self.pending > 0 {
+            if let Some(url) = self.pending_url {
+                record(&mut self.links, self.used, self.pending, url);
+            }
+            push(&mut self.line, &" ".repeat(self.pending), self.pending_style);
+            self.used += self.pending;
+            self.pending = 0;
+        }
+        for bit in word {
+            let mut text = bit.text;
+            while columns(text) > self.width.saturating_sub(self.used).max(1) {
+                let cut = split_at(text, self.width.saturating_sub(self.used).max(1));
+                let (head, rest) = text.split_at(cut);
+                let wide = columns(head);
+                if let Some(url) = bit.url {
+                    record(&mut self.links, self.used, wide, url);
+                }
+                push(&mut self.line, head, bit.style);
+                self.break_line();
+                text = rest;
+            }
+            let wide = columns(text);
+            if let Some(url) = bit.url {
+                record(&mut self.links, self.used, wide, url);
+            }
+            push(&mut self.line, text, bit.style);
+            self.used += wide;
+        }
+    }
 }
 
 /// The same wrap where nothing on the line is a link: a code block's lines and the
@@ -5192,6 +5239,29 @@ mod tests {
         assert_eq!(lit(&still), 0, "no highlight once the sweep is over");
         assert_eq!(all(&still), all(&a), "and no character went with it");
         assert_eq!(text(&still), text(&a), "the same words, in the same order");
+    }
+
+    #[test]
+    fn a_sweep_does_not_change_where_a_row_wraps() {
+        let msg = rows(&[
+            r#"{"type":"token","id":"a","data":{"state":"peer","token":"peer message from work: building a\nfunction_a looks valid in every case and the whole sentence has to wrap somewhere"}}"#,
+        ]);
+        let drawn = |phase: Option<usize>| {
+            let ps = pieces(&msg, &all_open(), &|_| true, &no_figures(), None, true, 40, phase);
+            draw(&ps, 40)
+                .lines
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let still = drawn(None);
+        for phase in 0..200 {
+            assert_eq!(
+                drawn(Some(phase)),
+                still,
+                "the band recolours a row, it does not re-wrap it (phase {phase})"
+            );
+        }
     }
 
     #[test]
