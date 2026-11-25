@@ -44,6 +44,10 @@ def blank() -> dict:
         "effort": "",
         "vision": {"provider": "", "model": ""},
         "steps": {"provider": "", "model": ""},
+        # Who writes the sections and the state note when a conversation folds.
+        # Blank is the conversation's own provider and model, which is what a fold
+        # did before there was a setting.
+        "compactor": {"provider": "", "model": ""},
         "permission": {"mode": "ask", "provider": "", "model": ""},
         "compact": None,
         "always_skills": [],

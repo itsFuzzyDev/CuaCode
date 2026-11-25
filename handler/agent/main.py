@@ -281,20 +281,32 @@ def _compact_now(messages: list, used: int, limit: int, ctx=None) -> str:
     steps = c.plan(records, used=used, limit=limit)
     if not steps: return ""
     # A fold is a model call, and one takes as long as it takes: seconds on a long
-    # middle. The frontend is told before the wait starts, because a screen that
-    # just stops for no stated reason reads as a hang, and this is the one pause in
-    # a turn where the worker is blocked on something the person cannot see.
+    # middle, and now one call per section on top of the note. The frontend is told
+    # before the wait starts, because a screen that just stops for no stated reason
+    # reads as a hang, and this is the one pause in a turn where the worker is
+    # blocked on something the person cannot see.
     emit = ctx.get("emit") if hasattr(ctx, "get") else None
     if callable(emit):
         try: emit({"type": "compacting", "stage": "start", "folded": steps["folded"],
-                   "freed": steps["freed"]})
+                   "freed": steps["freed"], "sections": len(steps["sections"])})
         except Exception as e:
             # The screen will sit on whatever it had while a model call runs, with
             # nothing saying what the wait is for. Said, so a fold that looks like a
             # hang has a reason on the log.
             faults.note("a fold's start event", e, "the screen shows no fold in progress")
+    # Named before anything is written: sections.json points its ranges into the
+    # archive this fold is about to make, and it goes to disk first, so a crash
+    # leaves sections with no fold rather than a fold with no sections.
+    _, archive = sess.next_archive()
+    old = c.load_sections(sess.dir)
+    entries, failed, said = [], 0, {}
     try:
-        got = c.summarize(records[steps["start"]:steps["end"]], steps["words"], ctx=ctx)
+        for a, b in steps["sections"]:
+            got = c.summarize(records[a:b], ctx=ctx)
+            if "error" in got: failed += 1
+            entries.append(c.entry(len(old["sections"]) + len(entries) + 1, got,
+                                   archive, a, b, records[a:b]))
+        said = c.note(old.get("state", ""), entries, records, ctx=ctx)
     finally:
         # Whatever happened, and especially if it raised: the frontend's state is not
         # allowed to be left saying "compacting" because a provider went away.
@@ -303,26 +315,32 @@ def _compact_now(messages: list, used: int, limit: int, ctx=None) -> str:
             except Exception as e:
                 # A frontend left saying "compacting" draws a spinner forever.
                 faults.note("a fold's done event", e, "the frontend may still show it as running")
-    if "error" in got:
-        # Reported, not raised: the conversation still works, it is just still long,
-        # and the next round will try again with a slightly different figure.
-        return f"could not compress: {got['error']}"
-    steps["summary"] = got["summary"]
+    # The note is the only part allowed to fail without failing the fold: an old
+    # note is stale, and a stale note plus real sections beats no history at all.
+    state = old.get("state", "")
+    if "error" not in said: state = said["state"]
+    sections = old["sections"] + entries
+    c.save_sections(sess.dir, {"state": state, "sections": sections})
     # Rebuild the provider messages from the folded records rather than editing the
     # list: the fold removes assistant/tool groups, and the only thing that knows
     # how to turn a record list back into this dialect is replay.
-    # Read before the fold: fold() slices `records` in place, so a length taken
+    # Read before the fold: fold() rewrites `records` in place, so a length taken
     # after it is the count that went out, not the one that came in.
     before = len(records)
-    sess.rewrite(c.fold(records, steps), fold=steps)
+    steps["text"] = c.record_text(state, sections)
+    sess.rewrite(c.fold(records, steps["start"], steps["end"], steps), fold=steps)
     messages[:] = sess.messages()
     # The transcript's mark. Says what it did, how much it saved, and -- because it
     # is the thing a person will want when a summary reads wrong -- that the
     # original is still on disk.
     saved = f"{steps['freed']:,} chars freed"
     after = len(records)
-    return (f"compacted {before} records to {after} \u00b7 {saved} \u00b7 "
-            f"the original is in folds/ on this session")
+    out = (f"compacted {before} records to {after} \u00b7 {saved} \u00b7 "
+           f"{len(entries)} section{'s' if len(entries) != 1 else ''} in {archive} \u00b7 "
+           f"the original is in archive/ on this session")
+    if failed: out += f" \u00b7 {failed} without a summary, open full for those"
+    if "error" in said: out += " \u00b7 the state note is the previous one, the new one failed"
+    return out
 
 def _todo_note(ctx) -> str:
     """One line about a plan nobody has touched in a while, or "". The file is not in the prompt

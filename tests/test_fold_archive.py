@@ -4,7 +4,7 @@
 The thing being pinned: compaction rewrites messages.jsonl. If that is a plain
 overwrite then a fold silently destroys the conversation it folded -- and a bad
 summary is unrecoverable. So the previous list is written whole to
-`folds/NN.jsonl` before anything is replaced, and meta.json gains a `compactions`
+`archive/NN.jsonl` before anything is replaced, and meta.json gains a `compactions`
 entry naming that archive.
 
 This runs against the real Session class on a temp directory, so it is the actual
@@ -70,7 +70,7 @@ check("messages.jsonl now holds the folded list", len(after) == 2, len(after))
 check("and it contains the summary", after[1].get("t") == "compact", after[1].get("t"))
 
 # 2. Nothing was destroyed: the archive holds every original record, in order.
-archives = sorted(sess.folds_dir.glob("*.jsonl")) if sess.folds_dir.exists() else []
+archives = sorted(sess.archive_dir.glob("*.jsonl")) if sess.archive_dir.exists() else []
 check("an archive was written", len(archives) == 1, archives)
 saved = store.read_jsonl(archives[0]) if archives else []
 check("the archive holds every record that was folded away", len(saved) == len(before),
@@ -94,7 +94,7 @@ check("and how the conversation shrank",
 # 4. A second fold archives again rather than overwriting the first.
 mid = sess.records()
 sess.rewrite(mid[:1], fold={"folded": 1, "freed": 100, "summary": "second"})
-archives2 = sorted(sess.folds_dir.glob("*.jsonl"))
+archives2 = sorted(sess.archive_dir.glob("*.jsonl"))
 check("a second fold gets its own archive", len(archives2) == 2, archives2)
 meta2 = store.read_json(sess.dir / "meta.json")
 check("and its own meta entry", len(meta2.get("compactions") or []) == 2, meta2.get("compactions"))

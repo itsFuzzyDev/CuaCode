@@ -57,25 +57,29 @@ def to_messages(records: list[dict], provider: str, vision: bool = None) -> list
             else:
                 msgs.append({"role": "user", "content": text})
         elif t == "compact":
-            # A folded middle. It takes the place of the records it replaced, so it
-            # has to open the conversation as a user turn: a session whose history
-            # starts with an assistant message is rejected outright. Its own frame
-            # says what it is, so nothing downstream mistakes it for something the
-            # person typed.
+            # A folded middle: a state note and an index of sections. It takes the
+            # place of the records it replaced, so it has to open the conversation as
+            # a user turn: a session whose history starts with an assistant message is
+            # rejected outright. Its own frame says what it is, so nothing downstream
+            # mistakes a section for something the person typed, and nothing mistakes
+            # the past for the present.
             flush()
-            text = ("<compacted>\nThe earlier part of this conversation was folded "
-                    "down to this summary. It is what you know about it; say so "
-                    "rather than assuming you still have the original.\n\n"
+            text = ("<compacted>\nThe earlier part of this conversation was folded into "
+                    "the state note and the section index below. The note describes the "
+                    "conversation now. The sections describe its past, and are history by "
+                    "the time you read them. `history(id)` reads one in more detail, and "
+                    "`history(id, mode=\"full\")` reads the original records behind it. "
+                    "The original messages are not in this context.\n\n"
                     + (rec.get("text") or "") + "\n</compacted>")
             if msgs and msgs[-1].get("role") == "user":
                 providers.append_user_text(msgs[-1], text)
             else:
                 msgs.append({"role": "user", "content": text})
-            # The request the fold swallowed comes back word for word, after the
-            # summary and before the work: what it asked for is not a thing a
-            # summary should be trusted to restate.
+            # The request the fold swallowed comes back word for word, in the same
+            # user turn and for the same reason the note went there: a second user
+            # message right behind this one is a 400 on anthropic.
             if rec.get("request"):
-                msgs.append({"role": "user", "content": rec["request"]})
+                providers.append_user_text(msgs[-1], rec["request"])
         elif t == "assistant":
             flush()
             # Rebuilt from the canonical calls, which are names and args and nothing dialect

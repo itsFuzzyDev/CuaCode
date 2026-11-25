@@ -16,6 +16,7 @@ submit_result tool a digest uses.
 """
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -91,6 +92,14 @@ class FakeSession:
         self._records = []
         self.archived = []      # every pre-fold record list, in order
         self.folds = []         # the fold details handed to rewrite
+        # Sections are real files now, so the fake gets a real directory to
+        # write them into; a fold that could not persist them is not the fold.
+        self.dir = Path(tempfile.mkdtemp(prefix="cuacode-fake-sess-"))
+        self.meta = {}
+
+    def next_archive(self):
+        n = len(self.meta.get("compactions") or []) + 1
+        return n, "archive/%02d.jsonl" % n
 
     def adopt(self, messages):
         """Translate wire messages into the record shape a fold plans over."""
@@ -124,6 +133,7 @@ class FakeSession:
         self.folds.append(dict(fold or {}))
         self._records = list(records)
         self._rebuilt = self.messages()
+        self.meta.setdefault("compactions", []).append({"folded": len(fold or {})})
 
     def messages(self):
         from handler.session import replay
@@ -149,14 +159,16 @@ def drive(prompt, messages, world, budget_rounds=6):
 
     real = agent_main._opened
     agent_main._opened = fake_opened
-    # The summarizer goes through subagent.run -> generate, which would recurse into
-    # the fake. Stubbed to a deterministic answer of a realistic size, because what
-    # this test is about is the fold happening and the conversation surviving it,
-    # not the quality of a summary written by a fake model.
-    real_summarize = compact.summarize
-    compact.summarize = lambda recs, words, ctx=None: (
-        compact.__dict__["_seen"].append(len(recs)) if "_seen" in compact.__dict__ else None
-    ) or {"summary": "the earlier work, in short: files were read and one was edited. " * 4}
+    # The summarizer and the note go through subagent.run -> generate, which would
+    # recurse into the fake. Stubbed to a deterministic answer of a realistic size,
+    # because what this test is about is the fold happening and the conversation
+    # surviving it, not the quality of a summary written by a fake model.
+    real_summarize, real_note = compact.summarize, compact.note
+    compact.summarize = lambda recs, ctx=None: {
+        "long": "the earlier work, in short: files were read and one was edited. " * 4,
+        "short": "files were read and one was edited.",
+        "topic": "a folded stretch", "use_when": "read before touching the earlier files"}
+    compact.note = lambda prev, fresh, records, ctx=None: {"state": "the conversation now"}
     sess = FakeSession()
     sess.adopt(messages)
     try:
@@ -168,7 +180,7 @@ def drive(prompt, messages, world, budget_rounds=6):
             # The real fold ran inside generate(); nothing more to add here.
     finally:
         agent_main._opened = real
-        compact.summarize = real_summarize
+        compact.summarize, compact.note = real_summarize, real_note
     return events
 
 
@@ -264,17 +276,66 @@ recs += [{"t": "user", "text": "and then the last thing"}]
 sess = FakeSession()
 sess._records = list(recs)
 limit = compact.tokens(recs) * 2 // 3
-real_summarize = compact.summarize
-compact.summarize = lambda rs, words, ctx=None: {"summary": "the middle, in short. " * 20}
+real_summarize, real_note = compact.summarize, compact.note
+compact.summarize = lambda rs, ctx=None: {"long": "the middle, in short. " * 20,
+                                          "short": "the middle, in short.",
+                                          "topic": "the middle", "use_when": "read before the middle"}
+compact.note = lambda prev, fresh, records, ctx=None: {"state": "the middle, folded"}
 try:
     said = agent_main._compact_now([], used=compact.tokens(recs), limit=limit,
                                    ctx={"session": sess})
 finally:
-    compact.summarize = real_summarize
+    compact.summarize, compact.note = real_summarize, real_note
 m = _re.search(r"compacted (\d+) records to (\d+)", said or "")
 check("the report names the count that went in and the count that came out",
       bool(m) and int(m.group(1)) == len(recs) and int(m.group(2)) == len(sess._records),
       (said, len(recs), len(sess._records)))
+
+# 7b. A fold with a dead summarizer still keeps its range, and a dead note keeps the
+#     previous one. Both are reported; neither is allowed to lose the fold.
+sess = FakeSession()
+sess._records = list(recs)
+compact.save_sections(sess.dir, {"state": "the note from last time", "sections": []})
+real_summarize, real_note = compact.summarize, compact.note
+compact.summarize = lambda rs, ctx=None: {"error": "no provider"}
+compact.note = lambda prev, fresh, records, ctx=None: {"error": "no provider"}
+try:
+    said = agent_main._compact_now([], used=compact.tokens(recs), limit=limit,
+                                   ctx={"session": sess})
+finally:
+    compact.summarize, compact.note = real_summarize, real_note
+kept = compact.load_sections(sess.dir)
+check("a failed summary still leaves a section, with its range",
+      len(kept["sections"]) == 1 and kept["sections"][0]["short"] == compact.FAILED
+      and kept["sections"][0]["end"] > kept["sections"][0]["start"], kept["sections"])
+check("a failed note keeps the previous one, and the fold says so",
+      kept["state"] == "the note from last time" and "previous one" in (said or ""),
+      (kept["state"], said))
+check("and the fold still happened, with one compact record",
+      sum(1 for r in sess._records if r.get("t") == "compact") == 1, sess._records[:3])
+
+# 7c. A fold that carries a request replays legally for a provider that rejects
+#     two user turns in a row: the compact merges into the user message in front of
+#     it and the request goes into that same block, and plan never leaves a user
+#     record at the seam where the compact would be.
+from handler.session import replay
+seam = ([{"t": "user", "text": "opening ask " * 500}] +
+        [{"t": "assistant", "content": "work " * 400, "calls": []} for _ in range(40)] +
+        [{"t": "user", "text": "the request inside the fold"}] +
+        [{"t": "assistant", "content": "answer " * 400, "calls": []} for _ in range(40)])
+p = compact.plan(seam, used=compact.tokens(seam), limit=compact.tokens(seam) * 2 // 3)
+check("a fold plans over the carried request",
+      bool(p) and p["start"] == 1 and p["request"] == "the request inside the fold", p)
+compact.fold(seam, p["start"], p["end"], dict(p, text="NOTE"))
+msgs = replay.to_messages(seam, "anthropic")
+roles = [m["role"] for m in msgs]
+check("no two user turns in a row after a fold with a request",
+      all(not (roles[i - 1] == "user" and roles[i] == "user") for i in range(1, len(roles))), roles)
+check("and the history opens on a user turn", roles[0] == "user", roles[:3])
+first = msgs[0]["content"]
+first = first if isinstance(first, str) else " ".join(b.get("text", "") for b in first if isinstance(b, dict))
+check("with the request as the last thing in that first user block",
+      first.rstrip().endswith("the request inside the fold") and "NOTE" in first, first[-160:])
 
 # 8. A screenshot is one image, not a hundred thousand tokens of prose. This is the
 #    whole reason a computer-use session folded at 80k of a 300k window: tokens()

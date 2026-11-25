@@ -254,7 +254,7 @@ class Session:
         exception: a deliberate lossy rewrite of the middle.
 
         Nothing is thrown away. The previous list is archived whole, under
-        `folds/<n>.jsonl`, and meta.json gets a `compactions` entry recording what
+        `archive/<n>.jsonl`, and meta.json gets a `compactions` entry recording what
         was folded, what it freed, and which archive holds the original -- so a
         fold can always be undone by hand and the session says so. Losing a user's
         history to save tokens would be a bad trade to make silently.
@@ -264,12 +264,11 @@ class Session:
         # full history on disk and a fold that never happened, which is the safe
         # failure. The other order loses the original.
         before = list(self._records) + list(self._pending)
-        n = len(self.meta.get("compactions") or []) + 1
-        archive = None
+        n, archive = self.next_archive()
         if before:
-            path = self.folds_dir / ("%02d.jsonl" % n)
-            store.write_jsonl(path, before)
-            archive = str(path.relative_to(self.dir))
+            store.write_jsonl(self.archive_dir / ("%02d.jsonl" % n), before)
+        else:
+            archive = None
         self._records = list(records)
         self._pending = []
         self._mark = len(self._records)
@@ -286,11 +285,18 @@ class Session:
             store.write_jsonl(self.dir / "messages.jsonl", self._records)
             store.write_json(self.dir / "meta.json", self.meta)
 
+    def next_archive(self) -> tuple[int, str]:
+        """This fold's number, and the archive path it will write, relative to the
+        session. Asked before rewrite, because sections.json names the archive its
+        ranges point into and is written first."""
+        n = len(self.meta.get("compactions") or []) + 1
+        return n, "archive/%02d.jsonl" % n
+
     @property
-    def folds_dir(self) -> Path:
+    def archive_dir(self) -> Path:
         """Where the pre-fold history is archived. A path, not a mkdir: a session
         that never folded leaves no empty directory behind."""
-        return self.dir / "folds"
+        return self.dir / "archive"
 
     def set_model(self, model: str):
         """Which model this conversation is on. Recorded so a reopened session can
