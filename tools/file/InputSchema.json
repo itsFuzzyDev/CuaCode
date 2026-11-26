@@ -34,6 +34,7 @@
         },
         "edits": {
             "type": "array",
+            "minItems": 1,
             "description": "Replacements applied in order (required for edit). All or nothing: if one fails the file is left untouched",
             "items": {
                 "type": "object",
@@ -90,5 +91,12 @@
     "required": [
         "action",
         "path"
-    ]
+    ],
+    "requiredIf": {
+        "action": {
+            "edit": [
+                "edits"
+            ]
+        }
+    }
 }
