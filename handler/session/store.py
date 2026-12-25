@@ -24,6 +24,11 @@ def tools_dir() -> Path: return _REPO / "tools"
 
 def now_iso() -> str: return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+def seconds_between(a: str, b: str):
+    """How long from one `now_iso` to another, or None when either is not one."""
+    try: return (datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds()
+    except (TypeError, ValueError): return None
+
 def new_id() -> str:
     """Timestamp-prefixed, so a sorted listing is already chronological and
     list_sessions() never opens a meta.json just to order results."""
@@ -170,7 +175,7 @@ def rename_project(d: str, name: str, icon: str) -> tuple[dict, dict]:
     An icon is one emoji (up to 8 chars), a gradient circle "grad:<n>", or an uploaded image "img:data:image/...;base64,..."
     capped at 96KB; anything else is dropped, and an empty string clears the field."""
     p = _norm_dir(d)
-    if not Path(p).is_dir(): raise ValueError(f"no such directory: {p}")
+    if not Path(p).is_dir(): raise ValueError(f"There is no folder {p}")
     data = read_json(projects_path())
     names, icons = data.get("names") or {}, data.get("icons") or {}
     name = (name or "").strip()[:60]
@@ -232,7 +237,7 @@ def _norm_dir(d: str) -> str:
 def add_project(d: str) -> str:
     """Promote a directory. Idempotent; returns the normalized path."""
     p = Path(d).expanduser().resolve()
-    if not p.is_dir(): raise ValueError(f"no such directory: {d}")
+    if not p.is_dir(): raise ValueError(f"There is no folder {d}")
     p = str(p)
     cur = list_projects()
     if p not in cur:
@@ -314,7 +319,7 @@ def pin_session(sid: str, on: bool) -> str:
     rewrites meta.json from memory; callers pin that one through the Session."""
     d = path(sid)
     meta = read_json(d / "meta.json")
-    if not meta: raise ValueError(f"no session {sid!r}")
+    if not meta: raise ValueError(f"The chat {sid} could not be found. It may have been deleted.")
     if on: meta["pinned"] = now_iso()
     else: meta.pop("pinned", None)
     write_json(d / "meta.json", meta)
@@ -328,7 +333,7 @@ def rename_session(sid: str, title: str, source: str = "user") -> str:
     Session instead and never here."""
     d = path(sid)
     meta = read_json(d / "meta.json")
-    if not meta: raise ValueError(f"no session {sid!r}")
+    if not meta: raise ValueError(f"The chat {sid} could not be found. It may have been deleted.")
     meta["title"], meta["title_source"] = title.strip()[:80], source
     write_json(d / "meta.json", meta)
     return meta["title"]

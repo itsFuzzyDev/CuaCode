@@ -42,6 +42,7 @@ def stamp(fields: dict, provider: str, model: str) -> dict:
         if n := fields.get(src): out[dst] = n
     if not out: return {}
     if secs := fields.get("gen_secs"): out["secs"] = round(secs, 3)
+    if secs := fields.get("thinking_secs"): out["think_secs"] = round(secs, 1)
     if fields.get("thinking_est"): out["est"] = True
     if model: out["model"] = model
     if provider: out["provider"] = provider
@@ -257,6 +258,13 @@ def tps(u: dict) -> float:
 # the terminal report
 
 
+def amount(v: float) -> str:
+    """`350`, `5.3k`, `123k`, `1m`: a count in a sentence, spelled as the frontends do."""
+    if v < 1_000: return str(int(v))
+    v, unit = (v / 1e3, "k") if v < 999_500 else (v / 1e6, "m")
+    return (f"{v:.1f}" if v < 10 else f"{v:.0f}").removesuffix(".0") + unit
+
+
 def _n(v: int) -> str:
     if v >= 1_000_000: return f"{v / 1e6:.2f}M"
     if v >= 10_000: return f"{v // 1000}k"
@@ -273,9 +281,9 @@ def _dur(secs: float) -> str:
 
 def render(rep: dict) -> str:
     total = rep["total"]
-    head = f"usage · {rep['sessions']} session" + ("" if rep["sessions"] == 1 else "s")
-    if rep.get("since"): head += f" · since {rep['since']}"
-    if rep.get("unmeasured"): head += f" · {rep['unmeasured']} with nothing measured"
+    head = f"Usage for {rep['sessions']} chat" + ("" if rep["sessions"] == 1 else "s")
+    if rep.get("since"): head += f" since {rep['since']}"
+    if rep.get("unmeasured"): head += f", not counting {rep['unmeasured']} with no usage recorded"
 
     est = "~" if total.get("est") else ""
     # Known only for rounds recorded since the peak was; an older session says nothing
@@ -285,8 +293,8 @@ def render(rep: dict) -> str:
     # held. "billed input" is the same window re-sent every round, and a sum that dwarfs
     # the peak invites the same misreading when it is the headline.
     lines = [head, "",
-             f"  {'context':<13} {peak:>10}  largest single window held",
-             f"  {'billed input':<13} {_n(total['in']):>10}  re-sent every round"]
+             f"  {'context':<13} {peak:>10}  the most any one chat held at once",
+             f"  {'billed input':<13} {_n(total['in']):>10}  every call sends the whole chat again"]
     # A cached prompt is billed too, at a fraction of a fresh token, so it is a slice of the
     # line above rather than a discount off it. Rounds recorded before this was read say
     # nothing, which is why zero prints no row rather than claiming nothing was ever cached.
@@ -302,14 +310,14 @@ def render(rep: dict) -> str:
         # One source named here, several broken out below: the summary already is the
         # breakdown when there is only one, and printing it twice says it once too often.
         only = f" ({next(iter(srcs))})" if len(srcs) == 1 else ""
-        lines.append(f"  {'side calls':<13} {side['rounds']:>10}  rounds outside this loop{only}"
-                     f"  in {_n(side['in'])} / out {_n(side['out'])}")
+        lines.append(f"  {'side calls':<13} {side['rounds']:>10}  made by subagents and other helpers{only}"
+                     f", {_n(side['in'])} in and {_n(side['out'])} out")
         if len(srcs) > 1:
             width = max(len(name) for name in srcs)
             for name, s in sorted(srcs.items(), key=lambda kv: -((kv[1].get('in') or 0) + (kv[1].get('out') or 0))):
-                rounds = f"{s.get('rounds', 0)} round" + ("" if s.get("rounds") == 1 else "s")
+                rounds = f"{s.get('rounds', 0)} call" + ("" if s.get("rounds") == 1 else "s")
                 lines.append(f"    {name:<{width}}   in {_n(s.get('in', 0)):>7}   out {_n(s.get('out', 0)):>7}   {rounds}")
-    lines += [f"  {'rounds':<13} {total['rounds']:>10}",
+    lines += [f"  {'calls':<13} {total['rounds']:>10}",
               f"  {'generating':<13} {_dur(total['secs']):>10}  {tps(total)} tok/s average"]
 
     if rep["models"]:
@@ -321,7 +329,7 @@ def render(rep: dict) -> str:
                   for m in rep["models"]]
         sw = max(len(s) for s in shares)
         for m, share in zip(rep["models"], shares):
-            rounds = f"{m['rounds']} round" + ("" if m["rounds"] == 1 else "s")
+            rounds = f"{m['rounds']} call" + ("" if m["rounds"] == 1 else "s")
             think = ("~" if m.get("est") else "") + _n(m["think"])
             lines.append(f"  {m['name']:<{width}}   in {_n(m['in']):>7}{share:<{sw}}   out {_n(m['out']):>7}   "
                          f"think {think:>7}   {tps(m):>6} tok/s   {rounds}")
@@ -339,7 +347,7 @@ def render(rep: dict) -> str:
         # big each conversation got. The billed column adds up every round's prompt, which
         # goes up in full each round, so a conversation that never held more than 25k can
         # have been charged 472k over 24 of them.
-        lines += ["", f"  {'largest context':<21}  {'':<40}  {'billed':>7}  {'rounds':>6}  {'peak':>7}"]
+        lines += ["", f"  {'largest chats':<21}  {'':<40}  {'billed':>7}  {'calls':>6}  {'peak':>7}"]
         for s in rep["top"]:
             # One showing nothing but its id is a session not yet named, which is the
             # truth about it.
@@ -364,7 +372,7 @@ def cli(argv: list[str]) -> int:
     if "--days" in argv:
         try: days = int(argv[argv.index("--days") + 1])
         except (IndexError, ValueError):
-            print("usage: handler/usage.py [--days N] [--json]")
+            print("usage: cuacode --usage [--days N] [--json]")
             return 2
     rep = rollup(days)
     print(json.dumps(rep, indent=2) if "--json" in argv else render(rep))

@@ -69,7 +69,7 @@ def write(path: Path, args: dict, ctx=None) -> dict:
     _common.record(path, _common.save(path, content, meta))
     res = {"path": str(path), "written": len(content)}
     if before is None: res["created"] = True
-    else: res["diff"] = _diff.unified(before, content, path.name)
+    else: res.update(diff=_diff.unified(before, content, path.name), **_diff.counts(before, content))
     if err := _verify.check(path, content): res["syntax_error"] = err
     return res
 
@@ -99,7 +99,7 @@ def edit(path: Path, args: dict, ctx=None) -> dict:
     _undo.record(ctx, path, "edit", before=f["raw"])
     _common.record(path, _common.save(path, text, f["meta"]))
     res = {"path": str(path), "edits": len(edits),
-           "diff": _diff.unified(before, text, path.name)}
+           "diff": _diff.unified(before, text, path.name), **_diff.counts(before, text)}
     if err := _verify.check(path, text): res["syntax_error"] = err
     return res
 

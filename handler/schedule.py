@@ -227,12 +227,12 @@ def _definition(folder: Path) -> tuple[Path, dict, str]:
             chosen = mds[0]
         elif len(tomls) > 1:
             names = ", ".join(p.name for p in tomls)
-            raise ValueError(f"more than one .toml and no job.toml ({names})")
+            raise ValueError(f"there is more than one .toml file ({names}). Name the job's file job.toml")
         elif len(mds) > 1:
             names = ", ".join(p.name for p in mds)
-            raise ValueError(f"more than one .md and no job.md ({names})")
+            raise ValueError(f"there is more than one .md file ({names}). Name the job's file job.md")
         else:
-            raise ValueError("no job.toml, job.md, or lone .toml/.md")
+            raise ValueError("there is no job file. Add a job.toml or a job.md")
     if chosen.suffix == ".toml":
         return chosen, _read_toml(chosen), ""
     if chosen.suffix in (".md", ".markdown"):
@@ -375,7 +375,7 @@ def load_job(folder: Path) -> dict:
         raise ValueError(f"folder name {name!r} must be letters, digits, '.', '_' or '-'")
     definition, raw, body = _definition(folder)
     if raw.get("name") not in (None, "") and str(raw["name"]) != name:
-        raise ValueError(f"{definition.name} says name = {raw['name']!r}; the folder name is the name")
+        raise ValueError(f"{definition.name} calls this job {raw['name']!r}, but a job is always named after its folder. Remove that line or rename the folder")
     when = _when_from(raw)
     try:
         kind, value = parse_when(when) if when else ("manual", None)
@@ -1761,7 +1761,7 @@ def cmd_list(args) -> int:
     for error in errors:
         print(f"! {error}")
     if not jobs:
-        print("(no job folders yet; `schedule new <name>` makes one)")
+        print("There are no jobs yet. Run `cuacode schedule new <name>` to make one.")
     return 0
 
 
@@ -1769,14 +1769,14 @@ def cmd_status(args) -> int:
     data = scheduler_settings()
     state = _state()
     if _systemd_active():
-        print(f"scheduler: running (systemd)  http://{data['bind']}:{data['port']}")
+        print(f"The scheduler is running at http://{data['bind']}:{data['port']} (systemd)")
     else:
         pid = _pid()
         if pid and _alive(pid):
-            print(f"scheduler: running (pid {pid})  http://{data['bind']}:{data['port']}")
+            print(f"The scheduler is running at http://{data['bind']}:{data['port']} (pid {pid})")
         else:
-            print("scheduler: not running  (`./run.sh schedule start` starts it)")
-    print(f"log:       {log_path()}")
+            print("The scheduler is not running. Start it with `cuacode schedule start`.")
+    print(f"Its log is {log_path()}")
     jobs, errors = _jobs()
     if jobs:
         print()
@@ -1806,8 +1806,8 @@ def cmd_run(args) -> int:
         print(record["text"])
     elif record.get("error"):
         print(record["error"], file=sys.stderr)
-    print(f"\nrun {record['id']}  status={record['status']}  "
-          f"session={record.get('session') or '-'}  {record.get('duration')}s")
+    print(f"\nRun {record['id']} ended with status {record['status']} after {record.get('duration')}s. "
+          f"Chat: {record.get('session') or 'none'}")
     return 0 if record.get("status") in ("done", "max_rounds") else 1
 
 
@@ -1842,7 +1842,7 @@ def cmd_hook(args) -> int:
         print(json.dumps(answer, indent=2), file=sys.stderr)
         return 1
     except urllib.error.URLError as e:
-        raise ValueError(f"no scheduler at {url}: {e.reason}  (is it running?)")
+        raise ValueError(f"Could not reach the scheduler at {url}: {e.reason}. Start it with `cuacode schedule start`.")
     if answer.get("text"):
         print(answer["text"])
     print(json.dumps(answer, indent=2))
@@ -1886,7 +1886,7 @@ def cmd_sessions(args) -> int:
         job = str(m.get("scheduled") or "-")
         title = one_line(str(m.get("title") or ""), 64)
         print(f"{when:<17} {job:<14} {str(m.get('id') or ''):<23} {title}")
-    print(f"\n{len(rows)} conversation(s). open one with: cuacode --resume <id>")
+    print(f"\n{len(rows)} chat{'' if len(rows) == 1 else 's'}. Open one with: cuacode quik --resume <id>")
     return 0
 
 
@@ -1996,8 +1996,8 @@ def cmd_watch(args) -> int:
     try:
         response = urllib.request.urlopen(url, timeout=3600)
     except urllib.error.URLError as e:
-        raise ValueError(f"no scheduler at {url}: {e.reason}  (is it running?)")
-    print(f"watching {url}  (ctrl-c to stop)", flush=True)
+        raise ValueError(f"Could not reach the scheduler at {url}: {e.reason}. Start it with `cuacode schedule start`.")
+    print(f"Watching {url}. Press ctrl+c to stop.", flush=True)
     try:
         for raw in response:
             line = raw.decode("utf-8", "replace").strip()
@@ -2277,9 +2277,9 @@ def cmd_start(args) -> int:
         except OSError:
             pass
         return 1
-    print(f"started scheduler (pid {proc.pid})")
-    print(f"log:  {log_path()}")
-    print("stop: ./run.sh schedule stop")
+    print(f"The scheduler has started (pid {proc.pid}).")
+    print(f"Its log is {log_path()}")
+    print("Stop it with `cuacode schedule stop`.")
     return 0
 
 
@@ -2353,7 +2353,7 @@ def main(argv=None) -> int:
     runs = sub.add_parser("runs", help="recent run records")
     runs.add_argument("-n", type=int, default=20, help="how many (default 20)")
     runs.add_argument("--job", default="", help="only this job")
-    show = sub.add_parser("show", help="one run in full, and the tail of its wire log")
+    show = sub.add_parser("show", help="show one run in full, with its last events")
     show.add_argument("id", help="run id, or a unique prefix")
     logs = sub.add_parser("logs", help="the scheduler's own log")
     logs.add_argument("-n", type=int, default=50, help="lines to show (default 50)")

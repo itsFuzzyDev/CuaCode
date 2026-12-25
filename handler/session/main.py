@@ -37,7 +37,7 @@ class Session:
     @classmethod
     def open(cls, sid: str) -> "Session":
         d = store.path(sid)
-        if not d.is_dir(): raise FileNotFoundError(f"no session {sid}")
+        if not d.is_dir(): raise FileNotFoundError(f"The chat {sid} could not be found. It may have been deleted.")
         return cls(sid, store.read_json(d / "meta.json"), store.read_jsonl(d / "messages.jsonl"))
 
     @property
@@ -56,7 +56,7 @@ class Session:
         thinking" is worse than a rejected setting."""
         level = level or ""
         if level and level not in effort.LADDER:
-            raise ValueError(f"unknown effort: {level!r} (have {list(effort.LADDER)})")
+            raise ValueError(f"There is no effort level called {level}. Choose one of {', '.join(effort.LADDER)}.")
         self.meta["effort"] = level
         # Same condition as set_provider: nothing is written before a round has
         # committed, so an abandoned session leaves no directory.
@@ -84,7 +84,8 @@ class Session:
 
     # Every record is stamped when it happens, so no second field is needed.
     # replay only reads the keys it knows, so `ts` never reaches the provider.
-    def add_user(self, text: str, images: list = None, note: bool = False):
+    def add_user(self, text: str, images: list = None, note: bool = False,
+                 said: list = None, show: str = None):
         # Asked before the record is appended, and at all because add_user also carries
         # runtime notices: a background job finishing must not name the conversation.
         first = not any(r.get("t") == "user" for r in self._records) and \
@@ -96,6 +97,8 @@ class Session:
         # conversation has to draw it as the notice it was, and as a plain `user`
         # record it read back as a line the person had typed.
         if note: rec["note"] = True
+        # What of a note the person did type, and what of it is the runtime's to show.
+        if said: rec["said"], rec["show"] = said, show or ""
         # Attachments ([{"name": "shot.png", "b64": "..."}]) ride the turn they arrived
         # with, part of what the user said; base64 becomes a blob ref on the way to disk.
         if images: rec["images"] = list(images)
@@ -119,6 +122,11 @@ class Session:
         """
         if not cost: return
         self._pending.append({"t": "usage", "ts": store.now_iso(), "u": cost})
+
+    def add_end(self, how: str):
+        """How a turn ended, and by its `ts` when. For the screen that reopens this
+        conversation: nothing here is ever sent to a model."""
+        self._pending.append({"t": "end", "ts": store.now_iso(), "how": how})
 
     def add_recall(self, text: str):
         """A pointer block the runtime put in front of the model.

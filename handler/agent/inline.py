@@ -16,6 +16,8 @@ decides what in the text is a command and what a command needs.
 """
 from dataclasses import dataclass
 
+from handler.agent.effort import LADDER
+
 # The commands, in the order a menu should list them: name, description, and
 # whether it must run before the request goes out. One not in BLOCKING is
 # parallel by definition, and one not in this table is not a command at all,
@@ -23,15 +25,15 @@ from dataclasses import dataclass
 # frontend's `/` menu shows, so a command added here reaches the parser and the
 # menu in the same edit.
 COMMANDS = (
-    ("provider", "which provider answers, from here on", True),
-    ("model",    "which model that provider runs", True),
-    ("vision",   "which provider looks at pictures", True),
-    ("effort",   "how hard it thinks: off low medium high max", True),
-    ("cwd",      "where the next conversation stands; a space lists directories", True),
-    ("compact",  "compact the conversation now, or set the size it compacts at", True),
-    ("context",  "how much of the window the conversation fills", False),
-    ("usage",    "what this and every other session has cost", False),
-    ("version",  "which build of cuacode this worker is running", False),
+    ("provider", "Switch the provider", True),
+    ("model",    "Switch the model", True),
+    ("vision",   "Choose which provider looks at images", True),
+    ("effort",   "Set how hard it thinks: off, low, medium, high or max", True),
+    ("cwd",      "Change the folder it works in", True),
+    ("compact",  "Summarize the chat to free up context, or set when that happens", True),
+    ("context",  "Show what is filling the context window", False),
+    ("usage",    "Show the tokens used by this chat and all the others", False),
+    ("version",  "Show the version", False),
 )
 
 # The old spelling, kept working and kept out of the menu. A command someone has
@@ -68,7 +70,14 @@ def _argument(text: str, k: int) -> tuple[str, int]:
 
 def listing() -> list:
     """Every inline command, for a frontend drawing a `/` menu."""
-    return [{"name": name, "description": desc} for name, desc, _ in COMMANDS]
+    out = []
+    for name, desc, _ in COMMANDS:
+        row = {"name": name, "description": desc}
+        if old := [a for a, to in ALIASES.items() if to == name]: row["aliases"] = old
+        # The values it takes, when they are a fixed few a menu can offer.
+        if name == "effort": row["choices"] = list(LADDER)
+        out.append(row)
+    return out
 
 
 @dataclass

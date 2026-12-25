@@ -46,8 +46,12 @@ def rate_fields(chunk: dict) -> dict:
         # the one part of a long wait with no number against it.
         out["thinking_tokens"], out["thinking_est"] = chunk.get("tokens", 0), True
         if tps: out["think_tps"] = tps
-    elif tps:
-        out["reply_tps"] = tps
+    else:
+        # The round so far is both halves: a count that dropped the thought when the
+        # answer began would run backwards.
+        if n := chunk.get("thought"): out["thinking_tokens"], out["thinking_est"] = n, True
+        if n := chunk.get("tokens"): out["reply_tokens"], out["reply_est"] = n, True
+        if tps: out["reply_tps"] = tps
     return out
 
 

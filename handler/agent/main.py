@@ -2,7 +2,7 @@ import os, re, socket, ssl, time
 from tools.loader import dispatch, registry, visible, wire_result
 from tools._parser.ToProvider import to_provider
 from handler.agent import compact, effort, images, interrupt, providers
-from handler import faults
+from handler import faults, usage
 from handler.agent.background import JOBS
 from handler import peers
 
@@ -21,8 +21,8 @@ def _open(p, provider: str, model: str, messages: list, tools: list, system: str
         if config.is_image_rejection(str(e)):
             config.learn_blind(provider, model)
             raise RuntimeError(
-                f"{model} cannot accept images. Recorded, so the next turn will offer "
-                f"describe_image instead of the screenshot tools.") from e
+                f"{model} cannot see images. That is remembered now, so your next "
+                f"message will go without them.") from e
         learned = effort.learn(str(e), params)
         if learned is None: raise
         fixed, dropped = learned
@@ -252,6 +252,23 @@ def _finished_note() -> str:
 TODO_STALE = 4
 
 
+def _compact_plan(used: int, limit: int, ctx=None) -> tuple:
+    """The session a compaction would rewrite, and what it would do to it. The second
+    is empty when there is nothing worth compacting. Reads only, so the loop can ask
+    first and say what is coming before the wait starts."""
+    from handler.agent import compact as c
+    # Read off ctx, where the worker puts it, and fall back to the live session for
+    # a call made outside a turn. Not the other way round: a test, a subagent or a
+    # future frontend that starts its own loop has no global to inherit, and a fold
+    # that quietly did nothing because of that would look like a fold that failed.
+    sess = ctx.get("session") if hasattr(ctx, "get") else None
+    if sess is None:
+        from integrations.memory import naming
+        sess = naming.live()
+    if sess is None: return None, {}
+    return sess, c.plan(sess.records(), used=used, limit=limit) or {}
+
+
 def _compact_now(messages: list, used: int, limit: int, ctx=None) -> str:
     """Fold this conversation down to its target, in place. "" when nothing was folded.
 
@@ -268,18 +285,9 @@ def _compact_now(messages: list, used: int, limit: int, ctx=None) -> str:
     parent it cannot see.
     """
     from handler.agent import compact as c
-    # Read off ctx, where the worker puts it, and fall back to the live session for
-    # a call made outside a turn. Not the other way round: a test, a subagent or a
-    # future frontend that starts its own loop has no global to inherit, and a fold
-    # that quietly did nothing because of that would look like a fold that failed.
-    sess = ctx.get("session") if hasattr(ctx, "get") else None
-    if sess is None:
-        from integrations.memory import naming
-        sess = naming.live()
-    if sess is None: return ""
-    records = sess.records()
-    steps = c.plan(records, used=used, limit=limit)
+    sess, steps = _compact_plan(used, limit, ctx)
     if not steps: return ""
+    records = sess.records()
     # A fold is a model call, and one takes as long as it takes: seconds on a long
     # middle, and now one call per section on top of the note. The frontend is told
     # before the wait starts, because a screen that just stops for no stated reason
@@ -333,13 +341,12 @@ def _compact_now(messages: list, used: int, limit: int, ctx=None) -> str:
     # The transcript's mark. Says what it did, how much it saved, and -- because it
     # is the thing a person will want when a summary reads wrong -- that the
     # original is still on disk.
-    saved = f"{steps['freed']:,} chars freed"
     after = len(records)
-    out = (f"compacted {before} records to {after} \u00b7 {saved} \u00b7 "
-           f"{len(entries)} section{'s' if len(entries) != 1 else ''} in {archive} \u00b7 "
-           f"the original is in archive/ on this session")
-    if failed: out += f" \u00b7 {failed} without a summary, open full for those"
-    if "error" in said: out += " \u00b7 the state note is the previous one, the new one failed"
+    # Four characters to a token, which is the estimate the rest of this uses.
+    out = (f"Compacted {before} records to {after}, freeing about {usage.amount(steps['freed'] / 4)} tokens. "
+           f"The full chat is kept in {archive}.")
+    if failed: out += f" {failed} part{' has' if failed == 1 else 's have'} no summary, because the model that writes them failed."
+    if "error" in said: out += " The note on where things stand is the previous one, because the new one failed."
     return out
 
 def _todo_note(ctx) -> str:
@@ -353,7 +360,8 @@ def _todo_note(ctx) -> str:
     except Exception as e:
         # Said in the round rather than kept: a plan the loop cannot read is why the
         # model never hears about its own todo list again.
-        return faults.note("todo", e, "the plan is not being read or nudged this round")
+        faults.note("todo", e, "the plan is not being read or nudged this round")
+        return f"The to-do list could not be read. The error was: {e}"
     if not s: return ""
     # The head is a row, so it is short enough to draw whole: the counts and the step
     # being worked on, cut at a word. The block below says it in full for the model;
@@ -378,7 +386,7 @@ _STOPPED = "the user interrupted the turn while this call was running"
 
 # <tagged> like every runtime note: the tag is the boundary between runtime and
 # conversation, and the first line is the sentence frontends draw.
-INTERRUPT_NOTE = ("stopped -- the partial turn above was kept\n\n"
+INTERRUPT_NOTE = ("The last reply was stopped, and what it had done so far was kept\n\n"
                   "<interrupted>\n"
                   "The user stopped you here. Everything above is what you had produced when they\n"
                   "did: a reply may break off mid-sentence, and any tool call answered with\n"
@@ -388,7 +396,7 @@ INTERRUPT_NOTE = ("stopped -- the partial turn above was kept\n\n"
 
 # Shaped like INTERRUPT_NOTE, round closed off rather than deleted: half a reply
 # still carries on. Nobody chose this stop, so the model is told to continue.
-LOST_NOTE = ("connection lost -- the partial turn above was kept\n\n"
+LOST_NOTE = ("The last reply was cut off, and what had arrived was kept\n\n"
              "<connection_lost>\n"
              "The connection to the provider dropped part-way through this turn. Everything\n"
              "above is what had arrived when it did, and the reply may break off mid-sentence.\n"
@@ -403,7 +411,7 @@ def _peer_note(mail: list[dict]) -> str:
     operator's, and it has to survive being read back later.
     """
     if not mail: return ""
-    return "\n\n".join("agent %s sent this while you were working\n\n%s"
+    return "\n\n".join("Another agent, %s, sent a message during this reply\n\n%s"
                         % (r.get("from_name", "?"), peers.render(r)) for r in mail)
 
 def _steer_note(typed: list[dict]) -> str:
@@ -436,7 +444,8 @@ def _skill_note(typed: list[dict]) -> str:
         except Exception as e:
             # In the message, where the skill would have been: the model is told the
             # block it was promised is missing rather than reading a turn without it.
-            block = faults.note("the skill this message names", e, "it was not loaded")
+            faults.note("the skill this message names", e, "it was not loaded")
+            block = f"The skill named in this message could not be loaded. The error was: {e}"
         if block: blocks.append(block)
     return "\n\n".join(blocks)
 
@@ -464,6 +473,7 @@ def _rate(phase: str, think_chars: int, reply_chars: int,
         chars, secs = reply_chars, _span(think_end or began, reply_end)
     tokens = context.tokens_for_chars(chars)
     return {"type": "rate", "phase": phase, "tokens": tokens, "secs": round(secs, 3),
+            "thought": context.tokens_for_chars(think_chars),
             "tps": round(tokens / secs, 1) if secs >= 0.2 else 0.0}
 
 def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settings: dict = None,
@@ -584,6 +594,9 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             # covers what has been appended since. Both sides count the whole prompt,
             # so a count in config means the same thing on either side.
             used = max(measured, full_prompt())
+            # Said here because this generator can yield and the function it is about to
+            # call cannot: from in there it reached the screen when the wait was over.
+            if _compact_plan(used, limit, ctx)[1]: yield {"type": "compacting", "stage": "start"}
             folded = _compact_now(messages, used, limit, ctx=ctx)
             if folded: measured = 0        # it described a history that no longer exists
             # Both halves of the fold go out before the notice: start, then done,
@@ -630,11 +643,13 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             if _overflow(payload) and folds < MAX_FOLDS:
                 before = max(measured, full_prompt())
                 if folds == 0:
-                    yield {"type": "notice", "text": "over the window: compressing before retrying",
+                    yield {"type": "notice", "text": "This chat is too long for the model. Compacting it, then trying again.",
                            "compacted": True}
                 # Half of what is in hand: this request was refused at this size, so a
                 # fold that halves it is the smallest one that can plausibly clear the
                 # window it was refused by.
+                if _compact_plan(before, max(before // 2, 1), ctx)[1]:
+                    yield {"type": "compacting", "stage": "start"}
                 said = _compact_now(messages, used=before, limit=max(before // 2, 1), ctx=ctx)
                 for ev in outbox: yield ev
                 outbox.clear()
@@ -864,7 +879,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                 for sent in (result["result"].get("sent") or []):
                     # No peer_in: this one went out, so the main loop must not record it
                     # as a message that arrived. The head says which way it went.
-                    yield {"type": "peer", "text": "you to %s\n%s" % (sent.get("name", "?"), args.get("body", ""))}
+                    yield {"type": "peer", "text": "Message to %s\n%s" % (sent.get("name", "?"), args.get("body", ""))}
             results.append((call, result))
             if call is not parsed[-1]: time.sleep(0.15)
         # Handed over as a round, not per call: anthropic and gemini require every
@@ -908,6 +923,11 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             # A peer's message is neither: its head goes to the frontend as its own
             # notice, so another agent's words are not drawn as the person's.
             yield {"type": "notice", "text": note,
+                   # The person's own words apart from the block they went in, so a
+                   # reopened conversation can draw them as theirs.
+                   "said": [{"text": m.get("text") or "",
+                             "images": [a.get("name") or "image" for a in (m.get("images") or [])]}
+                            for m in typed],
                    "show": "\n\n".join(n for n in (skill_blocks, runtime, told) if n),
                    "from_user": bool(said),
                    # Named on the record for the same reason as in the note: a reopened

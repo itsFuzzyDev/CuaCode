@@ -12,7 +12,7 @@ The split that makes this readable is the other half of the change: a handler
 does the wire half (read the envelope, reply to it) and `handler/worker.py` does
 the conversation half. Nothing here owns a turn, and nothing there knows an id.
 """
-import os, sys, time
+import os, subprocess, sys, threading, time
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
@@ -99,9 +99,40 @@ def replay(w, env):
     """
     p = providers.get(w.sess.provider)
     tools_seen = 0
+    turn = None
+
+    def close():
+        """What the turn just replayed cost. Its ending is there when a record says it:
+        conversations from before that record existed have the figures and no word."""
+        nonlocal turn
+        if turn and turn["rounds"]:
+            took = store.seconds_between(turn["from"], turn["to"])
+            w.ipc.reply(env, "token", {"state": "turn_end", "how": turn["how"],
+                                       **({"secs": took} if took is not None else {}),
+                                       **({"tokens": turn["out"]} if turn["out"] else {})})
+        turn = None
+
     for r in w.sess.records():
         t = r.get("t")
-        if t == "user":
+        if t == "user" and not r.get("note"):
+            close()
+            turn = {"from": r.get("ts"), "to": r.get("ts"), "out": 0, "rounds": 0, "how": ""}
+        elif turn and t in ("assistant", "tool", "end"):
+            turn["to"] = r.get("ts") or turn["to"]
+        if t == "end":
+            if turn: turn["how"] = r.get("how") or ""
+            close()
+        elif t == "compact":
+            w.ipc.reply(env, "token", {"state": "notice", "token": "Earlier messages were compacted"})
+        elif t == "peer":
+            w.ipc.reply(env, "token", {"state": "peer", "token":
+                "Message from %s\n%s" % (r.get("from_name") or "?", r.get("text") or "")})
+        elif t == "user" and r.get("said"):
+            for m in r["said"]:
+                w.ipc.reply(env, "token", {"state": "user", "token": m.get("text") or "", "mid": True,
+                                           "images": [{"name": n} for n in m.get("images") or []]})
+            if r.get("show"): w.ipc.reply(env, "token", {"state": "notice", "token": r["show"]})
+        elif t == "user":
             # A record the worker marked as a note is runtime text it put in front of the
             # model, not a line the person typed: drawn as the notice it was, or a
             # reopened conversation puts words in their mouth. The tag in the text is
@@ -120,8 +151,13 @@ def replay(w, env):
             # Shown, not hidden: runtime text put in front of the model is the user's to see.
             w.ipc.reply(env, "token", {"state": "notice", "token": r.get("text", "")})
         elif t == "assistant":
+            cost = r.get("u") or {}
+            if turn:
+                turn["rounds"] += 1
+                turn["out"] += cost.get("out") or 0
             if r.get("thinking"):
-                w.ipc.reply(env, "token", {"state": "thinking", "token": r["thinking"]})
+                secs = {"secs": cost["think_secs"]} if cost.get("think_secs") else {}
+                w.ipc.reply(env, "token", {"state": "thinking", "token": r["thinking"], **secs})
             if r.get("content"):
                 w.ipc.reply(env, "token", {"state": "content", "token": r["content"]})
             if r.get("calls"):
@@ -135,6 +171,36 @@ def replay(w, env):
                 "result": wire_result(registry(), name, r.get("result", {})),
                 "index": tools_seen})
             tools_seen += 1
+    close()
+
+
+# How much of a tree the `@` menu is handed, and how long it is worth waiting for one.
+FIND_MOST, FIND_SECS = 20_000, 2.0
+
+
+def find_paths(root: str) -> list:
+    """Every file under `root` and the folders they are in, nearest first, for a menu
+    that filters by typing. What git ignores stays out, and what it has not been told
+    about yet is in: the file the agent made a moment ago is the likeliest one wanted.
+    """
+    root = os.path.realpath(root or os.getcwd())
+    files = []
+    try:
+        got = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                             cwd=root, capture_output=True, timeout=FIND_SECS)
+        if got.returncode == 0:
+            files = [f for f in got.stdout.decode("utf-8", "replace").split("\0") if f]
+    except (OSError, subprocess.TimeoutExpired): pass
+    if not files:
+        until = time.monotonic() + FIND_SECS
+        for here, dirs, names in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "target", "__pycache__")]
+            rel = os.path.relpath(here, root)
+            files += [n if rel == "." else os.path.join(rel, n) for n in names if not n.startswith(".")]
+            if len(files) >= FIND_MOST or time.monotonic() > until: break
+    files = [f.replace(os.sep, "/") for f in files]
+    folders = {f[:i + 1] for f in files for i, c in enumerate(f) if c == "/"}
+    return sorted({*files, *folders}, key=lambda p: (p.rstrip("/").count("/"), not p.endswith("/"), p.lower()))[:FIND_MOST]
 
 
 # ---- handlers ----
@@ -221,7 +287,7 @@ def _context_report(w, env):
         w.ipc.reply(env, "context", context.report(w.sess, w.settings, w.ctx,
                                                    messages=w.messages, last=w.last_turn))
     except Exception as e:
-        w.ipc.reply(env, "status", {"state": "error", "error": f"context.report: {e}"})
+        w.ipc.reply(env, "status", {"state": "error", "error": f"Could not work out what is filling the context. The error was: {e}"})
 
 
 def _usage_report(w, env):
@@ -250,6 +316,14 @@ def _session_root(w):
 
 def _files(w, env):
     w.ipc.reply(env, "files", fs_listing(_session_root(w), env.data.get("dir", "")))
+
+
+def _find(w, env):
+    # On a thread of its own: this is asked mid-turn, on the thread that also hears a
+    # cancel, and a big tree must not make esc wait.
+    root = _session_root(w)
+    threading.Thread(target=lambda: w.ipc.reply(env, "found", {"paths": find_paths(root)}),
+                     daemon=True).start()
 
 
 def _dirs(w, env):
@@ -372,6 +446,15 @@ def _vision_use(w, env):
     w.ipc.reply(env, "providers", _providers_payload())
 
 
+def _helpers(w, env):
+    w.ipc.reply(env, "helpers", {"helpers": config.helpers()})
+
+
+def _helper_use(w, env):
+    config.set_helper(env.data.get("role", ""), env.data.get("name", ""), env.data.get("model", ""))
+    _helpers(w, env)
+
+
 # ---- sessions ----
 
 def _session_fields(w) -> dict:
@@ -448,7 +531,7 @@ def _session_rename(w, env):
     # back later: the auto title never overwrites a chosen one.
     sid = env.data.get("id", "")
     title = (env.data.get("title") or "").strip()
-    if not title: raise ValueError("a name needs something in it")
+    if not title: raise ValueError("Type a name for the chat first.")
     if sid == w.sess.id:
         w.sess.set_title(title, "user")
         w.announce_title(env)
@@ -478,7 +561,7 @@ def tool_detail(session, index: int) -> dict:
     if not 0 <= index < len(results):
         # Not "error": that key means a failed envelope everywhere else, and a call
         # that was rewound away is absent, not broken.
-        return {"index": index, "total": len(results), "unavailable": "no such call"}
+        return {"index": index, "total": len(results), "unavailable": "This call is no longer in the chat"}
     rec = results[index]
     # Positional, since every call yields one tool record in order, but checked by
     # name so a drifted history shows no arguments rather than another call's.
@@ -517,6 +600,7 @@ TABLE = {
     "command.list": Command(_commands, "the inline /commands", direct=True),
     "skill.list": Command(_skills, "installed skills the user may load", direct=True),
     "fs.list": Command(_files, "one directory for the @ menu", direct=True, fields=("dir",)),
+    "fs.find": Command(_find, "every file in the project, for the @ menu", direct=True),
     "dir.list": Command(_dirs, "one directory for the /cwd menu", direct=True, fields=("dir",)),
     "provider.list": Command(_providers, "providers, their models and whether they can see", direct=True),
     "model.list": Command(_model_list, "what a provider says it offers", fields=("name",)),
@@ -524,6 +608,9 @@ TABLE = {
     "provider.set": Command(_provider_set, "write a provider's settings",
                             fields=("name", "model", "api_key", "vision", "params", "effort_map", "model_params")),
     "vision.use": Command(_vision_use, "name the provider that looks at pictures", fields=("name", "model")),
+    "helper.list": Command(_helpers, "which model does each side job", direct=True),
+    "helper.use": Command(_helper_use, "give a side job to a model, or take it back with no name",
+                          fields=("role", "name", "model")),
     "session.list": Command(_sessions, "every conversation, newest first", direct=True),
     "session.new": Command(_session_new, "start a fresh conversation"),
     "session.load": Command(_session_load, "reopen one, then replay it", fields=("id",)),
@@ -563,7 +650,8 @@ def _answer(w, env, handler):
     except SystemExit:
         raise
     except Exception as e:
-        w.ipc.reply(env, "status", {"state": "error", "error": f"{action or 'command'}: {e}"})
+        w.ipc.reply(env, "status", {"state": "error", "action": action,
+                                    "error": f"That did not work. {e}"})
 
 
 def serve(w):

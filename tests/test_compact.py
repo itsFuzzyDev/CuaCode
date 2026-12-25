@@ -286,7 +286,7 @@ try:
                                    ctx={"session": sess})
 finally:
     compact.summarize, compact.note = real_summarize, real_note
-m = _re.search(r"compacted (\d+) records to (\d+)", said or "")
+m = _re.search(r"Compacted (\d+) records to (\d+)", said or "")
 check("the report names the count that went in and the count that came out",
       bool(m) and int(m.group(1)) == len(recs) and int(m.group(2)) == len(sess._records),
       (said, len(recs), len(sess._records)))

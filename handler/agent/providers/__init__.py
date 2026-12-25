@@ -51,7 +51,7 @@ PROVIDERS = {
 
 def get(name: str):
     p = PROVIDERS.get(name)
-    if p is None: raise ValueError(f"unknown provider: {name!r} (have {sorted(PROVIDERS)})")
+    if p is None: raise ValueError(f"There is no provider called {name}. Choose one of {', '.join(sorted(PROVIDERS))}.")
     return p
 
 # Instance state a copy must not inherit, and what it resets to. The client is

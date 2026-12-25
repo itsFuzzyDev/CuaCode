@@ -173,7 +173,7 @@ def set_default_effort(level: str) -> dict:
     chosen: a default that has to be set twice is a default nobody set."""
     level = (level or "").strip()
     if level and level not in effort.LADDER:
-        raise ValueError(f"unknown effort: {level!r} (have {list(effort.LADDER)})")
+        raise ValueError(f"There is no effort level called {level}. Choose one of {', '.join(effort.LADDER)}.")
     cfg = load()
     if cfg.get("effort") == level: return cfg
     cfg["effort"] = level
@@ -357,8 +357,8 @@ def effort_block(level: str, name: str = None, model: str = None, cfg: dict = No
     if effort.reachable(name, p.name, model, level, thinks=can_think(name, model, cfg),
                         override=entry(name, cfg).get("effort_map")):
         return ""
-    return (f"{model or name} cannot stop thinking, so \"off\" would quietly mean its "
-            f"lowest rung - pick that, or override effort_map[\"off\"] for {name}")
+    return (f"{model or name} always thinks, so its effort cannot be off. Choose low for the least thinking, "
+            f"or set what off should send under effort_map for {name} in the config file.")
 
 # Local-server probes, cached for the life of the process: this is read every
 # turn to build the environment block.
@@ -405,6 +405,37 @@ def steps_helper(cfg: dict = None) -> tuple:
     # there is one place to point at a small model rather than two.
     return vision_helper(cfg)
 
+# The jobs a model other than the conversation's can be given, by their key in the file.
+HELPERS = ("vision", "steps", "compactor", "permission")
+
+def helpers(cfg: dict = None) -> list[dict]:
+    """Who does each side job, as the file has it. Blank is nobody named, which means
+    something else for each: whichever can see, the vision helper, the conversation's own."""
+    cfg = cfg or load()
+    out = []
+    for role in HELPERS:
+        named = cfg.get(role)
+        # A bare string names a provider, except here, where it names a mode.
+        if not isinstance(named, dict): named = {"provider": "" if role == "permission" else named}
+        out.append({"role": role, "provider": (named.get("provider") or "").strip(),
+                    "model": (named.get("model") or "").strip()})
+    return out
+
+def set_helper(role: str, name: str, model: str = "") -> dict:
+    """Give a side job to a model, or take it back with a blank name. Refused here, where
+    someone is looking at the setting, rather than when the job next comes up."""
+    if role not in HELPERS: raise ValueError(f"unknown helper: {role!r} (have {list(HELPERS)})")
+    if role == "vision": return set_vision_helper(name, model)
+    name, model = (name or "").strip(), (model or "").strip()
+    if name:
+        providers.get(name)               # raises on unknown, before anything is written
+        if not _reachable(name): raise ValueError(f"{name} cannot be reached. Add an API key for it, or start it if it runs on this computer.")
+    cfg = load()
+    # The mode beside the one that decides is a different setting, and stays.
+    keep = {"mode": permission_mode(cfg)} if role == "permission" else {}
+    cfg[role] = {**keep, "provider": name, "model": model if name else ""}
+    return save(cfg)
+
 def set_vision_helper(name: str, model: str = None) -> dict:
     """Name the provider that looks at images, or "" to go back to auto. Checked here rather than at use
     time: a helper that cannot see or cannot be reached would otherwise fail hours later, inside a tool
@@ -413,9 +444,9 @@ def set_vision_helper(name: str, model: str = None) -> dict:
     name, model = (name or "").strip(), (model or "").strip()
     if name:
         providers.get(name)               # raises on unknown, before anything is written
-        if not _reachable(name): raise ValueError(f"{name} has no key and is not local")
+        if not _reachable(name): raise ValueError(f"{name} cannot be reached. Add an API key for it, or start it if it runs on this computer.")
         if not can_see(name, model=model):
-            raise ValueError(f"{name}/{model or model_for(name)} cannot see images")
+            raise ValueError(f"{model or model_for(name)} from {name} cannot see images. Choose a model that can.")
     cfg = load()
     cfg["vision"] = {"provider": name, "model": model} if (name and model) else name
     return save(cfg)

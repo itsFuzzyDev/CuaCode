@@ -63,6 +63,12 @@ def terminal_ctx(data) -> Ctx:
     return Ctx(info)
 
 
+def _tilde(path: str) -> str:
+    """A path the way a person writes it, from home when it is under it."""
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
 def _size(text: str) -> float:
     """`400k`, `250000`, `40%` -> a number. 0 when it is none of those.
 
@@ -257,9 +263,9 @@ class Worker:
             # A tool that cannot answer the question is asked about. The other
             # direction is a gate that fails open exactly when the tool is confused
             # about what it is about to do.
-            why = f"the tool could not say ({e})"
+            why = f"this one could not be checked: {e}"
         if not why: return True
-        return self.ask_permission(tool, name, args, preview, note or f"bypass keeps these: {why}")
+        return self.ask_permission(tool, name, args, preview, note or f"Bypass mode still asks before anything that may delete data for good ({why}).")
 
     def gate(self):
         """Who a call that needs asking goes to, for the mode in force.
@@ -296,20 +302,20 @@ class Worker:
         started = bool(self.sess.records())
         if not arg:
             if started:
-                return f"cwd: {here} - this conversation has started, so it is fixed"
-            return f"cwd: {here}"
+                return f"Working in {_tilde(here)}. A new chat can be somewhere else."
+            return f"Working in {_tilde(here)}"
         # `~` first: it is the only spelling that does not depend on where the
         # process was launched, and a relative path is a path from the conversation's
         # own directory rather than from wherever the worker happened to start.
         want = os.path.abspath(os.path.join(here, os.path.expanduser(arg)))
         if not os.path.isdir(want):
-            return f"cwd: {arg} is not a directory on this machine"
+            return f"There is no folder {arg}"
         if started:
-            return (f"cwd: {here} - this conversation has started, so it is fixed; "
-                    "open a new session to work somewhere else")
+            return (f"This chat stays in {_tilde(here)}, where it started. "
+                    "Start a new chat to work somewhere else.")
         self.sess.set_cwd(want)
         self.ctx["cwd"] = want
-        return f"cwd: {want} - this conversation starts there"
+        return f"Now working in {_tilde(want)}"
 
     # ---- the inline /commands ----
 
@@ -326,45 +332,45 @@ class Worker:
         notices = []
         for name, arg in names:
             try: notice = self.run_inline(name, arg)
-            except ValueError as e: notice = f"{name}: {e}"
+            except ValueError as e: notice = f"/{name} did not work. {e}"
             if notice: notices.append(notice)
         if res.blocking and res.text.strip():
             # Said, because the rest of the line is a request nobody is answering.
-            notices.append("only the command ran, the rest of that message was not sent")
+            notices.append("Only the command ran. The rest of that message was not sent.")
         return (None if res.blocking else res.text), notices
 
     def run_inline(self, name, arg) -> str:
         """Run one inline command, returning the notice line to show the user."""
         if name == "provider":
             if not arg:
-                return f"provider: {self.settings['provider']} - {self.settings.get('model', 'no model')}"
+                return f"The provider is {self.settings['provider']}, with {self.settings.get('model', 'no model')}"
             self.settings = config.settings(config.use(arg))
             self.sess.set_provider(self.settings["provider"])
             self.messages = self.sess.messages()
-            return f"provider -> {self.settings['provider']} - {self.settings.get('model', 'no model')}"
+            return f"Switched to {self.settings['provider']}, with {self.settings.get('model', 'no model')}"
         if name == "model":
             if not arg:
-                return f"model: {self.settings.get('model', 'no model')} on {self.settings['provider']}"
+                return f"The model is {self.settings.get('model', 'no model')}, from {self.settings['provider']}"
             config.update(self.settings["provider"], model=arg)
             self.settings = config.settings()
             self.sess.set_model(arg)
             # A model swap can turn vision off; rebuild history or the next request
             # fails on the screenshots it still holds.
             self.messages = self.sess.messages()
-            return f"model -> {arg}"
+            return f"Switched to {arg}"
         if name == "vision":
             if not arg:
-                return f"vision: {config.vision_helper()[0] or 'default - whichever can see'}"
+                return f"Images go to {config.vision_helper()[0] or 'whichever provider can see them'}"
             config.set_vision_helper(arg)
-            return f"vision -> {arg}"
+            return f"Images now go to {arg}"
         if name == "effort":
             if not arg:
-                return f"effort: {self.sess.effort}"
+                return f"The effort is {self.sess.effort}"
             if reason := config.effort_block(arg):
-                return f"effort: {reason}"
+                return reason
             self.sess.set_effort(arg)
             config.set_default_effort(self.sess.effort)
-            return f"effort -> {self.sess.effort}"
+            return f"Effort set to {self.sess.effort}"
         if name == "cwd":
             return self.set_cwd_here(arg)
         if name == "compact":
@@ -377,45 +383,51 @@ class Worker:
             want = arg.strip().lower()
             if want in ("off", "never", "none"):
                 config.set_compact(0)
-                return "compact: off - the conversation will not compact on its own"
+                return "Automatic compaction is off. /compact still does it by hand."
             if want in ("auto", "default", "ratio"):
                 config.set_compact(None)
                 window = config.context_window(self.settings["provider"], self.settings.get("model", ""))
                 limit = compact.trigger({**self.settings, "effort": self.sess.effort})
                 if not limit:
-                    return "compact: automatic, but this model's window is unknown"
+                    return ("The size of this model's context is not known, so this chat only compacts once it is too long "
+                            "for the model. To compact sooner, set a size such as /compact 400k.")
                 # Say the actual rule rather than "automatic": on this window it is a
                 # number, and a number is what someone can check against /context.
                 share = round(compact.ratio(window) * 100) if window else 0
-                return f"compact -> automatic: {share}% of the window ({limit:,} tokens here)"
+                return f"Compacts by itself at {share}% of the context, {usage.amount(limit)} tokens with this model"
             n = _size(want)
-            if not n: return f"compact: {arg!r} is not a size (400k, 250000, 40%)"
+            if not n: return f"{arg} is not a size. Try 400k, 250000 or 40%."
             config.set_compact(n)
             limit = compact.trigger({**self.settings, "effort": self.sess.effort})
             # A count is a count; a share is a share. Formatted from what was typed, so
             # "400k" is not echoed back as "400,000.0".
-            said = f"over {int(n):,} tokens" if n > 1 else f"at {round(n * 100)}% of the window"
-            return f"compact -> {said} ({limit:,} tokens here)" if limit else f"compact -> {said}"
+            said = f"at {usage.amount(n)} tokens" if n > 1 else f"at {round(n * 100)}% of the context"
+            # The model's own limit can be under the one asked for.
+            here = f", {usage.amount(limit)} tokens with this model" if limit and limit != n else ""
+            return f"Compacts by itself {said}{here}"
         if name == "context":
             r = context.report(self.sess, self.settings, self.ctx, messages=self.messages,
                                last=self.last_turn)
-            left = f" ({r['free']} left of {r['window']})" if r.get("window") else ""
-            kind = "measured" if r.get("measured") else "estimated"
-            return f"context: {r['used']} tokens filling the window{left} \u00b7 {kind}"
+            # An estimate says so. A measured figure needs no word.
+            about = "" if r.get("measured") else "About "
+            if not r.get("window"): return f"{about}{usage.amount(r['used'])} tokens of context used"
+            return (f"{about}{usage.amount(r['used'])} of {usage.amount(r['window'])} tokens used, "
+                    f"{round(r['used'] * 100 / r['window'])}% of the context")
         if name == "usage":
             t = usage.rollup(0)
             tot = t.get("total") or {}
             # The cache share, when any round reported one: without it the input figure reads as
             # every prompt at full price, which is what made this command worth distrusting.
             cached = tot.get("cache") or 0
-            share = f" \u00b7 {round(cached * 100 / tot['in'])}% cached" if cached and tot.get("in") else ""
-            return (f"usage: {t.get('sessions', 0)} sessions \u00b7 {tot.get('rounds', 0)} rounds \u00b7 "
-                    f"{tot.get('in', 0)} in / {tot.get('out', 0)} out tokens{share}")
+            share = f" ({round(cached * 100 / tot['in'])}% from cache)" if cached and tot.get("in") else ""
+            n = t.get("sessions", 0)
+            return (f"{n:,} chat{'' if n == 1 else 's'} so far: {usage.amount(tot.get('in', 0))} tokens in{share}, "
+                    f"{usage.amount(tot.get('out', 0))} out")
         if name == "version":
             # The build the worker is running out of, which is not always the one a
             # frontend was built from: both read the same tree, and only one of them
             # is rebuilt when the other's source moves.
-            return f"version {version.stamp()} \u00b7 `cuacode doctor` compares it with origin"
+            return f"CuaCode {version.stamp()}. `cuacode doctor` checks for a newer one."
         return None
 
     def fold_now(self) -> str:
@@ -431,7 +443,7 @@ class Worker:
         # hand, so the fold aims below it and leaves room rather than landing on it.
         here = compact.tokens(self.messages)
         if not here:
-            return "compact: nothing here worth compacting yet"
+            return "There is not enough here to compact yet"
         # The one place the emit goes in for a fold with no round around it.
         self.ctx["emit"] = self._fold_progress
         try:
@@ -440,7 +452,7 @@ class Worker:
             self.ctx.pop("emit", None)
             # The line has to come down again whether or not the fold worked.
             self.ipc.send("status", {"state": "compacting", "stage": "done"})
-        return said or "compact: nothing here worth compacting yet"
+        return said or "There is not enough here to compact yet"
 
     def _fold_progress(self, ev: dict):
         """A fold's own events, for a fold that is not running inside a round.
@@ -585,7 +597,7 @@ class Worker:
             known = set(registry())
             missing = [t for t in allow if t not in known]
             if missing:
-                said = f"unknown tool(s): {', '.join(missing)}"
+                said = f"Nothing was run, because these tools are not installed: {', '.join(missing)}"
                 # In `result.text` as well as in the event: a program reads the
                 # result, and an empty one beside a reason it never saw is the exact
                 # shape of a bug report that says "it returned nothing".
@@ -598,8 +610,8 @@ class Worker:
         if attached and not config.can_see(self.settings["provider"]):
             names = ", ".join(a.get("name") or "image" for a in attached)
             yield "token", {"state": "notice", "status": "running",
-                            "token": f"{len(attached)} image(s) not sent ({names}): "
-                                     f"{self.settings.get('model') or self.settings['provider']} cannot see images"}
+                            "token": f"{self.settings.get('model') or self.settings['provider']} cannot see images, so "
+                                     f"{len(attached)} {'image was' if len(attached) == 1 else 'images were'} not sent: {names}"}
             attached = []
         # Asked before the record is written, because "is this the opening message"
         # stops being answerable the moment it is one.
@@ -632,31 +644,36 @@ class Worker:
                                  apps=[self.ctx.get("frontmost_app") or ""])
         except Exception as e:
             notes = []
+            faults.note("recall", e, "this turn carries no recalled memories")
             yield "token", {"state": "notice", "status": "running",
-                            "token": faults.note("recall", e, "this turn carries no recalled memories")}
+                            "token": "Memories could not be looked up, so this reply goes without them. "
+                                     f"The error was: {e}"}
         # Project documentation: names and sizes only, at most twice in a conversation.
         try:
             docs = instructions.docs_block(text, sid=self.sess.id, path=self.ctx.get("cwd") or "",
                                            first=opening)
         except Exception as e:
             docs = ""
+            faults.note("the docs block", e, "the model is not being pointed at this repo's docs")
             yield "token", {"state": "notice", "status": "running",
-                            "token": faults.note("the docs block", e,
-                                                 "the model is not being pointed at this repo's docs")}
+                            "token": "This project's docs could not be listed, so the model was not told about them. "
+                                     f"The error was: {e}"}
         # A message that opens with /<skill> loads that skill's instructions.
         try:
             skill_block = skills.invocation(text)
         except Exception as e:
             skill_block = ""
+            faults.note("the skill block", e, "the skill this message names did not load")
             yield "token", {"state": "notice", "status": "running",
-                            "token": faults.note("the skill block", e, "the skill this message names did not load")}
+                            "token": "Skills could not be loaded, so this reply goes without any you named. "
+                                     f"The error was: {e}"}
         # A peer message that started this turn: recorded as a peer's words rather than
         # as the person's, and drawn with the buddy mark. One place for both paths,
         # because a wake turn takes the same door a typed message does.
         if peer_tag:
             self.sess.add_peer(peer_tag.get("from", ""), peer_tag.get("name", ""),
                                peer_tag.get("from_cwd", ""), peer_tag.get("text", ""))
-            shown = "peer message from %s\n%s" % (peer_tag.get("name", "?"), peer_tag.get("body", ""))
+            shown = "Message from %s\n%s" % (peer_tag.get("name", "?"), peer_tag.get("body", ""))
             yield "token", {"state": "peer", "token": shown, "status": "running"}
         # The block itself still rides beside the message for the model; on a peer turn
         # the peer state already said all of it, and drawing it twice is a row nobody
@@ -780,7 +797,9 @@ class Worker:
                     self.sess.commit()
                     self.pending_note = chunk.get("note", "")
                     stopped = "error"
-                    yield "token", {"state": "error", "token": chunk.get("error", ""),
+                    yield "token", {"state": "error", "token": "This reply was cut off partway. What had arrived was kept, "
+                                             "so send another message to carry on. "
+                                             f"The error was: {chunk.get('error', '')}",
                                     "status": "error", "kept": True,
                                     "msg_count": len(self.messages),
                                     "result": outcome("error")}
@@ -861,7 +880,7 @@ class Worker:
                     # as the notice it was and not as something the person typed.
                     if not peer_from:
                         self.sess.add_user(chunk.get("text", ""), chunk.get("images") or None,
-                                           note=True)
+                                           note=True, said=chunk.get("said"), show=chunk.get("show"))
                     # Only the runtime half goes to the frontend: it drew the user's
                     # line when they typed it.
                     shown = chunk.get("show", chunk.get("text", ""))
@@ -891,9 +910,10 @@ class Worker:
             # Named: this is the row a person reads when a turn dies, and str(e)
             # alone is a sentence with no subject. The round was rewound, so the
             # note also says the conversation is intact.
+            faults.note("the turn", e, "the round was rewound and the conversation is whole")
             yield "token", {"state": "error",
-                            "token": faults.note("the turn", e,
-                                                 "the round was rewound and the conversation is whole"),
+                            "token": "This reply stopped because of an error, and its last step was not kept. "
+                                     f"Send another message to carry on. The error was: {e}",
                             "status": "error", "result": outcome("error")}
         finally:
             # Closed rather than dropped: a round budget stops in the middle of the
@@ -913,6 +933,9 @@ class Worker:
             # Anything typed during the turn that the loop never reached goes back on
             # the inbox and is answered as an ordinary next message.
             ipc.end_run()
+        # After everything the turn recorded, a rewound round included.
+        self.sess.add_end(stopped)
+        self.sess.commit()
         if stopped == "max_rounds":
             # Said as a done, with the reason: the rounds that ran are whole and the
             # conversation is resumable, so this is a ceiling reached, not a failure.

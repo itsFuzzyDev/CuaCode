@@ -356,7 +356,7 @@ def head(rec: dict) -> str:
     four-pointed star), so this is text only: a glyph here would be a second
     character for the same meaning.
     """
-    return f"peer message from {rec.get('from_name', '?')} ({rec.get('from', '?')})"
+    return f"Message from {rec.get('from_name', '?')}"
 
 def as_cmds(sid: str) -> list:
     """Claimed mail as `cmd` envelopes, shaped like the ones a frontend sends, so an
