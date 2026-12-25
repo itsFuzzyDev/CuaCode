@@ -102,6 +102,10 @@ pub struct Transcript {
     /// typed mid-turn, a peer's message, a notice. Text that is still arriving
     /// belongs to the row it started in, wherever that row now sits.
     open: Option<usize>,
+    /// Rows before this one belong to turns that are over. A call there with no
+    /// result never ran: esc or a dropped link landed while it was being written,
+    /// and the worker threw it away without a word.
+    settled: usize,
 }
 
 impl Transcript {
@@ -150,6 +154,7 @@ impl Transcript {
             // moment it was typed mid-turn.
             ("token", "done" | "cancelled") => {
                 self.next_block();
+                self.settled = self.rows.len();
                 false
             }
             ("token", "tool_output") => {
@@ -167,6 +172,11 @@ impl Transcript {
                 let text = ev.payload.error.clone().unwrap_or_else(|| ev.token_text());
                 self.next_block();
                 self.rows.push(Row::Error(text));
+                // Only a turn's own failure ends it. A side command that failed says
+                // so with no `status`, while the call in flight still owes a result.
+                if ev.env.kind == "token" && ev.status() == "error" {
+                    self.settled = self.rows.len();
+                }
                 true
             }
             _ => false,
@@ -298,21 +308,19 @@ impl Transcript {
     /// The result lands on the call it answers: the oldest unanswered one of
     /// the same name, which is what makes a replayed round read in the order it
     /// happened rather than as a pile of results at the end.
+    ///
+    /// Of this turn's calls only. An unanswered call from a turn that was stopped
+    /// is never going to be answered, and it used to take the next turn's result.
     fn result(&mut self, ev: &Event) {
         let name = ev.token_text();
         let index = ev.payload.index;
         let summary = ev.payload.result.as_ref().map(brief).unwrap_or_default();
-        // Two passes, not a chained `or_else`: the second closure borrows the
-        // rows again, and the first borrow would still be alive.
-        let slot = self
-            .rows
+        let live = &self.rows[self.settled..];
+        let slot = live
             .iter()
             .position(|row| matches!(row, Row::Tool { name: n, result: None, .. } if *n == name))
-            .or_else(|| {
-                self.rows
-                    .iter()
-                    .position(|row| matches!(row, Row::Tool { result: None, .. }))
-            });
+            .or_else(|| live.iter().position(|row| matches!(row, Row::Tool { result: None, .. })))
+            .map(|i| i + self.settled);
         match slot {
             Some(i) => {
                 if let Row::Tool { result, index: slot_index, .. } = &mut self.rows[i] {
@@ -684,6 +692,37 @@ mod tests {
             other => panic!("expected a tool row, got {other:?}"),
         }
         assert!(matches!(&t.rows[1], Row::Tool { result: None, .. }));
+    }
+
+    #[test]
+    fn a_call_from_a_stopped_turn_does_not_take_the_next_turns_result() {
+        let call = r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"shell","args":{"command":"ls"}}]}}"#;
+        let answer = r#"{"type":"token","id":"b","data":{"state":"tool_output","token":"shell","index":0,"result":{"result":{"exit_code":0}}}}"#;
+        for end in [
+            r#"{"type":"token","id":"a","data":{"state":"cancelled","status":"cancelled","token":"cancelled"}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"error","status":"error","token":"connection lost"}}"#,
+        ] {
+            let mut t = Transcript::default();
+            for line in [call, end, call, answer] {
+                t.apply(&ev(line));
+            }
+            let answered: Vec<bool> = t
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Tool { result, .. } => Some(result.is_some()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(answered, vec![false, true], "after {end}");
+        }
+        // A side command that fails mid-turn ends nothing: the call still gets its own.
+        let mut t = Transcript::default();
+        for line in [call, r#"{"type":"status","id":"c","data":{"state":"error","error":"no such session"}}"#, answer] {
+            t.apply(&ev(line));
+        }
+        assert!(matches!(&t.rows[0], Row::Tool { result: Some(_), .. }));
+        assert_eq!(t.rows.len(), 2);
     }
 
     #[test]
