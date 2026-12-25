@@ -463,9 +463,11 @@ impl App {
         let was = self.running();
         self.log.apply(&ev);
         match ev.state() {
-            "rate" => self.speed.count(Instant::now(), self.log.running().and_then(|s| s.tokens()).map_or(0, |(n, _)| n)),
-            // The round is over, or what comes next is a tool's to do.
-            "usage" | "tool_calls" | "tool_output" => self.speed.stop(),
+            "rate" => {
+                let tokens = self.log.running().and_then(|s| s.tokens()).map_or(0, |(n, _)| n);
+                self.speed.count(Instant::now(), tokens, ev.payload.tps.unwrap_or(0.0));
+            }
+            "usage" => self.speed.next(),
             _ => {}
         }
         // The chat an update left is all here again, so its place in it is too.

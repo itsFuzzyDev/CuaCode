@@ -118,35 +118,39 @@ pub fn running_cost(log: &Transcript, speed: &Speed) -> Vec<String> {
 }
 
 /// How fast the model is writing at this moment: the last few seconds of a count that only
-/// grows. The worker's own rate is the average since the thought or the answer began.
+/// grows. The worker's own rate is the average since the thought or the answer began, which
+/// is the same thing for the first moments, before there is anything to count over.
 #[derive(Default)]
-pub struct Speed(VecDeque<(Instant, i64)>);
+pub struct Speed {
+    seen: VecDeque<(Instant, i64)>,
+    last: Option<(Instant, i64)>,
+}
 
 const OVER: Duration = Duration::from_secs(3);
 
 impl Speed {
-    pub fn count(&mut self, at: Instant, tokens: i64) {
-        // A count that went down is another round's.
-        if self.0.back().is_some_and(|&(_, last)| tokens < last) {
-            self.0.clear();
+    pub fn count(&mut self, at: Instant, tokens: i64, average: f64) {
+        self.seen.push_back((at, tokens));
+        while self.seen.front().is_some_and(|&(first, _)| at.duration_since(first) > OVER) {
+            self.seen.pop_front();
         }
-        self.0.push_back((at, tokens));
-        while self.0.front().is_some_and(|&(first, _)| at.duration_since(first) > OVER) {
-            self.0.pop_front();
+        let (from, first) = self.seen[0];
+        let secs = at.duration_since(from).as_secs_f64();
+        let speed = if secs >= 0.5 { (tokens - first) as f64 / secs } else { average };
+        if speed >= 1.0 {
+            self.last = Some((at, speed.round() as i64));
         }
     }
 
-    pub fn stop(&mut self) {
-        self.0.clear();
+    /// The round is over, and the next one counts from somewhere else.
+    pub fn next(&mut self) {
+        self.seen.clear();
     }
 
-    /// Nothing until there is half a second to go by, and nothing once it has gone quiet:
-    /// a command is running, or a call is being written that arrives whole.
+    /// Held through the moment between two rounds, and gone once it has been quiet: a
+    /// command is running, or a call is being written that arrives whole.
     fn now(&self, now: Instant) -> Option<i64> {
-        let (&(from, first), &(until, last)) = (self.0.front()?, self.0.back()?);
-        let secs = until.duration_since(from).as_secs_f64();
-        let quiet = now.duration_since(until) > OVER / 2;
-        (secs >= 0.5 && !quiet && last > first).then(|| ((last - first) as f64 / secs).round() as i64)
+        self.last.filter(|&(at, _)| now.duration_since(at) < Duration::from_secs(2)).map(|(_, n)| n)
     }
 }
 
@@ -159,16 +163,20 @@ mod tests {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
         let mut speed = Speed::default();
-        speed.count(at(0), 1000);
         assert_eq!(speed.now(at(0)), None);
-        (1..=20).for_each(|n| speed.count(at(n * 250), 1000 + 5 * n as i64));
+        speed.count(at(0), 1000, 31.0);
+        assert_eq!(speed.now(at(0)), Some(31));
+        (1..=20).for_each(|n| speed.count(at(n * 250), 1000 + 5 * n as i64, 31.0));
         assert_eq!(speed.now(at(5000)), Some(20));
         // Four times as fast from here, and soon nothing is left of how it was.
-        (1..=16).for_each(|n| speed.count(at(5000 + n * 250), 1100 + 20 * n as i64));
+        (1..=16).for_each(|n| speed.count(at(5000 + n * 250), 1100 + 20 * n as i64, 31.0));
         assert_eq!(speed.now(at(9000)), Some(80));
-        assert_eq!(speed.now(at(11000)), None);
-        speed.count(at(11100), 3);
-        assert_eq!(speed.now(at(11100)), None);
+        // The next round starts its own count, and the last speed stays until it has one.
+        speed.next();
+        assert_eq!(speed.now(at(10000)), Some(80));
+        speed.count(at(10100), 3, 45.0);
+        assert_eq!(speed.now(at(10100)), Some(45));
+        assert_eq!(speed.now(at(12200)), None);
     }
 
     fn text(doing: &str, room: usize) -> String {
