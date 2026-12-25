@@ -134,20 +134,20 @@ pub fn link_urls(runs: &[Run]) -> Vec<Option<&str>> {
         while i < runs.len() && is_link(&runs[i].1) {
             i += 1;
         }
-        let url = if i == start + 1 && is_url(&runs[start].0) {
-            Some(runs[start].0.as_str())
-        } else {
-            runs.get(i)
-                .and_then(|(text, _)| text.strip_prefix(" ("))
-                .and_then(|text| text.strip_suffix(')'))
-        };
+        let written = runs
+            .get(i)
+            .and_then(|(text, _)| text.strip_prefix(" ("))
+            .and_then(|text| text.strip_suffix(')'));
+        let itself = i == start + 1 && is_url(&runs[start].0);
+        let url = if itself { Some(runs[start].0.as_str()) } else { written };
         if let Some(url) = url {
             for slot in &mut out[start..i] {
                 *slot = Some(url);
             }
             // The address is where it goes and is worth a press as much as the
             // label is, so it carries the link too.
-            if let Some(slot) = out.get_mut(i) {
+            // What only comes after an address is not.
+            if let Some(slot) = out.get_mut(i).filter(|_| written == Some(url)) {
                 *slot = Some(url);
             }
         }

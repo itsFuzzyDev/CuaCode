@@ -26,7 +26,7 @@ macro_rules! icons {
 }
 icons!(
     "file", "send", "send-off", "stop", "anthropic", "deepseek", "gemini", "groq", "mistral", "nvidia", "ollama", "openai", "openrouter",
-    "together", "xai"
+    "together", "xai", "copy", "copy-on", "copied"
 );
 
 /// The columns and rows an icon takes. The buttons are the only ones over one row.
@@ -107,6 +107,33 @@ pub fn provider(buf: &mut Buffer, x: u16, y: u16, name: &str) {
         Some(icon) => put(buf, x, y, icon, SMALL),
         None => {
             buf.set_string(x, y, "●", Style::new().fg(theme::provider(name)));
+        }
+    }
+}
+
+/// What a copy button is drawn as, and how wide that is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Copy {
+    Resting,
+    Pointed,
+    Done,
+}
+
+/// The columns a copy button takes, which where there are no pictures is a word.
+pub fn copy_width() -> u16 {
+    if ON.get().is_some() { SMALL.0 } else { 6 }
+}
+
+pub fn copy(buf: &mut Buffer, x: u16, y: u16, state: Copy) {
+    let (name, word, colour) = match state {
+        Copy::Resting => ("copy", "  copy", theme::faint()),
+        Copy::Pointed => ("copy-on", "  copy", theme::bright()),
+        Copy::Done => ("copied", "copied", theme::green()),
+    };
+    match named(name) {
+        Some(icon) => put(buf, x, y, icon, SMALL),
+        None => {
+            buf.set_string(x, y, word, Style::new().fg(colour));
         }
     }
 }

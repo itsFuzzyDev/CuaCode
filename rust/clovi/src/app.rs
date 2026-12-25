@@ -26,6 +26,7 @@ use crate::chat::{Chat, Press, last_words};
 use crate::composer::{Chip, Draft, Fill, file_chip};
 use crate::copy::{self, Select};
 use crate::draw;
+use crate::icons;
 use crate::keys::{self, Action, Keymap};
 use crate::menu::{self, About, Item, Kind, Menu, Recent};
 use crate::pill::{Pill, Speed};
@@ -56,6 +57,10 @@ const CALLS_EVERY: Duration = Duration::from_secs(7);
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
     Line(Press),
+    /// What is copied whole, by its place in the chat, or the page that is open.
+    Copy(Option<usize>),
+    /// A link in the chat, by its place among them.
+    Link(usize),
     Files,
     Model,
     Effort,
@@ -131,6 +136,10 @@ pub struct App {
     /// The rail mark pressed last and which of its messages that was.
     pub railed: Option<(usize, usize)>,
     pub flash: Option<(String, Instant)>,
+    /// What was just copied by its button, which says so until then.
+    pub copied: Option<(Option<usize>, Instant)>,
+    /// What the pointer is on.
+    pub over: Option<Hit>,
     pressed: Option<Position>,
     pub select: Option<Select>,
     quit_asked: Option<Instant>,
@@ -226,6 +235,8 @@ impl App {
             rested: now,
             railed: None,
             flash: None,
+            copied: None,
+            over: None,
             pressed: None,
             select: None,
             quit_asked: None,
@@ -387,6 +398,10 @@ impl App {
             self.after = None;
             drew = true;
         }
+        if self.copied.is_some_and(|(_, at)| at <= now) {
+            self.copied = None;
+            drew = true;
+        }
         if self.flash.as_ref().is_some_and(|(_, at)| *at <= now) {
             self.flash = None;
             drew = true;
@@ -404,6 +419,7 @@ impl App {
         [
             self.after.as_ref().and_then(|a| a.until),
             self.flash.as_ref().map(|(_, at)| *at),
+            self.copied.map(|(_, at)| at),
             self.pending.as_ref().map(|_| self.since_key + ASK_AFTER),
             self.hover.map(|_| self.rested + REST).filter(|at| *at > Instant::now()),
             matches!(self.update, Some(Step::Offered(_))).then(|| {
@@ -1341,7 +1357,7 @@ impl App {
 
     // ---- the mouse
 
-    fn hit(&self, at: Position) -> Option<Hit> {
+    pub fn hit(&self, at: Position) -> Option<Hit> {
         // The last one drawn is the one on top.
         self.hits.iter().rev().find(|(rect, _)| rect.contains(at)).map(|&(_, hit)| hit)
     }
@@ -1439,8 +1455,55 @@ impl App {
         self.select = Some(Select { from, to: place(self.top, at) });
     }
 
+    /// Where the link under the pointer goes.
+    pub fn pointed(&self) -> Option<&str> {
+        match self.over {
+            Some(Hit::Link(n)) => self.chat.links.get(n).map(|l| l.url.as_str()),
+            _ => None,
+        }
+    }
+
+    /// How the copy button of this one looks now.
+    pub fn copying(&self, which: Option<usize>) -> icons::Copy {
+        if self.copied.is_some_and(|(n, _)| n == which) {
+            icons::Copy::Done
+        } else if self.over == Some(Hit::Copy(which)) {
+            icons::Copy::Pointed
+        } else {
+            icons::Copy::Resting
+        }
+    }
+
+    /// Open an address in the browser. A file is only named, since opening one can run it,
+    /// and so is anything when the screen is on another machine than the reader.
+    fn follow_link(&mut self, url: &str) {
+        let web = url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:");
+        let away = ["SSH_TTY", "SSH_CONNECTION"].iter().any(|v| std::env::var_os(v).is_some());
+        if web && !away && copy::browse(url) {
+            return self.flash("Opened in the browser");
+        }
+        self.mark.extend(copy::copy(url));
+        self.flash(if web { "Copied the address" } else { "Copied the path" });
+    }
+
     fn click(&mut self, hit: Hit, at: Position) {
         match hit {
+            Hit::Copy(which) => {
+                let page = |open: &Opened| open.lines.iter().map(Line::to_string).collect::<Vec<_>>().join("\n");
+                let text = match which {
+                    Some(n) => self.chat.copies.get(n).map(|c| c.text.clone()),
+                    None => self.opened.as_ref().map(page),
+                };
+                if let Some(text) = text {
+                    self.mark.extend(copy::copy(&text));
+                    self.copied = Some((which, Instant::now() + FLASH_FOR));
+                }
+            }
+            Hit::Link(n) => {
+                if let Some(url) = self.chat.links.get(n).map(|l| l.url.clone()) {
+                    self.follow_link(&url);
+                }
+            }
             Hit::Line(Press::Toggle(row)) => {
                 // What was pressed stays where it is, so the view stops following.
                 if self.place == Place::End && self.bottom() > 0 {

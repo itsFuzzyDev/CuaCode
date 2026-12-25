@@ -3,9 +3,10 @@
 
 use cuacode::code::{Fence, Tone};
 use cuacode_term::markdown::{fence_info, inline, rule_cell};
-use cuacode_term::text::{Link, Run, link_urls, runs_width, untabbed, wrap_runs};
+use cuacode_term::text::{Link, Run, runs_width, untabbed, wrap_runs};
 use ratatui::style::{Modifier, Style};
 
+use crate::prose::{self, Refs};
 use crate::theme;
 
 #[derive(Debug, PartialEq)]
@@ -31,6 +32,8 @@ pub fn pieces(text: &str) -> Vec<Piece> {
     };
     let lines: Vec<&str> = text.split('\n').collect();
     let mut at = 0;
+    // Whether what is set in belongs to a list, and is not code for being set in.
+    let mut listed = false;
     while at < lines.len() {
         let line = lines[at];
         at += 1;
@@ -48,12 +51,23 @@ pub fn pieces(text: &str) -> Vec<Piece> {
             let lang = info.split_whitespace().next().unwrap_or("").to_string();
             out.push(Piece::Code(lang, code));
             at = end + 1;
-        } else if trimmed.starts_with('|') && lines.get(at).is_some_and(|next| ruled(next)) {
+        } else if line.starts_with("    ") && !trimmed.is_empty() && !listed && (at < 2 || lines[at - 2].trim().is_empty()) {
             close(&mut prose, &mut out);
-            let end = (at..lines.len()).find(|&n| !lines[n].trim_start().starts_with('|')).unwrap_or(lines.len());
+            let mut end = (at..lines.len()).find(|&n| !lines[n].starts_with("    ") && !lines[n].trim().is_empty()).unwrap_or(lines.len());
+            while lines[end - 1].trim().is_empty() {
+                end -= 1;
+            }
+            out.push(Piece::Code(String::new(), lines[at - 1..end].iter().map(|l| l.get(4..).unwrap_or("").to_string()).collect()));
+            at = end;
+        } else if line.contains('|') && !trimmed.starts_with('>') && lines.get(at).is_some_and(|next| ruled(next)) {
+            close(&mut prose, &mut out);
+            let end = (at..lines.len()).find(|&n| !lines[n].contains('|')).unwrap_or(lines.len());
             out.push(Piece::Table(lines[at - 1..end].iter().map(|l| l.trim().to_string()).collect()));
             at = end;
         } else {
+            if !trimmed.is_empty() && (trimmed.len() == line.len() || prose::item(trimmed)) {
+                listed = prose::item(trimmed);
+            }
             prose.push_str(line);
             prose.push('\n');
         }
@@ -80,11 +94,20 @@ fn cells(line: &str) -> Vec<String> {
 }
 
 fn ruled(line: &str) -> bool {
-    line.trim_start().starts_with('|') && cells(line).iter().all(|c| rule_cell(c))
+    line.contains('|') && cells(line).iter().all(|c| rule_cell(c))
 }
 
 /// A line of code in its colours.
 pub fn code(lines: &[String], lang: &str) -> Vec<Vec<Run>> {
+    if matches!(lang, "diff" | "patch") {
+        let colour = |l: &str| match l.chars().next() {
+            Some('+') => theme::green(),
+            Some('-') => theme::red(),
+            Some('@') => theme::gray(),
+            _ => theme::text(),
+        };
+        return lines.iter().map(|l| vec![(untabbed(l).to_string(), Style::new().fg(colour(l)))]).collect();
+    }
     let mut fence = Fence::new(lang);
     let tone = |tone| match tone {
         Tone::Plain => theme::text(),
@@ -143,7 +166,7 @@ pub fn weigh((text, style): Run) -> Run {
 /// A table in a box, at most `room` wide. A cell too long for its column goes on under
 /// itself: what a table says is worth more than its height. `None` when there are more
 /// columns than there is room to show.
-pub fn table(rows: &[String], room: usize) -> Option<(Vec<Vec<Run>>, Vec<Link>)> {
+pub fn table(rows: &[String], room: usize, refs: &Refs) -> Option<(Vec<Vec<Run>>, Vec<Link>)> {
     const LEAST: usize = 6;
     let marks = cells(rows.get(1)?);
     let count = marks.len();
@@ -151,15 +174,20 @@ pub fn table(rows: &[String], room: usize) -> Option<(Vec<Vec<Run>>, Vec<Link>)>
     if avail < LEAST * count {
         return None;
     }
-    let right: Vec<bool> = marks.iter().map(|m| m.ends_with(':') && !m.starts_with(':')).collect();
+    // How much of what is left over in a cell goes in front of its words, in halves.
+    let before: Vec<usize> = marks.iter().map(|m| if !m.ends_with(':') { 0 } else if m.starts_with(':') { 1 } else { 2 }).collect();
     let body = rows.iter().enumerate().filter(|(n, _)| *n != 1).map(|(n, row)| {
         let style = if n == 0 { Style::new().fg(theme::bright()).add_modifier(Modifier::BOLD) } else { Style::new().fg(theme::text()) };
         let mut row = cells(row);
         row.resize(count, String::new());
-        row.iter().map(|cell| inline(cell, style).into_iter().map(weigh).collect()).collect()
+        let cell = |cell: &String| {
+            let (runs, urls) = prose::linked(inline(&prose::words(cell, refs).replace('\n', " "), style));
+            (runs.into_iter().map(weigh).collect::<Vec<Run>>(), urls)
+        };
+        row.iter().map(cell).collect()
     });
-    let body: Vec<Vec<Vec<Run>>> = body.collect();
-    let mut widths: Vec<usize> = (0..count).map(|c| body.iter().map(|row| runs_width(&row[c])).max().unwrap_or(0).clamp(1, avail)).collect();
+    let body: Vec<Vec<(Vec<Run>, Vec<Option<String>>)>> = body.collect();
+    let mut widths: Vec<usize> = (0..count).map(|c| body.iter().map(|row| runs_width(&row[c].0)).max().unwrap_or(0).clamp(1, avail)).collect();
     // Taken from the widest until it fits, which leaves a column of short words whole.
     while widths.iter().sum::<usize>() > avail {
         *widths.iter_mut().max()? -= 1;
@@ -171,7 +199,7 @@ pub fn table(rows: &[String], room: usize) -> Option<(Vec<Vec<Run>>, Vec<Link>)>
     };
     let mut out = vec![across("╭", "┬", "╮")];
     let mut links = Vec::new();
-    let laid: Vec<Vec<_>> = body.iter().map(|row| row.iter().zip(&widths).map(|(cell, w)| wrap_runs(cell, &link_urls(cell), *w)).collect()).collect();
+    let laid: Vec<Vec<_>> = body.iter().map(|row| row.iter().zip(&widths).map(|((runs, urls), w)| wrap_runs(runs, &urls.iter().map(Option::as_deref).collect::<Vec<_>>(), *w)).collect()).collect();
     // Rows that take more than one line need something between them to stay rows.
     let tall = laid[1..].iter().flatten().any(|cell| cell.len() > 1);
     for (n, row) in laid.into_iter().enumerate() {
@@ -186,7 +214,7 @@ pub fn table(rows: &[String], room: usize) -> Option<(Vec<Vec<Run>>, Vec<Link>)>
                 let part = cell.get(k);
                 let used = part.map_or(0, |p| runs_width(&p.runs));
                 let pad = widths[c].saturating_sub(used);
-                let before = if right[c] { pad } else { 0 };
+                let before = pad * before[c] / 2;
                 runs.push((" ".repeat(before), Style::new()));
                 if let Some(part) = part {
                     links.extend(part.links.iter().map(|(at, width, url)| Link { line: out.len(), col: col + before + at, width: *width, url: url.clone() }));
@@ -229,12 +257,12 @@ mod tests {
     #[test]
     fn a_table_is_never_wider_than_its_room_and_loses_no_words() {
         let rows = ["| File | n |", "| --- | ---: |", "| `a` \\| b | 7 |", "| one two three four | 12 |"].map(String::from);
-        let (wide, _) = table(&rows, 60).unwrap();
+        let (wide, _) = table(&rows, 60, &Refs::new()).unwrap();
         let wide: Vec<String> = wide.iter().map(|l| text(l)).collect();
         assert_eq!(wide[3], "│ a | b              │  7 │");
         assert_eq!(wide.len(), 6);
         for room in 19..60 {
-            let (lines, _) = table(&rows, room).unwrap();
+            let (lines, _) = table(&rows, room, &Refs::new()).unwrap();
             let all: Vec<String> = lines.iter().map(|l| text(l)).collect();
             let width = all[0].chars().count();
             assert!(width <= room && all.iter().all(|l| l.chars().count() == width), "{room} {all:#?}");
@@ -242,6 +270,6 @@ mod tests {
                 assert!(all.iter().any(|l| l.contains(word)), "{room} {word}");
             }
         }
-        assert!(table(&rows, 12).is_none());
+        assert!(table(&rows, 12, &Refs::new()).is_none());
     }
 }

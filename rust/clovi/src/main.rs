@@ -10,6 +10,7 @@ mod icons;
 mod keys;
 mod menu;
 mod pill;
+mod prose;
 mod rail;
 mod theme;
 mod update;

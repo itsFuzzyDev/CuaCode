@@ -13,7 +13,8 @@ The mockups are written out in `docs/clovi-plan.md`.
    said in the pill and nowhere else. When it is over it is a line in the chat.
 2. **Work is one line, called what it was for.** `Reading the news articles   10
    commands, thought for 7s`. The name is from the worker's small model and comes a moment
-   late; without one the line says what was done. A click opens it, and a thought in it
+   late; without one the line says what was done. A long thought has one while it goes on,
+   and the pill says it. A click opens it, and a thought in it
    opens by itself. `cuacode::steps` groups the rows and owns every word for a call, so a
    word is changed there and never here.
 3. **Grays carry the words, colour says what kind.** Each kind of work has one colour,

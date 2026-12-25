@@ -73,6 +73,8 @@ impl Fit {
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let fit = Fit::of(area);
+    // Where the pointer was on the frame before, which is what it is on until this one is up.
+    app.over = app.hover.and_then(|at| app.hit(at));
     app.hits.clear();
     let caret = {
         let buf = f.buffer_mut();
@@ -142,8 +144,9 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     if app.log.rows.is_empty() && app.opened.is_none() {
         recents(buf, Rect { width: across.width, ..chat }, fit, app);
     }
+    let page = app.copying(None);
     if let Some(open) = &mut app.opened {
-        opened(buf, Rect { x: across.x, width: across.width, ..chat }, open, &mut app.hits);
+        opened(buf, Rect { x: across.x, width: across.width, ..chat }, open, page, &mut app.hits);
     } else if !fit.narrow {
         rail_marks(buf, chat, across.right(), app);
     }
@@ -321,8 +324,8 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
                 Part::Middle => buf.set_style(Rect { x, width: wide, ..rect }, Style::new().bg(on.colour)),
             }
             let tag = columns(&on.tag);
-            if tag > 0 && drawn.line.width() + tag + 4 < area.width as usize {
-                put(buf, x + wide - tag as u16 - PAD, y, &on.tag, theme::faint());
+            if tag > 0 && drawn.line.width() + tag + 5 + (icons::copy_width() as usize) < area.width as usize {
+                put(buf, x + wide - tag as u16 - PAD - icons::copy_width() - 1, y, &on.tag, theme::faint());
             }
         }
         buf.set_line(area.x, y, &drawn.line, area.width);
@@ -350,6 +353,20 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
             }
         }
     }
+    for (n, whole) in app.chat.copies.iter().enumerate() {
+        let Some(row) = whole.line.checked_sub(app.top).filter(|&row| row < area.height as usize) else { continue };
+        let on = Rect { x: area.x + (whole.right as u16).saturating_sub(icons::copy_width()), y: area.y + row as u16, width: icons::copy_width(), height: 1 };
+        if on.right() <= area.right() {
+            icons::copy(buf, on.x, on.y, app.copying(Some(n)));
+            app.hits.push((on, Hit::Copy(Some(n))));
+        }
+    }
+    for (n, link) in app.chat.links.iter().enumerate() {
+        let Some(row) = link.line.checked_sub(app.top).filter(|&row| row < area.height as usize) else { continue };
+        let x = area.x + (link.col as u16).min(area.width);
+        let on = Rect { x, y: area.y + row as u16, width: (link.width as u16).min(area.right() - x), height: 1 };
+        app.hits.push((on, Hit::Link(n)));
+    }
     hyperlinks(buf, area, app.top, &app.chat.links);
 }
 
@@ -361,6 +378,8 @@ fn corner(buf: &mut Buffer, chat: Rect, app: &mut App) {
     let more = app.place != Place::End && app.log.rows.len() > app.seen;
     let (word, hit) = match &app.flash {
         Some((word, _)) => (word.clone(), None),
+        // Where a link goes, for as long as the pointer is on it.
+        None if let Some(url) = app.pointed() => (url.to_string(), None),
         None if more => ("↓ new".to_string(), Some(Hit::Newest)),
         None => return,
     };
@@ -443,7 +462,7 @@ fn head(text: &str, width: usize, rows: usize, colour: Color) -> Vec<Line<'stati
 // ---- panels
 
 /// A page over the chat, laid out the way a picker is.
-fn opened(buf: &mut Buffer, at: Rect, open: &mut Opened, hits: &mut Vec<(Rect, Hit)>) {
+fn opened(buf: &mut Buffer, at: Rect, open: &mut Opened, copy: icons::Copy, hits: &mut Vec<(Rect, Hit)>) {
     if at.height < 4 {
         return;
     }
@@ -455,6 +474,11 @@ fn opened(buf: &mut Buffer, at: Rect, open: &mut Opened, hits: &mut Vec<(Rect, H
     let corner = Rect { x: at.right() - PAD - close.len() as u16, y: at.y, width: close.len() as u16, height: 1 };
     put(buf, corner.x, corner.y, close, theme::gray());
     hits.push((corner, Hit::Close));
+    let button = Rect { x: corner.x.saturating_sub(icons::copy_width() + 2), width: icons::copy_width(), ..corner };
+    if button.x > x + columns(&open.title) as u16 {
+        icons::copy(buf, button.x, button.y, copy);
+        hits.push((button, Hit::Copy(None)));
+    }
     let lines = wrap_lines(&open.lines, inner as usize);
     // A row under the title, and one at the end for what is below it.
     let rows = at.height - 3;
@@ -1397,6 +1421,104 @@ mod tests {
         click(&mut app, 12, first as u16);
         app.log.name_thought("Called something else");
         assert!(seen(&mut app, 100, 40)[y].contains("Called something else"));
+    }
+
+    /// Everything a model can write, once.
+    const ALL: &str = r####"# Heading one
+
+## Heading two with `code`
+
+Plain **bold**, __bold too__, *italic*, ***both***, ~~struck~~, `code`, ``a ` tick``, snake_case_name, \*stars\*.
+A [named link](https://e.com/named), <https://e.com/auto>, bare https://e.com/bare_x?q=1, www.e.com and [ref][1], or me <me@e.com>.
+A [link **bold** in](https://e.com/bold), **a [link](https://e.com/in) in bold**, [`code`](https://e.com/code), [title](https://e.com/title "it") and [paren](https://e.com/A_(b)).
+![a cat](https://e.com/cat.png) and a file [main.rs](src/main.rs:12). H<sub>2</sub>O, <kbd>esc</kbd> &amp; &lt;tag&gt;, a note[^1].
+
+- dash
+- [ ] to do
+- [x] done
+  - nested
+    - deeper [link](https://e.com/deep)
+
+1. one
+2. two
+   - inside
+10. ten
+
+> quote **bold** and [link](https://e.com/quote)
+> > nested
+> - list in quote
+
+---
+
+Left | Mid | Right
+:--|:-:|--:
+**b** | `code` | [cell](https://e.com/cell)
+a \| b | long<br>one | 1
+
+```diff
+- old
++ new
+```
+
+    set in, so code
+
+- item with code:
+  ```sh
+  echo hi
+  ```
+- after
+
+[1]: https://e.com/ref
+[^1]: The note."####;
+
+    #[test]
+    fn every_kind_of_markdown_is_drawn_and_every_link_goes_where_it_says() {
+        theme::install(false);
+        let mut app = App::new(None);
+        app.log.say("x", Vec::new());
+        token(&mut app, "content", json!(ALL));
+        for (w, h) in [(110, 90), (60, 120), (30, 200)] {
+            seen(&mut app, w, h);
+        }
+        let mut term = Terminal::new(TestBackend::new(110, 90)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let rows: Vec<String> = term.backend().buffer().content.chunks(110).map(|row| row.iter().map(|c| without_link(c.symbol())).collect()).collect();
+        let area = app.area;
+        let links: Vec<(String, &str)> = app.chat.links.iter().map(|l| {
+            let row = &rows[area.y as usize + l.line];
+            (row.chars().skip(area.x as usize + l.col).take(l.width).collect(), l.url.as_str())
+        }).collect();
+        for (said, url) in [
+            ("named link", "https://e.com/named"), ("https://e.com/auto", "https://e.com/auto"), ("https://e.com/bare_x?q=1", "https://e.com/bare_x?q=1"),
+            ("www.e.com", "https://www.e.com"), ("ref", "https://e.com/ref"), ("me@e.com", "mailto:me@e.com"), ("link bold in", "https://e.com/bold"),
+            ("link", "https://e.com/in"), ("code", "https://e.com/code"), ("title", "https://e.com/title"), ("paren", "https://e.com/A_(b)"),
+            ("a cat", "https://e.com/cat.png"), ("link", "https://e.com/deep"), ("link", "https://e.com/quote"), ("cell", "https://e.com/cell"),
+        ] {
+            assert!(links.contains(&(said.to_string(), url)), "{said} {url} {links:#?}");
+        }
+        assert!(links.iter().any(|(said, url)| said == "main.rs" && url.ends_with("/src/main.rs")), "{links:#?}");
+        assert_eq!(links.len(), 16, "{links:#?}");
+        let all = rows.join("\n");
+        for left in ["](", "**", "<kbd>", "&amp;", "[1]", "[^", "```", "e.com/named", "> -", ":-"] {
+            assert!(!all.contains(left), "{left} {all}");
+        }
+        for there in ["H₂O", "& <tag>", "note¹", "¹ The note.", "• list in quote", "set in, so code", "─────", "☑ done"] {
+            assert!(all.contains(there), "{there} {all}");
+        }
+        // The table and the three blocks of code each have a button, which says it did it.
+        assert_eq!(app.chat.copies.iter().map(|c| c.text.lines().next().unwrap()).collect::<Vec<_>>(), ["Left | Mid | Right", "- old", "set in, so code", "echo hi"]);
+        for n in 0..4 {
+            let on = app.hits.iter().find(|(_, h)| *h == Hit::Copy(Some(n))).unwrap().0;
+            let button = |app: &mut App| painted(app, 110, 90)[on.y as usize][on.x as usize..on.right() as usize].to_vec();
+            app.copied = None;
+            let before = button(&mut app);
+            app.copied = Some((Some(n), Instant::now()));
+            assert_ne!(button(&mut app), before);
+        }
+        // Pointing at a link says where it goes.
+        let (x, y) = (area.x + app.chat.links[0].col as u16 + 1, area.y + app.chat.links[0].line as u16);
+        mouse(&mut app, MouseEventKind::Moved, x, y);
+        assert!(seen(&mut app, 110, 90).join("\n").contains(" https://e.com/named "));
     }
 
     #[test]

@@ -137,7 +137,7 @@ pub fn install(few: bool) {
         done: green(),
         failed: red(),
         code: code(),
-        link: bright(),
+        link: work(Kind::Fetch),
         warn: amber(),
         verb: bright(),
     });
@@ -154,6 +154,11 @@ pub fn few_colours() -> bool {
         || says == "24bit"
         || matches!(var("TERM_PROGRAM").as_str(), "ghostty" | "iTerm.app" | "WezTerm" | "vscode")
         || var("TERM").contains("direct"))
+}
+
+/// Whether it draws only the 256, which is also what says that it follows no links.
+pub fn few() -> bool {
+    FEW.get().is_some()
 }
 
 fn tone((r, g, b): Rgb) -> Color {

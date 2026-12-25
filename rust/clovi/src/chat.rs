@@ -9,11 +9,13 @@ use std::collections::HashSet;
 use cuacode::steps::{self, Block, Kind, Step, Tone, Turn};
 use cuacode::transcript::{Outcome, Row, Transcript};
 use cuacode_term::markdown::formatted;
-use cuacode_term::text::{Link, Run, clip_runs, columns, link_urls, runs_width, wrap_runs};
+use cuacode_term::text::{Link, Run, clip_runs, columns, runs_width, wrap_runs};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::blocks::{self, Piece};
+use crate::icons;
+use crate::prose::{self, Refs};
 use crate::theme;
 
 /// What pressing a line does.
@@ -62,10 +64,20 @@ pub struct Ground {
     pub tag: String,
 }
 
+/// Something with a copy button: the line and the column the button is at, counted to its
+/// right end, and what it copies.
+pub struct Whole {
+    pub line: usize,
+    pub right: usize,
+    pub text: String,
+}
+
 #[derive(Default)]
 pub struct Chat {
     pub lines: Vec<Drawn>,
     pub links: Vec<Link>,
+    /// What can be copied whole: blocks of code and tables.
+    pub copies: Vec<Whole>,
     /// Each message you sent: its row, and the line it starts on.
     pub asks: Vec<(usize, usize)>,
     /// The columns to the left of all text. A mark hangs in the last two of them.
@@ -79,6 +91,7 @@ pub struct Chat {
 struct Kept {
     lines: usize,
     links: usize,
+    copies: usize,
     asks: usize,
     row: usize,
     width: usize,
@@ -131,6 +144,7 @@ impl Chat {
         self.margin = if look.tight { 2 } else { 4 };
         self.lines.truncate(self.kept.lines);
         self.links.truncate(self.kept.links);
+        self.copies.truncate(self.kept.copies);
         self.asks.truncate(self.kept.asks);
         let turns = steps::turns_from(log, self.kept.row);
         // The last two are laid out every time: the newest is being written, and a message
@@ -140,6 +154,7 @@ impl Chat {
         for (n, turn) in turns.iter().enumerate() {
             if turn.from <= settled {
                 (self.kept.lines, self.kept.links, self.kept.asks) = (self.lines.len(), self.links.len(), self.asks.len());
+                self.kept.copies = self.copies.len();
                 self.kept.row = turn.from;
             }
             let live = n == last && log.running().is_some();
@@ -237,21 +252,26 @@ impl Chat {
         let Row::Content { text, .. } = &log.rows[row] else { return };
         let (margin, start) = (self.margin, self.lines.len());
         let room = width.saturating_sub(margin);
+        let refs = prose::refs(text);
         for piece in blocks::pieces(text) {
             match piece {
-                Piece::Prose(said) => self.prose(row, &said, width),
+                Piece::Prose(said) => self.prose(row, &said, &refs, width),
                 Piece::Code(lang, code) => {
                     self.blank(row);
                     let from = self.lines.len();
                     for runs in blocks::code(&code, &lang) {
-                        self.flow(row, margin + 2, None, &[], &runs, width.saturating_sub(2));
+                        self.flow(row, margin + 2, None, &[], &runs, width.saturating_sub(4 + icons::copy_width() as usize));
+                    }
+                    if !code.is_empty() {
+                        self.copies.push(Whole { line: from, right: width - 2, text: code.join("\n") });
                     }
                     self.blank(row);
                     self.ground(from - 1, theme::sunken(), (margin, width), &lang);
                 }
                 Piece::Table(rows) => {
-                    let Some((lines, links)) = blocks::table(&rows, room) else {
-                        self.prose(row, &rows.join("\n"), width);
+                    let button = icons::copy_width() as usize + 1;
+                    let Some((lines, links)) = blocks::table(&rows, room.saturating_sub(button), &refs) else {
+                        self.prose(row, &rows.join("\n"), &refs, width);
                         continue;
                     };
                     // A block of code already ends in air.
@@ -260,6 +280,8 @@ impl Chat {
                     }
                     let at = self.lines.len();
                     self.links.extend(links.into_iter().map(|l| Link { line: at + l.line, col: margin + l.col, ..l }));
+                    let right = margin + runs_width(&lines[0]) + button;
+                    self.copies.push(Whole { line: at + 1, right, text: rows.join("\n") });
                     for mut runs in lines {
                         runs.insert(0, (" ".repeat(margin), Style::new()));
                         self.line(row, None, margin, runs);
@@ -282,8 +304,8 @@ impl Chat {
         }
     }
 
-    fn prose(&mut self, row: usize, said: &str, width: usize) {
-        for runs in formatted(said, fg(theme::text()), width.saturating_sub(self.margin)) {
+    fn prose(&mut self, row: usize, said: &str, refs: &Refs, width: usize) {
+        for runs in formatted(&prose::plain(said, refs), fg(theme::text()), width.saturating_sub(self.margin)) {
             let runs: Vec<Run> = runs.into_iter().map(blocks::weigh).collect();
             self.wrapped(row, self.margin, None, &runs, width);
         }
@@ -504,10 +526,11 @@ impl Chat {
     fn flow(&mut self, row: usize, margin: usize, mark: Mark, hang: &[Run], runs: &[Run], width: usize) {
         let deep = runs_width(hang);
         let room = width.saturating_sub(margin + deep).max(8);
+        let (runs, urls) = prose::linked(runs.to_vec());
         // The text as it was, walked beside its rows to see what each break swallowed.
         let whole: String = runs.iter().map(|(t, _)| t.as_str()).collect();
         let mut rest = whole.as_str();
-        for (k, row_runs) in wrap_runs(runs, &link_urls(runs), room).into_iter().enumerate() {
+        for (k, row_runs) in wrap_runs(&runs, &urls.iter().map(Option::as_deref).collect::<Vec<_>>(), room).into_iter().enumerate() {
             let at = self.lines.len();
             let gap = if k > 0 && rest.starts_with(' ') { " " } else { "" };
             rest = &rest[gap.len()..];

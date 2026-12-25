@@ -66,6 +66,21 @@ fn part(line: &Line, from: usize, to: usize) -> String {
 
 /// Put text on the clipboard. What comes back is for the terminal to be sent, when it is
 /// the terminal that has to do it: over ssh the clipboard is on the other end.
+/// Hand an address to whatever opens addresses here.
+pub fn browse(url: &str) -> bool {
+    let (tool, first): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else {
+        ("xdg-open", &[])
+    };
+    let none = std::process::Stdio::null;
+    let started = std::process::Command::new(tool).args(first).arg(url).stdin(none()).stdout(none()).stderr(none()).spawn();
+    // Waited for on the side, or it stays in the list of processes as a dead one.
+    started.map(|mut child| std::thread::spawn(move || child.wait())).is_ok()
+}
+
 pub fn copy(text: &str) -> Option<String> {
     let away = ["SSH_TTY", "SSH_CONNECTION"].iter().any(|v| std::env::var_os(v).is_some());
     let tools: &[&[&str]] = if cfg!(target_os = "macos") {

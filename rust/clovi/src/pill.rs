@@ -73,6 +73,8 @@ pub fn doing(log: &Transcript, snap: Option<&Snapshot>, retry: Option<&str>) -> 
     }
     match log.open_row().map(|row| &log.rows[row]) {
         Some(Row::Content { .. }) => "Writing".into(),
+        // A thought that goes on is called by what it is about, as that changes.
+        Some(Row::Thinking { name: Some(name), .. }) => name.clone(),
         _ => "Thinking".into(),
     }
 }
