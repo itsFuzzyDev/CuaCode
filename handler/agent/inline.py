@@ -1,9 +1,9 @@
-"""Inline commands: `/command arg` typed in or beside a message.
+"""Inline commands: `/command arg` typed at the start of a message.
 
-A message can carry a command in the middle of it ("explain X and then
-/provider fr"), and the worker routes it instead of sending it to the model.
-A token is only a command when the `/` starts a word and the name is one we
-know; anything else is prose and goes to the model untouched.
+A message can open with one or more commands, and the worker routes them instead
+of sending them to the model. Once a message has said anything else, a `/name` in
+it is prose: "see /model docs and fix it" is about the word, and reading it as a
+command set the model to `docs` and dropped the request.
 
 Two classes. Blocking (`provider`, `model`, `vision`, `effort`) must run
 before the request goes out, because the request would otherwise be built
@@ -79,19 +79,20 @@ class Result:
 
 
 def parse(text: str) -> Result:
-    """Pull `/command arg` occurrences out of `text`.
+    """Pull the `/command arg` run off the front of `text`.
 
     A command is a `/` that opens a word followed by a known name and an
-    optional argument; every other slash is left alone. The residue, prose and
-    any unknown `/word`, comes back as `text`, so a parallel command leaves its
-    message intact for the model. `cwd`'s argument is a path and takes the
+    optional argument, with nothing but other commands before it; every other
+    slash is left alone. The residue, prose and any unknown `/word`, comes back
+    as `text`, so a parallel command leaves its message intact for the model. `cwd`'s argument is a path and takes the
     characters a word refuses (`/cwd /home/me/work`).
     """
     blocking, parallel, out = [], [], []
     i, n = 0, len(text or "")
+    prose = False
     while i < n:
         c = text[i]
-        if c == "/" and (i == 0 or text[i - 1].isspace()) and i + 1 < n and text[i + 1].isalpha():
+        if not prose and c == "/" and (i == 0 or text[i - 1].isspace()) and i + 1 < n and text[i + 1].isalpha():
             # The name is the longest run of letters after the slash; a word
             # glued to it (providerfr) is not a command, so the next char must
             # be a break.
@@ -112,6 +113,7 @@ def parse(text: str) -> Result:
                 (blocking if name in _BLOCKING else parallel).append((name, arg))
                 i = k
                 continue
+        prose = prose or not c.isspace()
         out.append(c)
         i += 1
     return Result(blocking=blocking, parallel=parallel, text="".join(out))
@@ -128,8 +130,13 @@ if __name__ == "__main__":
     assert {c["name"] for c in listing()} == {name for name, _, _ in COMMANDS}
     assert all(c["description"] for c in listing())
 
-    r = parse("explain X then /provider fr now")
-    assert names(r) == [("provider", "fr")] and "fr" not in r.text
+    # Only the front of a message is a command. In the middle it is a word, and
+    # the message goes to the model exactly as typed.
+    for said in ("see /model docs and fix it", "how does /usage count?", "a\n/compact"):
+        r = parse(said)
+        assert names(r) == [] and r.text == said, (said, r)
+    r = parse(" /effort high /provider fr explain X")
+    assert names(r) == [("effort", "high"), ("provider", "fr")] and r.text.strip() == "explain X", r
     assert names(parse("/context")) == [("context", "")]
     assert names(parse("/usage plus rest")) == [("usage", "")] and "rest" in parse("/usage plus rest").text
     # A slash glued to a word, a path, or an unknown name is prose.

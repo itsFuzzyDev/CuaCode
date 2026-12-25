@@ -219,6 +219,12 @@ try:
               "worker exited:\n" + "".join(w.err)[-2000:])
         check(f"{cmd!r} says something about {expect}", bool(said), said[:200])
 
+    # A command with a request behind it says the request was not sent, rather
+    # than losing it without a word.
+    w.chat("/compact auto then fix the parser")
+    said, _ = w.notice("not sent")
+    check("text left over after a command is not dropped in silence", bool(said), said[:200])
+
     check("the worker is still alive at the end", w.alive(),
           "exited:\n" + "".join(w.err)[-2000:])
 finally:

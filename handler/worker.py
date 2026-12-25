@@ -328,6 +328,9 @@ class Worker:
             try: notice = self.run_inline(name, arg)
             except ValueError as e: notice = f"{name}: {e}"
             if notice: notices.append(notice)
+        if res.blocking and res.text.strip():
+            # Said, because the rest of the line is a request nobody is answering.
+            notices.append("only the command ran, the rest of that message was not sent")
         return (None if res.blocking else res.text), notices
 
     def run_inline(self, name, arg) -> str:

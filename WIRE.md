@@ -167,9 +167,10 @@ just `text` gets an ordinary interactive turn.
 Both ceilings leave a conversation that can be resumed: send another `chat`, or
 `session.load` it later. Nothing is rewound.
 
-`text` also carries the inline commands: `/provider fr` switches provider and
+`text` can also open with inline commands: `/provider fr` switches provider and
 ends the turn with `status: idle` and no generation; `/usage` answers and the
-rest of the message still goes. `command.list` is the list.
+rest of the message still goes. A `/name` after any other word is prose and goes
+to the model as typed. `command.list` is the list.
 
 ## Permissions: the one request that blocks
 
