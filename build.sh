@@ -8,6 +8,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
+# One output tree for every crate, the one run.sh starts binaries from. `app` is
+# outside the workspace and would otherwise build into a directory of its own.
+export CARGO_TARGET_DIR="$PWD/rust/target"
+
 # Frontends are the [[bin]] targets of the crates under rust/.
 rust_frontends() {
     # One "dir:bin" per frontend: the crate directory relative to the repo

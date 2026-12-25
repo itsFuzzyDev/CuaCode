@@ -12,6 +12,10 @@ launch_dir="$PWD"      # where you ran this from, before either cd below
 cd "$(dirname "$0")"
 self="$PWD/$(basename "$0")"   # this script, absolute, now that the cd has landed in its directory
 
+# One output tree for every crate. `app` is outside the workspace, so cargo would
+# give it a target directory of its own and the paths below would miss it.
+export CARGO_TARGET_DIR="$PWD/rust/target"
+
 # The Rust frontends are the [[bin]] targets of the crates under rust/. Read
 # from the manifests rather than listed here too, so adding one is a single edit.
 rust_frontends() {
@@ -147,11 +151,11 @@ fi
 crate="$(rust_bin_dir "$name")"
 if [ -n "$crate" ]; then
     # Built on demand and exec'd from cargo's own output tree, so there is no
-    # second copy in bin/ to go stale. Rebuilt only when the crate moved past
-    # the binary: a cargo run with nothing to do still prints a line, and that
+    # second copy in bin/ to go stale. Rebuilt only when the crate or the shared
+    # half it links moved past the binary: a cargo run with nothing to do still prints a line, and that
     # line lands on top of a fullscreen UI.
     bin="rust/target/release/$name"
-    if [ ! -x "$bin" ] || [ -n "$(find "$crate/src" "$crate/Cargo.toml" -newer "$bin" -print -quit)" ]; then
+    if [ ! -x "$bin" ] || [ -n "$(find "$crate/src" "$crate/Cargo.toml" rust/src rust/Cargo.toml -newer "$bin" -print -quit)" ]; then
         (cd "$crate" && cargo build --release) >&2
     fi
     exec "$bin" "$@"
