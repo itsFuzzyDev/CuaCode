@@ -192,6 +192,8 @@ pub struct Transcript {
     /// Notes beside the rows rather than fields on them, because the frontends
     /// destructure a row exhaustively and most of them want none of this.
     facts: HashMap<usize, Fact>,
+    /// The whole text of a notice that is drawn as its head.
+    told: HashMap<usize, String>,
     /// When a thought began, and how long it had run at its last word.
     thoughts: HashMap<usize, (Option<Instant>, f64)>,
     spans: Vec<Span>,
@@ -244,7 +246,11 @@ impl Transcript {
                 if text.trim_start().starts_with("todo:") && text.contains("<todo_status>") {
                     return false;
                 }
-                self.rows.push(Row::notice(text));
+                let row = Row::notice(text.clone());
+                if matches!(row, Row::Notice { hidden, .. } if hidden > 0) {
+                    self.told.insert(self.rows.len(), text);
+                }
+                self.rows.push(row);
                 true
             }
             ("token", "peer") => {
@@ -449,6 +455,11 @@ impl Transcript {
     /// still part of it.
     pub fn said_mid_turn(&self, row: usize) -> bool {
         self.typed.iter().any(|(at, _)| *at == row)
+    }
+
+    /// All of a notice whose row keeps only the head of it.
+    pub fn told(&self, row: usize) -> &str {
+        self.told.get(&row).map_or("", String::as_str)
     }
 
     pub fn fact(&self, row: usize) -> Option<&Fact> {

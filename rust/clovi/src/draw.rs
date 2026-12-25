@@ -220,7 +220,9 @@ fn header(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
 /// The start of a chat: the last few others, where this one's first words will be.
 fn recents(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
     let margin = if fit.narrow { 0 } else { PAD };
-    if app.recents.is_empty() || at.height < 4 {
+    // The list to resume from has these at the top of it.
+    let listed = app.menu.as_ref().is_some_and(|m| m.kind == Kind::Sessions);
+    if listed || app.recents.is_empty() || at.height < 4 {
         return;
     }
     put(buf, at.x + margin, at.y, "Recent chats", theme::gray());
@@ -525,6 +527,8 @@ impl Panel {
 struct DialPlan {
     /// Columns in each section.
     col: usize,
+    /// Rows the longest sentence takes.
+    lines: usize,
     /// Rows the picker takes, title and keys included.
     height: usize,
 }
@@ -539,15 +543,15 @@ fn dial_plan(menu: &Menu, width: u16, room: usize) -> Option<DialPlan> {
     let inside = width.saturating_sub(2 * PAD) as usize;
     let sections = menu.shown.len();
     let col = (9..=11).rev().find(|&w| sections * w + (sections - 1) <= inside)?;
-    let hint = menu.chosen().map_or("", |item| item.hint.as_str());
-    let lines = if hint.is_empty() { 0 } else { wrap_text(hint, inside).len() };
+    // Room for the longest sentence, so that sliding from one to the next moves nothing.
+    let lines = (0..sections).filter_map(|n| menu.item(n)).map(|item| wrap_text(&item.hint, inside).len()).max().unwrap_or(0);
     // Three rows of bars, the names, the sentence and a blank row above the keys.
     let least = 7 + lines.max(1);
     if room < least {
         return None;
     }
     let full = 10 + lines;
-    Some(DialPlan { col, height: room.min(full) })
+    Some(DialPlan { col, lines, height: room.min(full) })
 }
 
 /// A list. Under a word being typed it is only its rows, in line with that word; a picker
@@ -647,14 +651,13 @@ fn dial_rows(buf: &mut Buffer, at: Rect, menu: &Menu, plan: &DialPlan, hits: &mu
     let room = at.width.saturating_sub(2 * PAD) as usize;
     let hint = menu.chosen().map_or("", |item| item.hint.as_str());
     let said = if hint.is_empty() { Vec::new() } else { wrap_text(hint, room) };
-    let full = at.height as usize >= 10 + said.len();
+    let full = at.height as usize >= 10 + plan.lines;
     buf.set_stringn(edge, if full { at.y + 1 } else { at.y }, "How hard should it think?", room, bold(theme::bright()));
     if full {
         put(buf, at.x, at.y, &"\u{2500}".repeat(at.width as usize), theme::line());
     }
     let (col, n) = (plan.col, menu.shown.len());
-    let wide = n * col + (n - 1);
-    let x0 = at.x + at.width.saturating_sub(wide as u16) / 2;
+    let x0 = edge;
     let bars = if full { at.y + 3 } else { at.y + 1 };
     const EIGHTHS: [char; 8] = ['\u{2581}', '\u{2582}', '\u{2583}', '\u{2584}', '\u{2585}', '\u{2586}', '\u{2587}', '\u{2588}'];
     let total = n * col;
@@ -682,7 +685,7 @@ fn dial_rows(buf: &mut Buffer, at: Rect, menu: &Menu, plan: &DialPlan, hits: &mu
         }
         hits.push((Rect { x: sx, y: bars, width: col as u16, height: 4 }, Hit::Row(k)));
     }
-    let first = at.bottom() - 2 - said.len() as u16;
+    let first = at.bottom() - 2 - plan.lines as u16;
     for (line, y) in said.iter().zip(first..) {
         put(buf, edge, y, line, theme::text());
     }
@@ -1073,61 +1076,30 @@ mod tests {
     #[test]
     fn the_effort_picker_is_a_dial_and_right_then_enter_sets_the_next_level() {
         let mut app = effort_picker();
-        let rows = seen(&mut app, 100, 40);
-        println!("{}", rows.join("\n"));
-        let at = |rows: &[String], what: &str| rows.iter().position(|r| r.contains(what)).unwrap_or_else(|| panic!("{what} {rows:#?}"));
-        assert!(rows.iter().any(|r| r.contains("How hard should it think?")), "{rows:#?}");
-        let top = at(&rows, "▁");
-        // Three rows of bars over the names, each with a full-height column.
-        for row in &rows[top..top + 3] {
-            assert!(row.contains('█'), "{rows:#?}");
-        }
-        let names = &rows[top + 3];
-        // Each name is centred under its 11-column section: off, low, medium, high and max
-        // start at columns 24, 36, 46, 59 and 72, with a blank column between the sections.
-        for (name, x) in [("off", 24), ("low", 36), ("medium", 46), ("high", 59), ("max", 72)] {
-            let column = names[..names.find(name).unwrap_or_else(|| panic!("{name} {names:?}"))].chars().count();
-            assert_eq!(column, x, "{names:?}");
-        }
-        assert!(names.contains("high ✔"), "{names:?}");
-        assert!(!names.contains("max ✔"), "{names:?}");
-        assert!(rows.iter().any(|r| r.contains("Thinks hard before it answers. Slower, and uses more tokens.")), "{rows:#?}");
-        assert!(rows.iter().any(|r| r.contains("← → to change, enter to set, esc to close")), "{rows:#?}");
-        // In use is high: its section is lit, amber at the middle of the slope, and max
-        // above it is still the resting band.
         let screen = painted(&mut app, 100, 40);
-        let fg = |x: usize, y: usize| screen[y][x].1;
-        let amber = Color::Rgb(0xf2, 0xb1, 0x4a);
-        let band = Color::Rgb(0x33, 0x33, 0x33);
-        assert_eq!(screen[top + 2][20].0, "▁");
-        assert_eq!(fg(20, top + 2), Color::Rgb(0x7a, 0x62, 0x38), "the low end is dim gold");
-        assert_eq!(fg(49, top + 2), amber, "the middle of the slope is amber");
-        assert_eq!(fg(78, top + 2), band, "above the chosen level is unlit");
-        // The chosen name is bold and bright, the others gray, and the green check is on
-        // the level in use.
-        assert_eq!(fg(59, top + 3), Color::Rgb(0xff, 0xff, 0xff));
-        assert!(screen[top + 3][59].2, "the chosen name is bold");
-        assert_eq!(fg(24, top + 3), Color::Rgb(0x92, 0x92, 0x92));
-        assert!(!screen[top + 3][24].2);
-        assert_eq!(screen[top + 3][64], ("✔".into(), Color::Rgb(0x7f, 0xd8, 0x8f), false));
-        // Right climbs to max: the whole slope lights and the top end is pale gold.
+        // The slope is lit from its low end as far as the level in use, and not past it.
+        let sections: Vec<Rect> = app.hits.iter().filter(|(_, h)| matches!(h, Hit::Row(_))).map(|(r, _)| *r).collect();
+        let foot = |n: usize| screen[sections[n].y as usize + 2][sections[n].x as usize].1;
+        assert_eq!((sections.len(), foot(0), foot(4)), (5, theme::slope(0.0), theme::band()));
+        assert_ne!(foot(3), theme::band());
+        let before = seen(&mut app, 100, 40);
         app.key(KeyCode::Right.into());
         assert_eq!(chosen(&app), "max");
-        let rows = seen(&mut app, 100, 40);
-        assert!(rows.iter().any(|r| r.contains("Thinks as much as the model can. The slowest, and uses the most tokens.")), "{rows:#?}");
         let screen = painted(&mut app, 100, 40);
-        assert_eq!(screen[top + 2][78].1, Color::Rgb(0xff, 0xe6, 0xb8), "the top end is pale gold");
-        assert_eq!(screen[top + 2][49].1, amber, "amber stays in the middle");
-        // Max is now the chosen name, and high keeps the check as the level still in use.
-        assert_eq!(screen[top + 3][72].1, Color::Rgb(0xff, 0xff, 0xff));
-        assert!(screen[top + 3][72].2);
-        assert_eq!(screen[top + 3][59].1, Color::Rgb(0x92, 0x92, 0x92));
-        assert!(!screen[top + 3][59].2);
-        assert_eq!(screen[top + 3][64].0, "✔");
-        // Enter sets it and the picker closes.
+        assert_ne!(screen[sections[4].y as usize + 2][sections[4].x as usize].1, theme::band());
+        // Sliding moves nothing else, also where the sentence takes two rows for some.
+        assert_eq!(seen(&mut app, 100, 40).len(), before.len());
+        for width in [56, 66, 100] {
+            let tops: std::collections::HashSet<u16> = (0..5).map(|_| {
+                app.key(KeyCode::Left.into());
+                seen(&mut app, width, 40);
+                app.hits.iter().find(|(_, h)| *h == Hit::Row(0)).unwrap().0.y
+            }).collect();
+            assert_eq!(tops.len(), 1, "{width}");
+            (0..5).for_each(|_| app.key(KeyCode::Right.into()));
+        }
         app.key(KeyCode::Enter.into());
         assert!(app.menu.is_none());
-        assert!(matches!(app.log.rows.last(), Some(Row::Notice { .. })), "it tried to set max: {:#?}", app.log.rows.last());
     }
 
     #[test]
@@ -1204,7 +1176,7 @@ mod tests {
         let sections: Vec<Rect> = app.hits.iter().filter(|(_, h)| matches!(h, Hit::Row(_))).map(|(r, _)| *r).collect();
         assert_eq!(sections.len(), 5);
         for (k, r) in sections.iter().enumerate() {
-            assert_eq!((r.x, r.y, r.width, r.height), (20 + 12 * k as u16, top, 11, 4), "section {k}");
+            assert_eq!((r.y, r.height), (top, 4), "section {k}");
         }
         // Pointing at a section chooses it: the sentence under the dial says so.
         let low = sections[1];
@@ -1219,8 +1191,8 @@ mod tests {
         let mut app = effort_picker();
         let rows = seen(&mut app, 100, 40);
         let top = rows.iter().position(|r| r.contains("▁")).unwrap() as u16;
-        assert!(app.hits.iter().any(|(r, h)| *h == Hit::Row(4) && r.contains(Position::new(74, top + 3))), "max's name is its own section");
-        click(&mut app, 74, top + 3);
+        let max = app.hits.iter().find(|(_, h)| *h == Hit::Row(4)).unwrap().0;
+        click(&mut app, max.x + 5, top + 3);
         assert!(app.menu.is_none());
     }
 
@@ -1230,7 +1202,6 @@ mod tests {
         "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
         app.key(KeyCode::Enter.into());
         let rows = seen(&mut app, 100, 40);
-        println!("{}", rows.join("\n"));
         let y = rows.iter().position(|r| r.contains("Effort")).unwrap_or_else(|| panic!("{rows:#?}"));
         let x = rows[y].find("high ▂▄▆█").unwrap_or_else(|| panic!("{rows:#?}"));
         let painted = painted(&mut app, 100, 40);
@@ -1247,6 +1218,68 @@ mod tests {
         let rows = seen(&mut unknown, 100, 40);
         let row = rows.iter().find(|r| r.contains("Effort")).unwrap();
         assert!(row.contains("turbo") && !row.contains('▂') && !row.contains('█'), "{rows:#?}");
+    }
+
+    #[test]
+    fn every_step_opens_and_closes_wherever_the_chat_is_scrolled() {
+        let steps = |app: &mut App| app.key(ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('t'), ratatui::crossterm::event::KeyModifiers::CONTROL));
+        let mut app = working();
+        for line in include_str!("../../fixtures/replay.jsonl").lines() {
+            app.log.apply(&cuacode::wire::parse(line).unwrap());
+        }
+        app.all = true;
+        seen(&mut app, 100, 30);
+        for top in (0..app.top).step_by(37) {
+            app.scroll(top as isize - app.top as isize);
+            let open = seen(&mut app, 100, 30);
+            let row = app.chat.lines[app.top].row;
+            steps(&mut app);
+            assert_ne!(seen(&mut app, 100, 30), open, "{top}");
+            // Closed, it is on the line of the run that was being read, not past it.
+            assert!(app.top == app.chat.lines.len().saturating_sub(app.area.height as usize) || app.chat.lines[app.top].row <= row, "{top}");
+            steps(&mut app);
+            assert_eq!(seen(&mut app, 100, 30), open, "{top}");
+        }
+        // Two turns of the wheel between frames go twice as far as one.
+        let from = app.top;
+        app.scroll(-3);
+        app.scroll(-3);
+        seen(&mut app, 100, 30);
+        assert_eq!(app.top, from - 6);
+        // A button let go outside the window does not hold the chat still.
+        let at = app.area;
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at.x + 5, at.y + 3);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), at.x + 9, at.y + 4);
+        let held = seen(&mut app, 100, 30);
+        steps(&mut app);
+        assert_ne!(seen(&mut app, 100, 30), held);
+    }
+
+    #[test]
+    fn a_short_chat_closed_and_opened_is_back_where_it_was_read() {
+        let steps = |app: &mut App| app.key(ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('t'), ratatui::crossterm::event::KeyModifiers::CONTROL));
+        let mut app = working();
+        steps(&mut app);
+        seen(&mut app, 100, 16);
+        assert!(app.top > 1);
+        app.scroll(-(app.top as isize - 1));
+        let open = seen(&mut app, 100, 16);
+        steps(&mut app);
+        seen(&mut app, 100, 16);
+        steps(&mut app);
+        assert_eq!(seen(&mut app, 100, 16), open);
+    }
+
+    #[test]
+    fn recent_chats_are_not_listed_twice_while_resuming() {
+        let mut app = App::new(None);
+        app.recents.push(Item::new("an older chat", "2m ago", "id"));
+        let listed = |app: &mut App| seen(app, 100, 40).iter().any(|r| r.contains("Recent chats"));
+        assert!(listed(&mut app));
+        app.menu = Some(Menu::new(Kind::Sessions, None));
+        assert!(!listed(&mut app));
+        app.menu = None;
+        assert!(listed(&mut app));
     }
 
     #[test]

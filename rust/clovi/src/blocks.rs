@@ -97,6 +97,36 @@ pub fn code(lines: &[String], lang: &str) -> Vec<Vec<Run>> {
     lines.iter().map(paint).collect()
 }
 
+/// A command in its colours: what is run, its options, and what is quoted.
+pub fn command(text: &str) -> Vec<Run> {
+    let text = untabbed(text);
+    let (mut out, mut starts): (Vec<Run>, bool) = (Vec::new(), true);
+    for (said, tone) in Fence::new("sh").line(&text) {
+        if tone == Tone::String || tone == Tone::Comment {
+            let colour = if tone == Tone::String { theme::green() } else { theme::gray() };
+            out.push((said.to_string(), Style::new().fg(colour)));
+            starts = false;
+            continue;
+        }
+        for word in said.split_inclusive(' ') {
+            let bare = word.trim();
+            let joins = matches!(bare, "|" | "||" | "&&" | ";" | "&" | "do" | "then");
+            let colour = match bare {
+                _ if joins => theme::gray(),
+                "" => theme::soft(),
+                _ if starts => theme::code(),
+                _ if bare.starts_with('-') => theme::gray(),
+                _ => theme::soft(),
+            };
+            out.push((word.to_string(), Style::new().fg(colour)));
+            if !bare.is_empty() {
+                starts = joins || bare.ends_with(';');
+            }
+        }
+    }
+    out
+}
+
 /// A run of a reply with the weight it has here: bold is white, and code in a sentence
 /// stands on a ground of its own.
 pub fn weigh((text, style): Run) -> Run {

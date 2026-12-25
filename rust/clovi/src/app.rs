@@ -115,6 +115,8 @@ pub struct App {
     held: Vec<String>,
 
     pub place: Place,
+    /// Where the chat was being read when every step was closed.
+    was_at: Option<Place>,
     /// How much there was when the reader left the end, to know there is more now.
     pub seen: usize,
     pub hits: Vec<(Rect, Hit)>,
@@ -211,6 +213,7 @@ impl App {
             thought_at: now,
             held: Vec::new(),
             place: Place::End,
+            was_at: None,
             seen: 0,
             hits: Vec::new(),
             hover: None,
@@ -538,7 +541,7 @@ impl App {
         self.stopping = false;
         self.retry = None;
         self.held.clear();
-        self.place = Place::End;
+        self.follow();
         self.railed = None;
         self.select = None;
         self.files = None;
@@ -609,7 +612,7 @@ impl App {
         self.after = None;
         self.chips.extend(sent.chips);
         self.log.say(&sent.text, sent.images.iter().map(|i| i.name.clone()).collect());
-        self.place = Place::End;
+        self.follow();
         let Some(sess) = &mut self.sess else { return };
         if let Err(e) = sess.chat(&sent.text, &sent.images) {
             self.draft.take_back();
@@ -623,7 +626,7 @@ impl App {
     /// A command's own line, sent as if it had been typed, leaving the message alone.
     fn send_text(&mut self, text: &str) {
         self.after = None;
-        self.place = Place::End;
+        self.follow();
         self.log.say(text, Vec::new());
         if let Some(Err(e)) = self.sess.as_mut().map(|s| s.chat(text, &[])) {
             self.say(e);
@@ -1028,6 +1031,13 @@ impl App {
             return self.leave_or_clear();
         }
         self.quit_asked = None;
+        // A button let go outside the window is never heard of, and what it was selecting
+        // would hold the chat still for good.
+        (self.pressed, self.select) = (None, None);
+        // Reading what led to a question is part of answering it.
+        if action == Some(Action::Steps) && self.opened.is_none() {
+            return self.perform(Action::Steps);
+        }
         if let Some(ask) = &mut self.prompt {
             if let Pressed::Answer(body) = ask.key(k) {
                 self.answer(body);
@@ -1170,6 +1180,12 @@ impl App {
             Action::Steps => {
                 self.all = !self.all;
                 self.open.clear();
+                // Closed, a short chat is all in view and so at its end. Opened again, it
+                // is back where it was being read.
+                match self.was_at.take() {
+                    Some(place) if self.place == Place::End => self.place = place,
+                    _ => self.was_at = Some(self.place).filter(|&place| place != Place::End),
+                }
             }
             Action::Background => {
                 if let Some(Err(e)) = self.sess.as_mut().map(Session::background) {
@@ -1194,7 +1210,7 @@ impl App {
                 }
             }
             Action::Home if draft.is_empty() => self.scroll(isize::MIN),
-            Action::End if draft.is_empty() => self.place = Place::End,
+            Action::End if draft.is_empty() => self.follow(),
             Action::Home | Action::LineStart => draft.home(),
             Action::End | Action::LineEnd => draft.end(),
             Action::Left => draft.left(),
@@ -1243,9 +1259,13 @@ impl App {
     /// Put this line at the top of the view, or the end of the chat at the bottom of it.
     fn go(&mut self, line: usize) {
         if line >= self.bottom() {
-            self.place = Place::End;
+            self.follow();
+            self.top = self.bottom();
             return;
         }
+        // Several turns of the wheel can come between two frames, and each goes on from
+        // the one before.
+        (self.top, self.was_at) = (line, None);
         if self.place == Place::End {
             self.seen = self.log.rows.len();
         }
@@ -1254,11 +1274,20 @@ impl App {
         self.place = Place::At(row, line - first);
     }
 
+    /// Go to the end and stay there as it grows.
+    fn follow(&mut self) {
+        (self.place, self.was_at) = (Place::End, None);
+    }
+
     /// The line at the top of the view, in the chat as it is laid out now.
     pub fn find(&self) -> usize {
         let Place::At(row, off) = self.place else { return self.bottom() };
-        let at = |test: &dyn Fn(usize) -> bool| self.chat.lines.iter().position(|l| test(l.row));
-        let first = at(&|r| r == row).or_else(|| at(&|r| r >= row)).unwrap_or(0);
+        let at = |row: usize| self.chat.lines.iter().position(|l| l.row == row);
+        let Some(first) = at(row) else {
+            // A step that was closed is under the line of its run, which is the one before.
+            let line = self.chat.lines.iter().rev().find(|l| l.row < row).and_then(|l| at(l.row));
+            return line.unwrap_or(0).min(self.bottom());
+        };
         let rows = self.chat.lines[first..].iter().take_while(|l| l.row == row).count();
         (first + off.min(rows.saturating_sub(1))).min(self.bottom())
     }
@@ -1275,7 +1304,7 @@ impl App {
         let to = if by < 0 { starts.rev().find(|&l| l < self.top) } else { starts.clone().find(|&l| l > self.top) };
         match to {
             Some(line) => self.go(line),
-            None if by > 0 => self.place = Place::End,
+            None if by > 0 => self.follow(),
             None => {}
         }
     }
@@ -1423,7 +1452,7 @@ impl App {
                 self.railed = Some((n, ask));
                 self.go_ask(ask);
             }
-            Hit::Newest => self.place = Place::End,
+            Hit::Newest => self.follow(),
             Hit::List => {}
             Hit::Close => self.opened = None,
             Hit::Update => match self.update {

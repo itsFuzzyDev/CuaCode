@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use cuacode::steps::{self, Block, Step, Tone, Turn};
+use cuacode::steps::{self, Block, Kind, Step, Tone, Turn};
 use cuacode::transcript::{Outcome, Row, Transcript};
 use cuacode_term::markdown::formatted;
 use cuacode_term::text::{Link, Run, clip_runs, columns, link_urls, runs_width, wrap_runs};
@@ -14,7 +14,6 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::blocks::{self, Piece};
-use crate::pill::dots;
 use crate::theme;
 
 /// What pressing a line does.
@@ -150,11 +149,20 @@ impl Chat {
         if let Some(row) = turn.user {
             self.user(log, look, row, width);
         }
+        let mut told: Vec<usize> = Vec::new();
         for (n, block) in turn.blocks.iter().enumerate() {
+            // What the runtime told the model, all of it on one line.
+            if let Some(row) = for_the_model(log, block) {
+                told.push(row);
+                if !turn.blocks.get(n + 1).is_some_and(|next| for_the_model(log, next).is_some()) {
+                    self.told(log, look, &std::mem::take(&mut told), width);
+                }
+                continue;
+            }
             // Work sits right under the words that announced it, and close together: a run
             // of it is one thing to read. Words get air.
             let work = matches!(block, Block::Steps(_) | Block::Call(_) | Block::Edits(_));
-            let after_user = n == 0 || matches!(turn.blocks[n - 1], Block::Said(_));
+            let after_user = n == 0 || matches!(turn.blocks[n - 1], Block::Said(_) | Block::Other(_));
             if !work || after_user {
                 self.gap();
             }
@@ -286,20 +294,43 @@ impl Chat {
         let room = width.saturating_sub(lead);
         let across = details.iter().map(|(said, _)| columns(said) + 3).max().unwrap_or(0).clamp(24, 56.max(room / 2));
         for (step, (said, found)) in steps.iter().zip(details) {
+            let thought = matches!(log.rows[step.row], Row::Thinking { .. });
+            if thought {
+                self.gap();
+            }
             let found = found.unwrap_or_default();
             let across = across.min(room.saturating_sub(columns(&found)));
-            let text = if found.is_empty() { dots(&said, room) } else { format!("{:<across$}", dots(&said, across.saturating_sub(2))) };
-            // Padded by characters, and a wide one is two columns: short by that many.
-            let text = text.trim_end().to_string() + &" ".repeat(across.saturating_sub(columns(text.trim_end())) * usize::from(!found.is_empty()));
-            let press = matches!(log.rows[step.row], Row::Tool { .. }).then_some(Press::Call(step.row));
-            self.line(step.row, press, lead, vec![(" ".repeat(lead), gray), (text, gray), (found, fg(theme::faint()))]);
-            if let Row::Thinking { text, .. } = &log.rows[step.row] {
-                for line in text.trim().split('\n') {
-                    let said = [(line.to_string(), gray)];
-                    self.wrapped(step.row, lead + 2, None, &said, width);
+            // What was done, and then to what. A command is read as one.
+            let at = said.find(' ').map_or(said.len(), |at| at + 1);
+            let mut runs = vec![(" ".repeat(lead), gray), (said[..at].to_string(), gray)];
+            match step.kind {
+                Kind::Run => runs.extend(blocks::command(&said[at..])),
+                Kind::Think => runs.push((said[at..].to_string(), gray)),
+                _ => runs.push((said[at..].to_string(), fg(theme::soft()))),
+            }
+            let most = lead + if found.is_empty() { room } else { across.saturating_sub(2) };
+            if runs_width(&runs) > most {
+                runs = clip_runs(&runs, most.saturating_sub(2));
+                if let Some((text, _)) = runs.last_mut() {
+                    *text = format!("{}...", text.trim_end_matches('\u{2026}').trim_end());
                 }
             }
+            if !found.is_empty() {
+                runs.push((" ".repeat((lead + across).saturating_sub(runs_width(&runs))), gray));
+                runs.push((found, fg(theme::faint())));
+            }
+            self.line(step.row, (!thought).then_some(Press::Call(step.row)), lead, runs);
+            if let Row::Thinking { text, .. } = &log.rows[step.row] {
+                // Behind a bar, so that where a thought stops and the work goes on is seen
+                // without reading either.
+                let bar = [("│ ".to_string(), fg(theme::line()))];
+                for line in text.trim().split('\n') {
+                    self.flow(step.row, lead, None, &bar, &[(line.to_string(), gray)], width);
+                }
+                self.gap();
+            }
         }
+        self.gap();
     }
 
     /// Changes to one file on one line, and each of them under it once it is opened.
@@ -323,13 +354,30 @@ impl Chat {
         self.one(step.row, press, runs, width);
     }
 
+    /// `+ Also sent: 1 memory, 2 earlier chats`. Fainter than the work and with a mark of
+    /// its own, since nobody did this and nobody asked for it. Opened, it says which.
+    fn told(&mut self, log: &Transcript, look: &Look, rows: &[usize], width: usize) {
+        self.gap();
+        let faint = fg(theme::faint());
+        let heads: Vec<String> = rows.iter().map(|&row| match &log.rows[row] {
+            Row::Notice { head, .. } => given(head),
+            _ => String::new(),
+        }).collect();
+        let at = self.lines.len();
+        self.one(rows[0], Some(Press::Toggle(rows[0])), vec![(format!("Also sent: {}", heads.join(", ")), faint)], width);
+        self.lines[at].line.spans[0] = Span::raw(" ".repeat(self.margin - 2));
+        self.lines[at].line.spans.insert(1, Span::styled("+ ", faint));
+        if look.is_open(rows[0]) {
+            for &row in rows {
+                for item in log.told(row).lines().filter(|l| l.starts_with("- ")) {
+                    self.wrapped(row, self.margin + 2, None, &[(item[2..].to_string(), faint)], width);
+                }
+            }
+        }
+    }
+
     fn other(&mut self, log: &Transcript, look: &Look, row: usize, live: bool, width: usize) {
         match &log.rows[row] {
-            // Runtime text for the model. Its name and its size are the news.
-            Row::Notice { head, hidden } if *hidden > 0 => {
-                let said = format!("{head} ({})", steps::count(*hidden, "line"));
-                self.one(row, None, vec![(said, fg(theme::gray()))], width);
-            }
             // The answer to a command is read, not glanced at. Anything the runtime says
             // while a turn is running is one line of it until it is opened.
             Row::Notice { head, .. } => {
@@ -435,6 +483,25 @@ impl Chat {
             self.line(row, None, margin + if k == 0 { 0 } else { deep }, out);
             self.lines[at].joined = (k > 0).then_some(gap);
         }
+    }
+}
+
+/// The row of a notice the model reads and a person is only told of.
+fn for_the_model(log: &Transcript, block: &Block) -> Option<usize> {
+    let Block::Other(row) = block else { return None };
+    matches!(log.rows[*row], Row::Notice { hidden, .. } if hidden > 0).then_some(*row)
+}
+
+/// What a notice's head says was sent, in as few words as a list of them has room for. A
+/// head that is not one of these is said as it is.
+fn given(head: &str) -> String {
+    let (kind, rest) = head.split_once(": ").unwrap_or(("", head));
+    let number = rest.split(' ').next().unwrap_or("");
+    match kind {
+        "recall" => rest.split(" outside ").next().and_then(|s| s.split(" that ").next()).unwrap_or(rest).replace("session", "chat"),
+        "project docs" => format!("{number} unread project {}", if number == "1" { "doc" } else { "docs" }),
+        "skill loaded" => format!("the skill {rest}"),
+        _ => head.to_string(),
     }
 }
 
@@ -574,6 +641,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn what_the_model_was_told_is_one_line_that_opens() {
+        let told = |text: &str| format!(r#"{{"type":"token","id":"a","data":{{"state":"notice","token":"{text}"}}}}"#);
+        let log = log(&[
+            r#"{"type":"token","id":"a","data":{"state":"user","token":"hi"}}"#,
+            &told("recall: 1 memory outside this scope\\n\\n<recall-memories>\\nfor the model\\n- a note\\n</recall-memories>"),
+            &told("recall: 2 earlier sessions that may be related\\n\\n<recall-sessions>\\n- one\\n- two\\n</recall-sessions>"),
+            &told("project docs: 1 not read yet in this directory\\n\\n<project_docs>\\n- README.md\\n</project_docs>"),
+            r#"{"type":"token","id":"a","data":{"state":"content","token":"Hello."}}"#,
+        ]);
+        let said = |all| Chat::build(&log, &Look { all, ..Look::default() }, 90).lines.iter().map(|l| text(&l.line).trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+        let line = "+ Also sent: 1 memory, 2 earlier chats, 1 unread project doc";
+        assert_eq!(said(false), ["> hi", line, "● Hello."]);
+        assert_eq!(said(true), ["> hi", line, "a note", "one", "two", "README.md", "● Hello."]);
     }
 
     #[test]

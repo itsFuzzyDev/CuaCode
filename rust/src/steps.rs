@@ -227,14 +227,50 @@ pub fn read_call(name: &str, call: &Value) -> (Kind, String) {
     }
 }
 
-/// The line of a command that says what it does. Models open with `cd somewhere &&`
-/// and that is where it ran, not what ran.
+/// The part of a command that says what it does. Models open with where it runs and what
+/// a few names stand for, `cd somewhere &&` and `N=/a/long/path;`, and that is not it.
 fn command(text: &str) -> &str {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or("");
-    match line.strip_prefix("cd ").and_then(|rest| rest.split_once("&&")) {
-        Some((_, rest)) if !rest.trim().is_empty() => rest.trim(),
-        _ => line,
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    lines().map(past_setup).find(|l| !l.is_empty()).or_else(|| lines().next()).unwrap_or("")
+}
+
+fn past_setup(line: &str) -> &str {
+    let mut rest = line;
+    loop {
+        let named = rest.strip_prefix("export ").unwrap_or(rest).trim_start();
+        let name = named.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(named.len());
+        let end = if name > 0 && named[name..].starts_with('=') {
+            // To the end of the value. What follows it on the same line is the command.
+            named.len() - statement(&named[name..], true).len()
+        } else if rest.starts_with("cd ") || rest.starts_with("set ") {
+            rest.len() - statement(rest, false).len()
+        } else {
+            return rest;
+        };
+        let after = if name > 0 && named[name..].starts_with('=') { &named[end..] } else { &rest[end..] };
+        let after = after.trim_start();
+        rest = after.strip_prefix("&&").or_else(|| after.strip_prefix(';')).unwrap_or(after).trim_start();
     }
+}
+
+/// What is left of a line after its first statement, or after its first word: quotes and
+/// brackets are gone through whole.
+fn statement(line: &str, word: bool) -> &str {
+    let (mut quote, mut deep) = (None, 0);
+    for (at, c) in line.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '(') => deep += 1,
+            (None, ')') => deep -= 1,
+            (None, ';') if deep == 0 => return &line[at..],
+            (None, '&') if deep == 0 && line[at..].starts_with("&&") => return &line[at..],
+            (None, c) if word && deep == 0 && c.is_whitespace() => return &line[at..],
+            _ => {}
+        }
+    }
+    ""
 }
 
 fn host(url: &str) -> &str {
@@ -647,6 +683,24 @@ mod tests {
         c.did("shell", shell("ls"), json!({"result": {"exit_code": 0}}));
         c.end("done");
         assert_eq!(c.lines(), [["> go", "Read a.sh", "Edited a.sh +2 -1", "Read b.sh", "Ran npm test, exit 1", "Ran ls"]]);
+    }
+
+    #[test]
+    fn a_command_is_named_by_what_it_does() {
+        for (text, said) in [
+            ("cd /p && npm test", "npm test"),
+            ("N=/a/b/news; sed -n 1,9p $N/x.txt", "sed -n 1,9p $N/x.txt"),
+            ("N=/a/b/news\nawk 'NR>2' $N/x", "awk 'NR>2' $N/x"),
+            ("export A=1 B=2 && cd /p; make", "make"),
+            ("D=$(mktemp -d; echo x) S=\"a; b\" run it", "run it"),
+            ("set -e\n# a note\ngit log", "git log"),
+            ("cd /p", "cd /p"),
+            ("A=1", "A=1"),
+            ("echo a=b; ls", "echo a=b; ls"),
+            ("", ""),
+        ] {
+            assert_eq!(command(text), said, "{text}");
+        }
     }
 
     #[test]
