@@ -6,7 +6,7 @@ output:
   long: string
 active: True
 ---
-The folded part of this conversation: one summary per section, and the original
+The compacted part of this conversation: one summary per section, and the original
 records behind it.
 
 Read the summary first. `read(id)` returns the topic, when to read it, the short
@@ -16,7 +16,7 @@ version and the long one. That is usually all you need, and it costs little.
 time. Use it only for exact wording (a command, a path, a number) or to settle a
 contradiction. It costs context.
 
-The sections are the past, as they were at the fold that wrote them. The state
+The sections are the past, as they were at the compaction that wrote them. The state
 note in the compacted block is the conversation now; a section is older than any
 work done since it was written.
 

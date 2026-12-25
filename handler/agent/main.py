@@ -293,7 +293,7 @@ def _compact_now(messages: list, used: int, limit: int, ctx=None) -> str:
             # The screen will sit on whatever it had while a model call runs, with
             # nothing saying what the wait is for. Said, so a fold that looks like a
             # hang has a reason on the log.
-            faults.note("a fold's start event", e, "the screen shows no fold in progress")
+            faults.note("compaction's start event", e, "the screen shows no compaction in progress")
     # Named before anything is written: sections.json points its ranges into the
     # archive this fold is about to make, and it goes to disk first, so a crash
     # leaves sections with no fold rather than a fold with no sections.
@@ -314,7 +314,7 @@ def _compact_now(messages: list, used: int, limit: int, ctx=None) -> str:
             try: emit({"type": "compacting", "stage": "done"})
             except Exception as e:
                 # A frontend left saying "compacting" draws a spinner forever.
-                faults.note("a fold's done event", e, "the frontend may still show it as running")
+                faults.note("compaction's done event", e, "the frontend may still show it as running")
     # The note is the only part allowed to fail without failing the fold: an old
     # note is stale, and a stale note plus real sections beats no history at all.
     state = old.get("state", "")

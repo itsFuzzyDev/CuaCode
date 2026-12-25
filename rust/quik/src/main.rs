@@ -6060,7 +6060,7 @@ mod tests {
             Item::new("vision", "which provider looks at pictures", "/vision"),
             Item::new("effort", "how hard it thinks: off low medium high max", "/effort"),
             Item::new("cwd", "where the next conversation stands", "/cwd"),
-            Item::new("compact", "fold the conversation now", "/compact"),
+            Item::new("compact", "compact the conversation now", "/compact"),
             Item::new("context", "how much of the window the conversation fills", "/context"),
             Item::new("usage", "what this and every other session has cost", "/usage"),
             Item::new("version", "which build of cuacode this worker runs", "/version"),

@@ -374,7 +374,7 @@ class Worker:
             want = arg.strip().lower()
             if want in ("off", "never", "none"):
                 config.set_compact(0)
-                return "compact: off - the conversation will not fold on its own"
+                return "compact: off - the conversation will not compact on its own"
             if want in ("auto", "default", "ratio"):
                 config.set_compact(None)
                 window = config.context_window(self.settings["provider"], self.settings.get("model", ""))
@@ -428,7 +428,7 @@ class Worker:
         # hand, so the fold aims below it and leaves room rather than landing on it.
         here = compact.tokens(self.messages)
         if not here:
-            return "compact: nothing here worth folding yet"
+            return "compact: nothing here worth compacting yet"
         # The one place the emit goes in for a fold with no round around it.
         self.ctx["emit"] = self._fold_progress
         try:
@@ -437,7 +437,7 @@ class Worker:
             self.ctx.pop("emit", None)
             # The line has to come down again whether or not the fold worked.
             self.ipc.send("status", {"state": "compacting", "stage": "done"})
-        return said or "compact: nothing here worth folding yet"
+        return said or "compact: nothing here worth compacting yet"
 
     def _fold_progress(self, ev: dict):
         """A fold's own events, for a fold that is not running inside a round.

@@ -419,7 +419,7 @@ def note(previous: str, fresh: list, records: list, ctx=None) -> dict:
     first = next((r.get("text") or "" for r in records if r.get("t") == "user"), "")
     tail = records[-NOTE_TAIL:]
     body = ("The note so far:\n\n" + (previous.strip() or "(none yet)") + "\n\n"
-            + "Sections this fold just wrote, oldest first:\n\n"
+            + "Sections this compaction just wrote, oldest first:\n\n"
             + ("\n\n".join(f"[{e['id']}] {e['long']}" for e in fresh if e.get("long"))
                or "(none: no section could be summarized)")
             + "\n\nThe first thing that was asked:\n\n" + first[:4000]
@@ -446,7 +446,7 @@ def record_text(state: str, sections: list) -> str:
     """The compact record's text: what is true now, then one line per section.
     Rebuilt from sections.json on every fold, never carried forward."""
     lines = ["State now:", state.strip() or "(no note yet)", "",
-             "Sections, oldest first. Each one is the past as it was at the fold that "
+             "Sections, oldest first. Each one is the past as it was at the compaction that "
              "wrote it, not current state: the note above is current. "
              "history(id) opens one. Each line is id, topic, when to read it, size."]
     for s in sections:

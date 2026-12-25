@@ -58,7 +58,7 @@ def _page(span: list, off: int, room: int) -> list:
 
 def run(args: dict, ctx) -> dict:
     d = (ctx or {}).get("session_dir") if hasattr(ctx, "get") else getattr(ctx, "session_dir", None)
-    if not d: return {"error": "this run has no session directory, so no folded history"}
+    if not d: return {"error": "this run has no session directory, so no compacted history"}
     data = compact.load_sections(d)
     try: sid = int(args.get("id"))
     except (TypeError, ValueError): return {"error": "id must be a section number from the index"}

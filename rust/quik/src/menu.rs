@@ -443,7 +443,7 @@ fn value(item: &mut Item, now: &Now) {
         "help" => Some("the keys".to_string()),
         // `version` is the worker's build, not this screen's: the header already says
         // which frontend this is, and the two are not always one number.
-        "compact" if !now.compacting.is_empty() => Some("folding".to_string()),
+        "compact" if !now.compacting.is_empty() => Some("compacting".to_string()),
         _ => {
             item.hint.clear();
             None
@@ -1044,7 +1044,7 @@ mod tests {
             Item::new("version", "which build", "/version"),
             Item::new("provider", "which provider answers", "/provider"),
             Item::new("model", "which model", "/model"),
-            Item::new("compact", "fold now", "/compact"),
+            Item::new("compact", "compact now", "/compact"),
             Item::new("context", "how much of the window", "/context"),
             // A command this table has never heard of still draws, after the
             // actions it does know.
@@ -1086,7 +1086,7 @@ mod tests {
             Item::new("cwd", "where it stands", "/cwd"),
             Item::new("usage", "what this cost", "/usage"),
             Item::new("vision", "which provider looks at pictures", "/vision"),
-            Item::new("compact", "fold now", "/compact"),
+            Item::new("compact", "compact now", "/compact"),
             Item::new("version", "which build", "/version"),
         ];
         let rows = with_local(items, &now);
@@ -1110,8 +1110,8 @@ mod tests {
         // A fold in progress is the one action that has a value, and it says so in
         // the colour of something to act on.
         let folding = Now { compacting: "start".into(), ..now };
-        let rows = with_local(vec![Item::new("compact", "fold now", "/compact")], &folding);
-        assert_eq!(rows.iter().find(|i| i.label == "compact").unwrap().hint, "folding");
+        let rows = with_local(vec![Item::new("compact", "compact now", "/compact")], &folding);
+        assert_eq!(rows.iter().find(|i| i.label == "compact").unwrap().hint, "compacting");
         assert_eq!(rows.iter().find(|i| i.label == "compact").unwrap().hint_ink, Some(ink::warn()));
     }
 
@@ -1693,7 +1693,7 @@ mod tests {
             ("vision", "which provider looks at pictures"),
             ("effort", "how hard it thinks: off low medium high max"),
             ("cwd", "where the next conversation stands"),
-            ("compact", "fold the conversation now, or set the limit it folds at"),
+            ("compact", "compact the conversation now, or set the size it compacts at"),
             ("context", "how much of the window the conversation fills"),
             ("usage", "what this and every other session has cost"),
             ("version", "which build of cuacode this worker is running"),

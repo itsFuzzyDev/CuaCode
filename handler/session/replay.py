@@ -64,7 +64,7 @@ def to_messages(records: list[dict], provider: str, vision: bool = None) -> list
             # mistakes a section for something the person typed, and nothing mistakes
             # the past for the present.
             flush()
-            text = ("<compacted>\nThe earlier part of this conversation was folded into "
+            text = ("<compacted>\nThe earlier part of this conversation was compacted into "
                     "the state note and the section index below. The note describes the "
                     "conversation now. The sections describe its past, and are history by "
                     "the time you read them. `history(id)` reads one in more detail, and "

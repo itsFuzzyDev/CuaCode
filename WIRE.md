@@ -120,7 +120,7 @@ Send `chat`. What comes back, in this order:
    - `{"state":"usage"}` — the round's counts. Absent counters stay absent.
    - `{"state":"rate"}` — a live estimate while the model is generating.
    - `{"state":"retry"}` — the request failed transiently and is being retried.
-   - `{"state":"compacting"}` — a fold is running, `stage` is `start` or `done`.
+   - `{"state":"compacting"}` — the conversation is being compacted, `stage` is `start` or `done`.
    - `{"state":"session_title"}` — the conversation was named or renamed.
 4. Exactly one terminator:
    - `{"state":"done"}` — the model finished. `msg_count` is the history length.
