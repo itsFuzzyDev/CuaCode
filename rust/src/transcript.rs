@@ -5,6 +5,9 @@
 //! fixture is for -- and a GUI frontend wanting the same shape does not have to
 //! re-derive it from the wire.
 
+use std::collections::HashMap;
+use std::time::Instant;
+
 use serde_json::Value;
 
 use crate::wire::Event;
@@ -90,6 +93,86 @@ impl Row {
     }
 }
 
+/// How a call came out. Read off the result once, because the row keeps only words
+/// and a frontend that has to say "failed" should not be reading them back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Ok,
+    /// Why, in a few words: `exit 1`, `timed out`, or the tool's own sentence.
+    Failed(String),
+    /// A person, or the permission model, said no.
+    Refused,
+    /// Esc landed while it was running.
+    Stopped,
+    /// Esc landed before it started. The worker answers these so the round stays
+    /// legal; nothing happened, so nothing is worth saying.
+    NeverRan,
+    Background,
+}
+
+/// What a result said that its row's one line does not keep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fact {
+    pub outcome: Outcome,
+    pub created: bool,
+    pub unchanged: bool,
+    /// Lines, and only when every one of them was counted.
+    pub added: Option<usize>,
+    pub removed: Option<usize>,
+    /// How much came back: `48 lines`, `4 matches`.
+    pub found: Option<(usize, &'static str)>,
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    Done,
+    Stopped,
+    Failed,
+    /// The message was only a command, so nothing ran.
+    Command,
+    /// A reopened conversation whose records do not say.
+    Unknown,
+}
+
+/// What a turn cost, as far as anything measured it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct End {
+    pub how: How,
+    pub secs: Option<f64>,
+    /// Billed output tokens, and whether any part of the figure is an estimate.
+    pub tokens: Option<(i64, bool)>,
+}
+
+/// One turn's stretch of rows.
+#[derive(Debug, Clone)]
+pub struct Span {
+    /// The message it answers. Usually the row at `from`; earlier when the message
+    /// was typed into the turn before and read only after that one ended.
+    pub user: Option<usize>,
+    pub from: usize,
+    pub until: Option<usize>,
+    pub end: Option<End>,
+    /// Running here and now, rather than read back from a record.
+    live: bool,
+    started: Option<Instant>,
+    billed: i64,
+    /// The round in flight, estimated. The provider's own count replaces it.
+    guess: i64,
+}
+
+impl Span {
+    /// Seconds so far, or `None` when this screen did not see it start.
+    pub fn secs(&self) -> Option<f64> {
+        self.started.map(|at| at.elapsed().as_secs_f64())
+    }
+
+    pub fn tokens(&self) -> Option<(i64, bool)> {
+        let n = self.billed + self.guess;
+        (n > 0).then_some((n, self.guess > 0))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Transcript {
     pub rows: Vec<Row>,
@@ -106,15 +189,43 @@ pub struct Transcript {
     /// result never ran: esc or a dropped link landed while it was being written,
     /// and the worker threw it away without a word.
     settled: usize,
+    /// Notes beside the rows rather than fields on them, because the frontends
+    /// destructure a row exhaustively and most of them want none of this.
+    facts: HashMap<usize, Fact>,
+    /// When a thought began, and how long it had run at its last word.
+    thoughts: HashMap<usize, (Option<Instant>, f64)>,
+    spans: Vec<Span>,
+    /// Messages typed into a running turn, by the id they went out under. One the
+    /// turn never read comes back as a turn of its own, answered under that id.
+    typed: Vec<(usize, String)>,
+    /// Where the newest round's calls start and how many there are. Two rounds with
+    /// no words between them sit side by side in `rows` and are still two rounds.
+    batch: (usize, usize),
 }
 
 impl Transcript {
     /// Fold one event in. Returns whether it drew anything.
     pub fn apply(&mut self, ev: &Event) -> bool {
+        self.keep_time(ev);
+        let drew = self.fold(ev);
+        match (ev.env.kind.as_str(), ev.state(), ev.status()) {
+            ("token", "done", _) => self.close(How::Done),
+            ("token", "cancelled", _) => self.close(How::Stopped),
+            ("token", "error", "error") => self.close(How::Failed),
+            ("status", _, "idle") => self.close(How::Command),
+            _ if ev.env.id == "worker-exit" => self.close(How::Failed),
+            _ => {}
+        }
+        drew
+    }
+
+    fn fold(&mut self, ev: &Event) -> bool {
         match (ev.env.kind.as_str(), ev.state()) {
             ("token", "user") => {
                 let images = ev.payload.images.iter().filter_map(|i| i.name.clone()).collect();
                 self.next_block();
+                self.close(How::Unknown);
+                self.begin(Some(self.rows.len()), false, None);
                 self.rows.push(Row::User { text: ev.token_text(), images });
                 true
             }
@@ -136,6 +247,13 @@ impl Transcript {
             }
             ("token", "thinking") => {
                 self.push_text(ev.token_text(), true);
+                if let Some(at) = self.open.filter(|_| !ev.status().is_empty()) {
+                    // To the last word of it, not to whatever comes next: a model
+                    // writing out a whole file is silent for as long as it takes, and
+                    // that is not thinking.
+                    let (since, secs) = self.thoughts.entry(at).or_insert((Some(Instant::now()), 0.0));
+                    *secs = since.map_or(*secs, |since| since.elapsed().as_secs_f64());
+                }
                 true
             }
             ("token", "content") => {
@@ -154,6 +272,7 @@ impl Transcript {
             // moment it was typed mid-turn.
             ("token", "done" | "cancelled") => {
                 self.next_block();
+                // Also when no turn was being kept, which is how a replay ends.
                 self.settled = self.rows.len();
                 false
             }
@@ -269,7 +388,107 @@ impl Transcript {
     /// stops two answers merging is the turn ending (`done`), and a replayed user
     /// turn still closes the message before it.
     pub fn say(&mut self, text: &str, images: Vec<String>) {
+        let at = self.rows.len();
+        if self.running().is_some() {
+            self.typed.push((at, String::new()));
+        } else {
+            self.close(How::Unknown);
+            self.begin(Some(at), true, Some(Instant::now()));
+        }
         self.rows.push(Row::User { text: text.to_string(), images });
+    }
+
+    /// The id the last `say` went to the worker under.
+    pub fn sent_as(&mut self, id: &str) {
+        let last = self.rows.len().checked_sub(1);
+        if let Some((row, slot)) = self.typed.last_mut() && Some(*row) == last {
+            *slot = id.to_string();
+        }
+    }
+
+    /// The turns, oldest first.
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
+
+    /// The turn running now.
+    pub fn running(&self) -> Option<&Span> {
+        self.spans.last().filter(|s| s.live && s.end.is_none())
+    }
+
+    /// Whether this message was typed into a turn that was already running, and is
+    /// still part of it.
+    pub fn said_mid_turn(&self, row: usize) -> bool {
+        self.typed.iter().any(|(at, _)| *at == row)
+    }
+
+    pub fn fact(&self, row: usize) -> Option<&Fact> {
+        self.facts.get(&row)
+    }
+
+    /// How long a thought ran, when anything measured it.
+    pub fn thought_secs(&self, row: usize) -> Option<f64> {
+        self.thoughts.get(&row).map(|(_, secs)| *secs)
+    }
+
+    /// The call running now, and its place in the round: `(row, 2, 3)`.
+    pub fn calling(&self) -> Option<(usize, usize, usize)> {
+        self.running()?;
+        let (from, of) = self.batch;
+        (from.max(self.settled)..(from + of).min(self.rows.len()))
+            .find(|&i| matches!(self.rows[i], Row::Tool { result: None, .. }))
+            .map(|i| (i, i - from + 1, of))
+    }
+
+    fn begin(&mut self, user: Option<usize>, live: bool, started: Option<Instant>) {
+        let from = self.rows.len();
+        self.spans.push(Span { user, from, until: None, end: None, live, started, billed: 0, guess: 0 });
+    }
+
+    /// End the open turn, if there is one. A turn read back from a record has no
+    /// ending here: the worker's `done` after a replay is about the replay.
+    fn close(&mut self, how: How) {
+        let until = self.rows.len();
+        let Some(span) = self.spans.last_mut().filter(|s| s.end.is_none()) else { return };
+        let how = if span.live { how } else { How::Unknown };
+        span.end = Some(End { how, secs: span.secs(), tokens: span.tokens() });
+        span.until = Some(until);
+        self.settled = until;
+    }
+
+    /// The clock and the token count of the turn an event belongs to, opening one
+    /// when the worker started it without this screen: a message it had queued, a
+    /// peer's, or a box that was already at work.
+    fn keep_time(&mut self, ev: &Event) {
+        if ev.env.kind == "token"
+            && matches!(ev.status(), "running" | "tooling")
+            && self.running().is_none()
+        {
+            self.close(How::Unknown);
+            let queued = self.typed.iter().position(|(_, id)| !id.is_empty() && *id == ev.env.id);
+            let user = queued.map(|i| self.typed.remove(i).0);
+            // Words or a call out of nowhere is a turn joined halfway, and its start
+            // is not known.
+            let seen = user.is_some() || matches!(ev.state(), "peer" | "notice");
+            self.begin(user, true, seen.then(Instant::now));
+        }
+        let Some(span) = self.spans.last_mut().filter(|s| s.live && s.end.is_none()) else { return };
+        // The provider's count arrives once a round. `done` says the last one again,
+        // so it is not read.
+        match (ev.env.kind.as_str(), ev.state()) {
+            ("status", "usage") => {
+                if let Some(n) = ev.payload.out_tokens {
+                    span.billed += n;
+                    span.guess = 0;
+                }
+            }
+            ("status", "rate") => {
+                if let Some(n) = ev.payload.out_tokens.or(ev.payload.think_tokens) {
+                    span.guess = n;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The tool_calls token is the one payload that is not a string, and its
@@ -292,6 +511,7 @@ impl Transcript {
             }
             return;
         }
+        self.batch = (self.rows.len(), calls.len());
         for call in calls {
             let parsed = call_args(&call);
             let args = parsed.as_ref().map(describe_args).unwrap_or_default();
@@ -315,12 +535,16 @@ impl Transcript {
         let name = ev.token_text();
         let index = ev.payload.index;
         let summary = ev.payload.result.as_ref().map(brief).unwrap_or_default();
+        let fact = ev.payload.result.as_ref().map(|r| read_fact(&name, r));
         let live = &self.rows[self.settled..];
         let slot = live
             .iter()
             .position(|row| matches!(row, Row::Tool { name: n, result: None, .. } if *n == name))
             .or_else(|| live.iter().position(|row| matches!(row, Row::Tool { result: None, .. })))
             .map(|i| i + self.settled);
+        if let Some(fact) = fact {
+            self.facts.insert(slot.unwrap_or(self.rows.len()), fact);
+        }
         match slot {
             Some(i) => {
                 if let Row::Tool { result, index: slot_index, .. } = &mut self.rows[i] {
@@ -344,6 +568,65 @@ impl Transcript {
             _ => None,
         })
     }
+}
+
+/// A result read for what a frontend decides on, whichever shape it came in.
+///
+/// Tools answer one level down, as `{"result": {...}}`, and report their own errors
+/// down there too, so a failure is looked for in both places. The worker's own two
+/// sentences for a call that esc cut off are the only thing that tells them apart.
+fn read_fact(name: &str, result: &Value) -> Fact {
+    let inner = result.get("result").filter(|v| v.is_object()).unwrap_or(result);
+    let word = |v: &Value| v.get("error").and_then(Value::as_str).map(str::to_string);
+    let yes = |key: &str| inner.get(key) == Some(&Value::Bool(true));
+    let code = inner.get("exit_code").or_else(|| inner.get("code")).and_then(Value::as_i64);
+    let outcome = match word(result).or_else(|| word(inner)) {
+        Some(e) if e.starts_with("denied by") => Outcome::Refused,
+        Some(e) if e.contains("while this call was running") => Outcome::Stopped,
+        Some(e) if e.contains("before this call ran") => Outcome::NeverRan,
+        Some(e) => Outcome::Failed(first_line(&e)),
+        None if yes("timeout") => Outcome::Failed("timed out".into()),
+        None if yes("cancelled") => Outcome::Stopped,
+        None if code.is_some_and(|c| c != 0) => Outcome::Failed(format!("exit {}", code.unwrap_or(0))),
+        // The `background` tool answers with a job too, and that one moved nothing.
+        None if name != "background"
+            && inner.get("job").is_some()
+            && inner.get("state").and_then(Value::as_str) == Some("running") =>
+        {
+            Outcome::Background
+        }
+        None => Outcome::Ok,
+    };
+    let number = |key: &str| inner.get(key).and_then(Value::as_u64).map(|n| n as usize);
+    let (added, removed) = match (number("added"), number("removed")) {
+        (Some(a), Some(r)) => (Some(a), Some(r)),
+        _ => inner.get("diff").and_then(Value::as_str).and_then(count_diff).unzip(),
+    };
+    let length = |key: &str| inner.get(key).and_then(Value::as_array).map(Vec::len);
+    let found = if let Some(n) = length("matches") {
+        Some((n, "match"))
+    } else if let Some(n) = number("count") {
+        Some((n, "match"))
+    } else if let Some(n) = length("entries") {
+        Some((n, "entry"))
+    } else if let Some(n) = number("lines") {
+        Some((n, "line"))
+    } else {
+        inner.get("content").and_then(Value::as_str).map(|c| (c.lines().count(), "line"))
+    };
+    Fact { outcome, created: yes("created"), unchanged: yes("unchanged"), added, removed, found }
+}
+
+/// Lines added and removed in a unified diff, or nothing when the worker cut it:
+/// half a count reads as a whole one.
+fn count_diff(diff: &str) -> Option<(usize, usize)> {
+    if diff.lines().last().is_some_and(|l| l.starts_with("... ")) {
+        return None;
+    }
+    // The first two lines are the file names, which open with the same marks.
+    let body = diff.lines().skip(2);
+    let count = |mark: char| body.clone().filter(|l| l.starts_with(mark)).count();
+    Some((count('+'), count('-')))
 }
 
 /// A call's name, whichever dialect spelled it.

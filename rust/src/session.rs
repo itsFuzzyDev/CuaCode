@@ -130,6 +130,10 @@ pub struct Session {
     /// Envelope types this frontend took no action on. Counted rather than
     /// silently dropped, so the UI can say what it is not drawing.
     pub unhandled: u64,
+    /// The id the last message went out under. What answers it carries the same one,
+    /// which is how a message typed into a running turn is known when the worker
+    /// comes back to it afterwards.
+    pub last_chat: String,
     seq: u64,
     events: Receiver<Event>,
 }
@@ -189,6 +193,7 @@ impl Session {
             terminal: terminal_for(&Target::Remote(host.clone())),
             sessions: Vec::new(),
             unhandled: 0,
+            last_chat: String::new(),
             seq: 0,
             events,
         })
@@ -211,6 +216,7 @@ impl Session {
             terminal: terminal_for(target),
             sessions: Vec::new(),
             unhandled: 0,
+            last_chat: String::new(),
             seq: 0,
             events,
         })
@@ -405,6 +411,7 @@ impl Session {
         }
         self.snap.msgs += 1;
         let id = self.next_id("msg");
+        self.last_chat = id.clone();
         let attached: Vec<serde_json::Value> =
             images.iter().enumerate().map(|(i, image)| image.json(i + 1)).collect();
         self.worker.send(&Envelope::cmd(
