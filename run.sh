@@ -5,10 +5,12 @@
 #   ./run.sh fastrs     the older terminal frontend
 #   ./run.sh --list     the frontends in this tree
 #   ./run.sh doctor     what this build is, and whether origin moved
+#   ./run.sh <unknown>  anything else is a typo: guessed at, and offered as a menu
 set -euo pipefail
 
 launch_dir="$PWD"      # where you ran this from, before either cd below
 cd "$(dirname "$0")"
+self="$PWD/$(basename "$0")"   # this script, absolute, now that the cd has landed in its directory
 
 # The Rust frontends are the [[bin]] targets of the crates under rust/. Read
 # from the manifests rather than listed here too, so adding one is a single edit.
@@ -34,19 +36,37 @@ rust_bin_dir() {
     rust_frontends | awk -F: -v want="$1" '$2 == want && !seen { print $1; seen = 1 }'
 }
 
+# Every name this door answers to, one "name<TAB>what it is" per line, in the
+# order a person should see them. One list for both places it is printed: `--list`
+# and the answer to a name that does not exist. The frontends are read from the
+# manifests below, so a crate added later is offered without an edit here; the
+# ones named above them get a sentence, and anything else is described by the
+# crate it came from rather than by a guess.
+SAID=$'quik\tchat in a terminal, which is what a bare `cuacode` runs\ncuacode\tchat in a window\nfastrs\tthe terminal frontend quik replaced\ndoctor\twhat this build is, and how far behind origin it is\nschedule\trun agents on a clock or from a webhook\n--usage\twhat your conversations have cost\n--list\tthis list'
+
+commands() {
+    printf '%s\n' "$SAID"
+    local entry name
+    for entry in $(rust_frontends); do
+        name="${entry#*:}"
+        # The doctor is offered under its own word, one line up.
+        if [ "$name" = cuacode-doctor ]; then continue; fi
+        if printf '%s\n' "$SAID" | cut -f1 | grep -qxF -- "$name"; then continue; fi
+        printf '%s\t%s\n' "$name" "built from ${entry%:*}"
+    done
+}
+
 # No argument means the TUI: the command is named after the app, so a bare
 # `cuacode` has to land in a conversation rather than print a usage error. The
 # list moved to --list, which is a question and exits 0.
 [ $# -eq 0 ] && set -- quik
 
-if [ "$1" = "--list" ] || [ "$1" = "list" ]; then
-    echo "usage: ./run.sh <frontend> [args...]   anything else goes to the frontend"
-    echo "       ./run.sh <frontend> --resume     carry on with an earlier conversation"
-    echo "       ./run.sh --usage [--days N] [--json]"
-    echo "       ./run.sh schedule [command]      clock and webhook runs (--help first)"
-    echo "frontends:"
-    rust_frontends | awk -F: '$2 != "cuacode-doctor" { printf "  %s  (%s)\n", $2, $1 }'
-    echo "  doctor  (rust)       the build, the tree, and how far behind origin it is"
+if [ "$1" = "--list" ] || [ "$1" = "list" ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
+    echo "usage: cuacode                 a conversation in the terminal"
+    echo "       cuacode <name> [args...]  one of these, and the rest goes to it"
+    echo "       cuacode <name> --resume   carry on with an earlier conversation"
+    echo
+    commands | awk -F'\t' '{ printf "  %-9s  %s\n", $1, $2 }'
     exit 0
 fi
 
@@ -137,6 +157,9 @@ if [ -n "$crate" ]; then
     exec "$bin" "$@"
 fi
 
-echo "error: no such frontend: $name" >&2
-echo "       ./run.sh with no argument lists the ones in rust/" >&2
-exit 1
+# Not a frontend and not a verb: a name this door does not know, which is nearly
+# always a typo. It is said plainly, guessed at, and answered with the whole list
+# -- as a menu when somebody is there to pick from it. The table goes over in the
+# environment rather than being rebuilt over there, so this file stays the only
+# thing that knows which frontends exist.
+CUACODE_COMMANDS="$(commands)" CUACODE_RUN="$self" exec "$(pick_python)" -m handler.launcher "$name" "$@"
