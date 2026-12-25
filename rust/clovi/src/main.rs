@@ -12,9 +12,10 @@ mod menu;
 mod pill;
 mod rail;
 mod theme;
+mod update;
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::Show;
@@ -36,7 +37,18 @@ const STREAM_HOLD: Duration = Duration::from_millis(250);
 /// A still screen still looks for something new.
 const STILL: Duration = Duration::from_millis(500);
 
-fn main() -> io::Result<()> {
+/// Says what went wrong in words. An error returned from `main` is printed as a Rust value.
+fn main() -> std::process::ExitCode {
+    match begin() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn begin() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| args.iter().any(|a| a == name);
     if has("--version") || has("-V") {
@@ -68,13 +80,14 @@ fn main() -> io::Result<()> {
 
     let (start, opening) = (start_of(&args), opening_message(&args));
     if start == Start::Ask && opening.is_some() {
-        return Err(wrong("--resume without an id asks which chat, so a message has nowhere to go. Name the chat or drop the message."));
+        return Err(wrong("A message needs a chat to go to. Put the chat's id after --resume, or leave the message out."));
     }
     let home = flag(&args, "--home").map(PathBuf::from);
     theme::install(theme::few_colours());
-    let app = match fixture {
-        Some(raw) => App::replay(&raw),
-        None => App::live(None, home.as_deref(), start, opening).map_err(io::Error::other)?,
+    let app = match (fixture, flag(&args, "--restore")) {
+        (Some(raw), _) => App::replay(&raw),
+        (None, Some(file)) => App::resumed(file.into(), home.as_deref()).map_err(io::Error::other)?,
+        (None, None) => App::live(None, home.as_deref(), start, opening).map_err(io::Error::other)?,
     };
     // A panic anywhere puts the terminal back before it says anything, or its message is
     // written onto a screen that is about to go.
@@ -85,7 +98,30 @@ fn main() -> io::Result<()> {
     }));
     let result = run(app);
     restore();
-    result
+    match result? {
+        Some(file) => Err(carry_on(&file, home)),
+        None => Ok(()),
+    }
+}
+
+/// Become the version that was just put in place, in this window. Returns only when that
+/// did not work.
+fn carry_on(file: &Path, home: Option<PathBuf>) -> io::Error {
+    println!("Restarting Clovi. If it does not come back, your message is saved in {}", file.display());
+    let Some(root) = cuacode::version::root() else {
+        return wrong("Clovi could not find its CuaCode folder, so it did not start again.");
+    };
+    let mut next = std::process::Command::new(root.join("run.sh"));
+    next.arg("clovi").arg("--restore").arg(file);
+    if let Some(home) = home {
+        next.arg("--home").arg(home);
+    }
+    next.env("CUACODE_CWD", cuacode::session::working_dir());
+    #[cfg(unix)]
+    let why = std::os::unix::process::CommandExt::exec(&mut next);
+    #[cfg(not(unix))]
+    let why = wrong("start Clovi again to carry on");
+    io::Error::new(why.kind(), format!("Clovi was updated and did not start again: {why}\nTo carry on: cuacode clovi --restore {}", file.display()))
 }
 
 fn wrong(why: &str) -> io::Error {
@@ -111,7 +147,8 @@ fn restore() {
     let _ = disable_raw_mode();
 }
 
-fn run(mut app: App) -> io::Result<()> {
+/// The screen, until it is closed. A file is what the next version goes on from.
+fn run(mut app: App) -> io::Result<Option<PathBuf>> {
     enable_raw_mode()?;
     let mut out = io::stdout();
     execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
@@ -151,6 +188,10 @@ fn run(mut app: App) -> io::Result<()> {
         if dirty {
             term.draw(|f| draw::draw(f, &mut app))?;
             dirty = false;
+            // Its message is on the screen now, and nowhere else is it needed.
+            if let Some(file) = app.restored.take() {
+                let _ = std::fs::remove_file(file);
+            }
             spun = Instant::now();
         }
         let mut wait = match spoke {
@@ -192,5 +233,6 @@ fn run(mut app: App) -> io::Result<()> {
     if let Some(sess) = &mut app.sess {
         sess.close();
     }
-    Ok(())
+    update::stop(&app.building);
+    Ok(app.restart)
 }

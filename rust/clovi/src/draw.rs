@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use cuacode::steps;
 use cuacode::transcript::{Row, wrap_text};
-use cuacode::version::{self, News};
+use cuacode::version::News;
 use cuacode_term::Opened;
 use cuacode_term::ask::Ask;
 use cuacode_term::text::{Run, columns, hyperlinks, wrap_lines};
@@ -16,10 +16,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
-use crate::app::{App, Hit, Place, REST, SPIN_EVERY};
+use crate::app::{App, Hit, Place, REST, SPIN_EVERY, number};
 use crate::chat::{Look, Part};
 use crate::icons;
 use crate::menu::{Item, Kind, Menu, ROWS};
+use crate::update::Step;
 use crate::pill::{self, Pill, dots};
 use crate::rail;
 use crate::theme;
@@ -136,7 +137,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         recents(buf, Rect { width: across.width, ..chat }, fit, app);
     }
     if let Some(open) = &mut app.opened {
-        opened(buf, Rect { x: across.x, width: across.width, ..chat }, open);
+        opened(buf, Rect { x: across.x, width: across.width, ..chat }, open, &mut app.hits);
     } else if !fit.narrow {
         rail_marks(buf, chat, across.right(), app);
     }
@@ -179,14 +180,26 @@ fn bold(colour: Color) -> Style {
     Style::new().fg(colour).add_modifier(Modifier::BOLD)
 }
 
-fn header(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
-    let build = version::ID.split('.').next().unwrap_or(version::ID);
-    let mut runs = vec![("Clovi".to_string(), bold(theme::bright())), (format!(" v{build}"), Style::new().fg(theme::gray()))];
-    if let Some(News::Behind(_)) = app.news {
-        let said = if fit.narrow { " (update)" } else { " (update available)" };
-        runs.push((said.to_string(), Style::new().fg(theme::amber())));
+fn header(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
+    let runs = [("Clovi".to_string(), bold(theme::bright())), (format!(" {} ", number()), Style::new().fg(theme::gray()))];
+    let mut end = put_runs(buf, at.x + if fit.narrow { 0 } else { PAD }, at.y, &runs);
+    let said = match &app.update {
+        Some(Step::Offered(_)) if fit.narrow => "(update)".to_string(),
+        Some(Step::Offered(to)) => format!("(Click to update: v{to})"),
+        Some(Step::Building | Step::Installing) => "updating...".into(),
+        Some(Step::Ready(_)) if fit.narrow => "(updates after)".into(),
+        Some(Step::Ready(_)) => "(updates when this finishes)".into(),
+        Some(Step::Failed) if fit.narrow => "Update failed".into(),
+        Some(Step::Failed) => "Update failed, /doctor to diagnose".into(),
+        // A program that is running cannot be replaced there.
+        None if cfg!(windows) && matches!(app.news, Some(News::Behind(_))) => "(Update: cuacode doctor --upgrade)".into(),
+        None => String::new(),
+    };
+    if !said.is_empty() {
+        put(buf, end, at.y, &said, theme::amber());
+        app.hits.push((Rect { x: end, y: at.y, width: columns(&said) as u16, height: 1 }, Hit::Update));
+        end += columns(&said) as u16;
     }
-    let end = put_runs(buf, at.x + if fit.narrow { 0 } else { PAD }, at.y, &runs);
     // Where it is working, which is worth knowing and never worth looking at.
     let place = match &app.host {
         Some(host) => format!("{} on {}", app.place_name(), host.name),
@@ -365,19 +378,29 @@ fn head(text: &str, width: usize, rows: usize, colour: Color) -> Vec<Line<'stati
 
 // ---- panels
 
-fn opened(buf: &mut Buffer, at: Rect, open: &mut Opened) {
+/// A page over the chat, laid out the way a picker is.
+fn opened(buf: &mut Buffer, at: Rect, open: &mut Opened, hits: &mut Vec<(Rect, Hit)>) {
     if at.height < 4 {
         return;
     }
-    boxed(buf, at, theme::line());
-    let inner = at.width - 4;
+    Clear.render(at, buf);
+    buf.set_style(at, Style::new().bg(theme::page()));
+    let (x, inner) = (at.x + PAD, at.width - 2 * PAD);
+    let close = "esc to close";
+    buf.set_string(x, at.y, dots(&open.title, (inner as usize).saturating_sub(close.len() + 2)), bold(theme::bright()));
+    let corner = Rect { x: at.right() - PAD - close.len() as u16, y: at.y, width: close.len() as u16, height: 1 };
+    put(buf, corner.x, corner.y, close, theme::gray());
+    hits.push((corner, Hit::Close));
     let lines = wrap_lines(&open.lines, inner as usize);
-    let rows = at.height - 2;
-    open.scroll = open.scroll.min((lines.len() as u16).saturating_sub(rows));
-    put(buf, at.x + 2, at.y, &format!(" {} ", dots(&open.title, inner as usize - 14)), theme::bright());
-    put(buf, at.right() - 13, at.y, " esc closes ", theme::gray());
-    for (line, y) in lines.iter().skip(open.scroll as usize).zip(at.y + 1..at.bottom() - 1) {
-        buf.set_line(at.x + 2, y, line, inner);
+    // A row under the title, and one at the end for what is below it.
+    let rows = at.height - 3;
+    let last = (lines.len() as u16).saturating_sub(rows);
+    open.scroll = open.scroll.min(last);
+    for (line, y) in lines.iter().skip(open.scroll as usize).zip(at.y + 2..at.bottom() - 1) {
+        buf.set_line(x, y, line, inner);
+    }
+    if open.scroll < last {
+        put(buf, x, at.bottom() - 1, &format!("{} more lines, scroll down", last - open.scroll), theme::gray());
     }
 }
 
@@ -454,7 +477,7 @@ fn ask_panel(ask: &mut Ask, width: usize, room: usize) -> Panel {
     ask.scroll = ask.scroll.min(body.len().saturating_sub(rows));
     let mut lines: Vec<Line> = body.into_iter().skip(ask.scroll).take(rows).collect();
     if cut {
-        lines.push(Line::styled("pageup and pagedown for the rest", gray));
+        lines.push(Line::styled("Press pageup or pagedown to see the rest", gray));
     } else if !lines.is_empty() {
         lines.push(Line::default());
     }
@@ -499,6 +522,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     }
     Clear.render(at, buf);
     buf.set_style(at, Style::new().bg(theme::page()));
+    hits.push((at, Hit::List));
     let picker = menu.anchor.is_none();
     let edge = at.x + PAD;
     let room = at.width.saturating_sub(2 * PAD) as usize;
@@ -515,7 +539,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
         }
         rows.height = at.height.saturating_sub(extra as u16);
         let title = if extra > 2 { at.y + 1 } else { at.y };
-        let end = buf.set_stringn(edge, title, menu.kind.title(), room, bold(theme::bright())).0;
+        let end = buf.set_stringn(edge, title, menu.role.map_or(menu.kind.title(), |role| role.label), room, bold(theme::bright())).0;
         if !menu.typed.is_empty() {
             put(buf, end + 2, title, &format!("{}▏", menu.typed), theme::text());
         }
@@ -858,6 +882,54 @@ mod tests {
         press(&mut app, KeyCode::Backspace);
         press(&mut app, KeyCode::Char('/'));
         assert!(app.menu.is_some());
+    }
+
+    #[test]
+    fn a_list_is_the_mouses_as_much_as_the_keys() {
+        let mut app = working();
+        "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        let named = json!({ "role": "steps", "provider": "ollama", "model": "gemma4" });
+        feed(&mut app, "helpers", json!({ "helpers": [named] }));
+        app.pump();
+        let rows = seen(&mut app, 100, 40);
+        let at = |rows: &[String], what: &str| rows.iter().position(|r| r.contains(what)).unwrap_or_else(|| panic!("{what} {rows:#?}")) as u16;
+        // Pointing at a row chooses it, the wheel moves on from there, and a press on what is
+        // not a row leaves the list as it is.
+        mouse(&mut app, MouseEventKind::Moved, 20, at(&rows, "Permissions"));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Permissions")));
+        mouse(&mut app, MouseEventKind::ScrollDown, 20, at(&rows, "enter to choose"));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Folder")));
+        click(&mut app, 20, at(&rows, "Settings"));
+        assert!(app.menu.is_some());
+        click(&mut app, 20, at(&rows, "Permissions"));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("Asks you before each call")));
+        // Opened from the settings, so that is where leaving it goes, and a press outside
+        // closes the lot.
+        app.key(KeyCode::Esc.into());
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("> Permissions")));
+        // One row for the side jobs, which is a page of its own, and back the same way.
+        click(&mut app, 20, at(&rows, "automatic, gemma4"));
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("gemma4 (ollama)")));
+        click(&mut app, 20, at(&rows, "Step names"));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("Step names")));
+        app.key(KeyCode::Esc.into());
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Step names")));
+        app.key(KeyCode::Esc.into());
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Helper models")));
+        click(&mut app, 0, 0);
+        assert!(app.menu.is_none());
+        // The page over the chat has a corner to press.
+        app.key(KeyCode::Char('/').into());
+        "help".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        let rows = seen(&mut app, 100, 40);
+        let y = at(&rows, "esc to close");
+        let x = rows[y as usize].find("esc to close").unwrap() as u16;
+        click(&mut app, x + 2, y);
+        assert!(app.opened.is_none());
     }
 
     fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {

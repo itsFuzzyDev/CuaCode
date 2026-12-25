@@ -18,7 +18,7 @@ use cuacode_term::call::{Opened, ask_body, call_detail, call_from_row, command_b
 use cuacode_term::input::{altgr, expand_tilde, shell_words};
 use cuacode_term::launch::Start;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::{Value, json};
 
@@ -26,14 +26,18 @@ use crate::chat::{Chat, Press, last_words};
 use crate::composer::{Chip, Draft, Fill, file_chip};
 use crate::copy::{self, Select};
 use crate::keys::{self, Action, Keymap};
-use crate::menu::{self, Item, Kind, Menu, Recent};
+use crate::menu::{self, About, Item, Kind, Menu, Recent};
 use crate::pill::Pill;
 use crate::theme;
+use crate::update::{self, Built, Restore, Running, Step};
 
 /// How long the finished turn's figures stay in the pill before the chat has them.
 const DONE_FOR: Duration = Duration::from_secs(3);
 /// How long a word over the last row of the chat stays.
 const FLASH_FOR: Duration = Duration::from_millis(1200);
+/// How often the worker is asked whether its background commands are done, once an update
+/// is waiting for them.
+const JOBS_EVERY: Duration = Duration::from_secs(3);
 /// How long the pointer rests on the rail before a preview, so that crossing it does not
 /// flicker.
 pub const REST: Duration = Duration::from_millis(80);
@@ -57,6 +61,12 @@ pub enum Hit {
     /// One of the chats the empty screen offers.
     Resume(usize),
     Row(usize),
+    /// The rest of an open list, where a press does nothing but does not close it.
+    List,
+    /// What closes the panel that is open.
+    Close,
+    /// The words beside the name, about an update.
+    Update,
     Answer(usize),
     /// A row of the message, as the stretch of it that was drawn there.
     Text(usize, usize),
@@ -137,7 +147,26 @@ pub struct App {
     asking: bool,
     opening: Option<String>,
     pub news: Option<News>,
-    news_rx: Option<Receiver<News>>,
+    /// The news, and which version a click would bring or why it would not.
+    news_rx: Option<Receiver<(News, Result<String, String>)>>,
+    pub update: Option<Step>,
+    built_rx: Option<Receiver<Result<Built, String>>>,
+    pub building: Running,
+    /// An update was asked for before it was known whether there is one.
+    wanted: bool,
+    /// When the worker was last asked about its background commands.
+    jobs_asked: Option<Instant>,
+    /// The file that brings the next version back to here, once this one is to go.
+    pub restart: Option<PathBuf>,
+    /// The same file, on the other side: to be removed once its message is on screen.
+    pub restored: Option<PathBuf>,
+    back_to: Option<Place>,
+    /// Lines for the panel that is waiting for them.
+    panel_rx: Option<Receiver<Vec<String>>>,
+    /// Which model does each side job, as the worker last said.
+    helpers: Value,
+    /// The list the open one was opened from, which is where closing it goes.
+    back: Option<Kind>,
     typing: cuacode::console::Typing,
     #[cfg(target_os = "windows")]
     pub paste_burst: bool,
@@ -196,6 +225,17 @@ impl App {
             opening: None,
             news: None,
             news_rx: None,
+            update: None,
+            built_rx: None,
+            building: Running::default(),
+            wanted: false,
+            jobs_asked: None,
+            restart: None,
+            restored: None,
+            back_to: None,
+            panel_rx: None,
+            helpers: Value::Null,
+            back: None,
             typing: cuacode::console::Typing::default(),
             #[cfg(target_os = "windows")]
             paste_burst: false,
@@ -219,11 +259,7 @@ impl App {
         let (map, complaints) = keys::load(&root.join(keys::FILE));
         app.keys = map;
         complaints.into_iter().for_each(|c| app.say(c));
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(version::check());
-        });
-        app.news_rx = Some(rx);
+        app.ask_news();
         // Asked for now so that `/` has its rows the first time it is typed.
         app.act("command.list", json!({}));
         match start {
@@ -235,6 +271,22 @@ impl App {
             }
             Start::This(id) => app.act("session.load", json!({ "id": id })),
         }
+        Ok(app)
+    }
+
+    /// A screen that carries on from the one an update replaced.
+    pub fn resumed(file: PathBuf, home: Option<&Path>) -> Result<App, String> {
+        let kept = Restore::read(&file)?;
+        let host = hosts::load(&cuacode::state_root()).into_iter().find(|h| h.name == kept.host);
+        let start = if kept.session.is_empty() { Start::Fresh } else { Start::This(kept.session.clone()) };
+        let mut app = App::live(host, home, start, None)?;
+        app.draft.restore(&kept.draft);
+        app.back_to = kept.place.map(|(row, off)| Place::At(row, off));
+        if app.host.is_none() && !kept.mode.is_empty() {
+            app.act("permission.mode", json!({ "mode": kept.mode }));
+        }
+        app.restored = Some(file);
+        app.flash(format!("Updated to {}", number()));
         Ok(app)
     }
 
@@ -291,14 +343,22 @@ impl App {
     /// Take in what has arrived and let what is due happen. Whether to draw.
     pub fn pump(&mut self) -> bool {
         let mut drew = false;
-        if let Some(news) = self.news_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.news = Some(news);
-            self.news_rx = None;
-            drew = true;
+        drew |= self.updating();
+        if let Some(lines) = self.panel_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.panel_rx = None;
+            if let Some(open) = self.opened.as_mut().filter(|o| o.title == DOCTOR) {
+                open.lines = lines.into_iter().map(|l| Line::styled(l, Style::new().fg(theme::text()))).collect();
+                drew = true;
+            }
         }
         let events = self.sess.as_mut().map(Session::drain).unwrap_or_default();
         drew |= !events.is_empty();
         events.into_iter().for_each(|ev| self.feed(ev));
+        let live = self.menu.as_ref().map(|m| m.kind).filter(|kind| drew && matches!(kind, Kind::Config | Kind::Helpers));
+        if let Some(kind) = live {
+            let items = if kind == Kind::Config { self.settings() } else { menu::helpers(&self.helpers) };
+            self.menu.iter_mut().for_each(|m| m.renew(items.clone(), &self.recent));
+        }
 
         let now = Instant::now();
         if self.after.as_ref().and_then(|a| a.until).is_some_and(|at| at <= now) {
@@ -358,6 +418,17 @@ impl App {
             self.listed(kind, items, &ev);
             return;
         }
+        if ev.env.kind == "helpers" {
+            self.helpers = ev.env.data.clone();
+            return;
+        }
+        if ev.env.kind == "jobs" && matches!(self.update, Some(Step::Ready(_))) {
+            let busy = |j: &Value| matches!(j["state"].as_str(), Some("running" | "killing"));
+            if !ev.env.data["jobs"].as_array().is_some_and(|jobs| jobs.iter().any(busy)) && self.at_rest() {
+                self.go_on();
+            }
+            return;
+        }
         if ev.env.kind == "detail" {
             let mut panel = call_detail(&ev.env.data, self.panel_room());
             // The answer to a panel that is still open, under the name it has there.
@@ -389,6 +460,11 @@ impl App {
         }
         let was = self.running();
         self.log.apply(&ev);
+        // The chat an update left is all here again, so its place in it is too.
+        if ev.state() == "done" && let Some(place) = self.back_to.take() {
+            self.place = place;
+            self.seen = self.log.rows.len();
+        }
         match (was, self.running()) {
             (false, true) => self.after = None,
             (true, false) => self.ended(),
@@ -481,7 +557,7 @@ impl App {
     fn act(&mut self, action: &str, fields: Value) {
         match self.sess.as_mut().map(|s| s.command(action, fields)) {
             Some(Err(e)) => self.say(e),
-            None => self.say("There is no worker behind this screen."),
+            None => self.say("No chat is open here. Press ctrl+g to choose a machine."),
             Some(Ok(())) => {}
         }
     }
@@ -495,16 +571,17 @@ impl App {
         // A command is only ever typed words, and only at the start.
         if let Some(text) = self.draft.plain() && let Some(rest) = text.trim().strip_prefix('/') {
             let (name, arg) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            let known = menu::commands(&self.commands).iter().any(|c| c.value == name || c.alias.eq_ignore_ascii_case(name));
-            if known {
+            let known = menu::commands(&self.commands).into_iter().find(|c| c.value == name || c.alias.eq_ignore_ascii_case(name));
+            if let Some(known) = known {
+                let arg = arg.trim().to_string();
                 self.draft.take();
                 self.menu = None;
-                self.command(name, arg.trim());
+                self.command(&known.value, &arg);
                 return;
             }
         }
         if self.sess.is_none() {
-            self.say("There is no worker behind this screen.");
+            self.say("No chat is open here. Press ctrl+g to choose a machine.");
             return;
         }
         let sent = self.draft.take();
@@ -538,6 +615,8 @@ impl App {
             ("config", _) => self.pick(Kind::Config),
             ("resume", _) => self.pick(Kind::Sessions),
             ("help", _) => self.opened = Some(self.help()),
+            ("update", _) => self.ask_update(),
+            ("doctor", _) => self.doctor(),
             ("quit", _) => self.quit = true,
             ("new", _) => {
                 if self.idle() {
@@ -553,7 +632,7 @@ impl App {
             _ => {
                 let line = format!("/{name} {arg}").trim().to_string();
                 if self.sess.is_none() {
-                    self.say("There is no worker behind this screen.");
+                    self.say("No chat is open here. Press ctrl+g to choose a machine.");
                 } else if self.running() {
                     // The model would be handed it as words.
                     self.say(format!("{line} runs when this turn ends"));
@@ -579,7 +658,8 @@ impl App {
         let mut menu = Menu::new(kind, None);
         let snap = self.snap();
         let here = match kind {
-            Kind::Config => Some(menu::config(snap, &self.folder())),
+            Kind::Config => Some(self.settings()),
+            Kind::Helpers => Some(menu::helpers(&self.helpers)),
             Kind::Permissions => Some(menu::permissions(&snap.mode)),
             Kind::Efforts => Some(menu::efforts(&menu::choices(&self.commands, "effort"), &snap.effort)),
             Kind::Hosts => Some(menu::hosts(&self.hosts, self.host.as_ref().map(|h| h.name.as_str()))),
@@ -589,7 +669,52 @@ impl App {
             menu.fill(items, &self.recent);
         }
         self.menu = Some(menu);
+        self.back = (kind == Kind::Helpers).then_some(Kind::Config);
         self.ask_rows();
+        if kind == Kind::Config {
+            self.act("helper.list", json!({}));
+        }
+    }
+
+    fn settings(&self) -> Vec<Item> {
+        let news = match (&self.update, &self.news) {
+            (Some(Step::Offered(to)), _) => format!(", v{to} is ready"),
+            (Some(Step::Building | Step::Installing), _) => ", updating...".into(),
+            (Some(Step::Ready(_)), _) => ", updates when this finishes".into(),
+            (Some(Step::Failed), _) => ", the update failed".into(),
+            (None, Some(News::Current)) => ", up to date".into(),
+            (None, Some(News::Behind(_))) => ", there is a newer one".into(),
+            _ => String::new(),
+        };
+        let does = if matches!(self.update, Some(Step::Offered(_))) { "update" } else { "doctor" };
+        menu::config(self.snap(), &self.place_name(), &self.helpers, &About { version: format!("{}{news}", number()), does })
+    }
+
+    /// Choose who does one of the side jobs: a provider, then one of its models.
+    fn pick_helper(&mut self, role: &'static menu::Role) {
+        self.pick(Kind::Providers);
+        self.menu.iter_mut().for_each(|m| m.role = Some(role));
+        self.back = Some(Kind::Helpers);
+    }
+
+    /// Close the open list. One that was opened from another goes back to that.
+    fn close_menu(&mut self) {
+        let Some(menu) = self.menu.take() else { return };
+        self.dismissed = menu.anchor;
+        if let Some(kind) = self.back.take() {
+            self.pick(kind);
+            // On the row it was opened from.
+            let value = match (menu.role, menu.kind) {
+                (Some(role), _) => role.key,
+                (_, Kind::Models) => "model",
+                (_, Kind::Efforts) => "effort",
+                (_, Kind::Permissions) => "permissions",
+                (_, Kind::Dirs) => "cwd",
+                (_, Kind::Helpers) => "helpers",
+                _ => "provider",
+            };
+            self.menu.iter_mut().for_each(|m| m.select(value));
+        }
     }
 
     /// Ask the worker for the open list's rows, showing the last ones it gave meanwhile.
@@ -625,9 +750,10 @@ impl App {
                 ("dir.list", json!({ "dir": dir }))
             }
             Kind::Providers => ("provider.list", json!({})),
-            Kind::Models => ("model.list", json!({})),
+            // The provider being chosen from, or with no name the one in use.
+            Kind::Models => ("model.list", if menu.provider.is_empty() { json!({}) } else { json!({ "name": menu.provider }) }),
             Kind::Sessions => ("session.list", json!({})),
-            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config => return,
+            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Helpers => return,
         };
         self.act(action, fields);
     }
@@ -653,8 +779,16 @@ impl App {
         }
         if let Some(menu) = self.menu.as_mut().filter(|m| m.kind == kind) {
             let said = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+            // A list that was asked for before another provider was chosen.
+            if kind == Kind::Models && menu.role.is_some() && menu.provider != said("provider") {
+                return;
+            }
             menu.provider = said("provider");
             menu.error = said("error");
+            let items = match menu.role {
+                Some(role) => role.choices(kind, &menu.provider, items, &self.helpers),
+                None => items,
+            };
             menu.fill(items, &self.recent);
         }
     }
@@ -713,8 +847,29 @@ impl App {
             self.ask_rows();
             return;
         }
+        if let Some(role) = self.menu.as_ref().and_then(|m| m.role) {
+            if kind == Kind::Providers && !value.is_empty() {
+                let mut models = Menu::new(Kind::Models, None);
+                (models.role, models.provider) = (Some(role), value);
+                self.menu = Some(models);
+                self.ask_rows();
+                return;
+            }
+            let (name, model) = if kind == Kind::Models { (provider, value) } else { (String::new(), String::new()) };
+            for key in role.keys() {
+                self.act("helper.use", json!({ "role": key, "name": name, "model": model }));
+            }
+            self.close_menu();
+            return;
+        }
         self.recent.used(kind, &value);
-        self.menu = None;
+        if kind == Kind::Helpers {
+            self.menu = None;
+        } else if self.back.is_some() {
+            self.close_menu();
+        } else {
+            self.menu = None;
+        }
         let from = anchor.unwrap_or(0);
         match kind {
             // Only when it is all there is: with a message under it, enter would take a
@@ -740,7 +895,15 @@ impl App {
             Kind::Models => self.act("provider.set", json!({ "name": provider, "model": value })),
             Kind::Efforts => self.act("session.effort", json!({ "effort": value })),
             Kind::Permissions => self.act("permission.mode", json!({ "mode": value })),
-            Kind::Config => self.command(&value, ""),
+            Kind::Config => {
+                if value == "helpers" {
+                    self.pick(Kind::Helpers);
+                } else {
+                    self.command(&value, "");
+                }
+                self.back = self.menu.as_ref().map(|_| Kind::Config);
+            }
+            Kind::Helpers => menu::Role::of(&value).into_iter().for_each(|role| self.pick_helper(role)),
             Kind::Sessions => {
                 if value != self.snap().session_id && self.idle() {
                     self.act("session.load", json!({ "id": value }));
@@ -765,7 +928,7 @@ impl App {
                 next.draft = std::mem::take(&mut self.draft);
                 *self = next;
             }
-            Err(e) => self.say(format!("Could not start a worker there: {e}")),
+            Err(e) => self.say(format!("Could not start CuaCode on that machine: {e}")),
         }
     }
 
@@ -773,12 +936,12 @@ impl App {
     /// is doing goes on.
     fn detach(&mut self) {
         let Some(host) = self.host.take() else {
-            self.flash("Nothing to detach: this chat runs on this computer");
+            self.flash("This chat runs on this computer, so there is nothing to detach from");
             return;
         };
         self.leave();
         self.sess = None;
-        self.say(format!("Detached. {} carries on, ctrl+g to come back.", host.name));
+        self.say(format!("Detached from {}. Its work goes on. Press ctrl+g to come back to it.", host.name));
     }
 
     // ---- files and pictures
@@ -819,7 +982,7 @@ impl App {
                 Chip::Image(image, _) => self.draft.chip(Chip::Image(image, None)),
                 _ => {
                     let name = path.rsplit('/').next().unwrap_or(path);
-                    self.say(format!("{name} is on this computer, not on {}", host.name));
+                    self.say(format!("{name} was not attached. It is on this computer, and this chat runs on {}.", host.name));
                 }
             }
             return;
@@ -905,10 +1068,7 @@ impl App {
         let Some(menu) = &mut self.menu else { return false };
         let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::SHIFT);
         match k.code {
-            KeyCode::Esc => {
-                self.dismissed = menu.anchor;
-                self.menu = None;
-            }
+            KeyCode::Esc => self.close_menu(),
             KeyCode::Up if plain => menu.step(-1),
             KeyCode::Down if plain => menu.step(1),
             KeyCode::Enter if plain => self.choose(true),
@@ -1108,6 +1268,10 @@ impl App {
         if self.railing() != before {
             self.rested = Instant::now();
         }
+        // In a list the pointer is what chooses, the way the arrows are.
+        if m.kind == MouseEventKind::Moved && let (Some(Hit::Row(n)), Some(menu)) = (self.hit(at), &mut self.menu) {
+            menu.at = n;
+        }
         match m.kind {
             MouseEventKind::ScrollUp => self.wheel(-3, at),
             MouseEventKind::ScrollDown => self.wheel(3, at),
@@ -1124,8 +1288,16 @@ impl App {
                         self.mark.extend(copy::copy(&text));
                         self.flash("Copied");
                     }
-                } else if pressed == Some(at) && let Some(hit) = self.hit(at) {
-                    self.click(hit, at);
+                } else if pressed == Some(at) {
+                    let hit = self.hit(at);
+                    // A press anywhere else closes a list, and is still that press.
+                    if self.menu.is_some() && !matches!(hit, Some(Hit::Row(_) | Hit::List | Hit::Send | Hit::Text(..))) {
+                        self.back = None;
+                        self.close_menu();
+                    }
+                    if let Some(hit) = hit {
+                        self.click(hit, at);
+                    }
                 }
             }
             _ => {}
@@ -1137,7 +1309,7 @@ impl App {
             open.scroll = open.scroll.saturating_add_signed(by);
         } else if let Some(ask) = &mut self.prompt {
             ask.scroll = ask.scroll.saturating_add_signed(by.into());
-        } else if matches!(self.hit(at), Some(Hit::Row(_))) {
+        } else if matches!(self.hit(at), Some(Hit::Row(_) | Hit::List)) {
             self.menu.iter_mut().for_each(|m| m.step(by.signum().into()));
         } else {
             self.scroll(by.into());
@@ -1210,6 +1382,12 @@ impl App {
                 self.go_ask(ask);
             }
             Hit::Newest => self.place = Place::End,
+            Hit::List => {}
+            Hit::Close => self.opened = None,
+            Hit::Update => match self.update {
+                Some(Step::Failed) => self.doctor(),
+                _ => self.ask_update(),
+            },
             Hit::Row(n) => {
                 if let Some(menu) = &mut self.menu {
                     menu.at = n;
@@ -1247,31 +1425,206 @@ impl App {
         }
     }
 
+    /// What there is to know, on one page: the keys worth knowing, and every command.
     fn help(&self) -> Opened {
-        let rows = self.keys.rows();
-        let wide = rows.iter().map(|r| r.key.chars().count()).max().unwrap_or(0) + 3;
-        let (bright, gray) = (Style::new().fg(theme::text()), Style::new().fg(theme::gray()));
+        let (bold, text, gray) = (Style::new().fg(theme::bright()).add_modifier(Modifier::BOLD), Style::new().fg(theme::text()), Style::new().fg(theme::gray()));
+        // As they are bound now, which the reader may have changed.
+        let key = |action: Action| self.keys.bound.iter().find(|b| b.action == action).and_then(|b| b.chords.first()).map(|c| c.to_string());
+        let keys = |rows: &[(Action, &str)]| rows.iter().filter_map(|&(a, what)| Some((key(a)?, what.to_string()))).collect::<Vec<_>>();
+        let plain = |rows: &[(&str, &str)]| rows.iter().map(|&(k, what)| (k.to_string(), what.to_string())).collect::<Vec<_>>();
+        let mut writing = plain(&[("@", "add a file or a folder"), ("$", "use a skill"), ("/", "run a command")]);
+        writing.extend(keys(&[
+            (Action::Newline, "start a new line"),
+            (Action::Picture, "paste an image"),
+            (Action::Up, "bring back an older message"),
+            (Action::Undo, "undo a deletion"),
+        ]));
+        let chat = keys(&[
+            (Action::Stop, "stop, or clear the message"),
+            (Action::Quit, "clear the message, then quit"),
+            (Action::Steps, "open or close every step"),
+            (Action::Background, "move a command to the background"),
+            (Action::AskUp, "go to the message before"),
+            (Action::PageUp, "scroll up"),
+            (Action::Host, "switch to another machine"),
+        ]);
+        let mouse = plain(&[("click", "open a step, or change the model or effort"), ("drag", "select text and copy it"), ("right edge", "jump to one of your messages")]);
+        let commands: Vec<_> = menu::commands(&self.commands).iter().map(|c| (c.shown(), c.hint.split([':', ',']).next().unwrap_or("").to_string())).collect();
+
+        type Rows = [(String, String)];
+        let wide = |rows: &Rows| rows.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0) + 3;
+        let row = |rows: &Rows, n: usize, wide: usize| match rows.get(n) {
+            Some((k, what)) => vec![Span::styled(format!("{k:<wide$}"), text), Span::styled(what.clone(), gray)],
+            None => Vec::new(),
+        };
         let mut lines = Vec::new();
-        let mut group = "";
-        for row in &rows {
-            if row.group != group {
-                if !group.is_empty() {
-                    lines.push(Line::default());
-                }
-                group = row.group;
-                lines.push(Line::styled(group, gray));
+        let section = |lines: &mut Vec<Line<'static>>, title: &'static str, rows: &Rows| {
+            lines.push(Line::styled(title, bold));
+            lines.extend((0..rows.len()).map(|n| Line::from(row(rows, n, wide(rows)))));
+            lines.push(Line::default());
+        };
+        // The two lists of keys side by side, where that fits.
+        let half = 42;
+        if self.panel_room() >= 2 * half {
+            lines.push(Line::from(vec![Span::styled(format!("{:<half$}", "Writing"), bold), Span::styled("The chat", bold)]));
+            for n in 0..writing.len().max(chat.len()) {
+                let mut left = row(&writing, n, wide(&writing));
+                let used: usize = left.iter().map(Span::width).sum();
+                left.push(Span::raw(" ".repeat(half.saturating_sub(used))));
+                left.extend(row(&chat, n, wide(&chat)));
+                lines.push(Line::from(left));
             }
-            let also = if row.also.is_empty() { String::new() } else { format!("  (also {})", row.also) };
-            lines.push(Line::from(vec![
-                Span::styled(format!("  {:<wide$}", row.key), bright),
-                Span::styled(row.what, bright),
-                Span::styled(also, gray),
-            ]));
+            lines.push(Line::default());
+        } else {
+            section(&mut lines, "Writing", &writing);
+            section(&mut lines, "The chat", &chat);
         }
-        lines.push(Line::default());
-        lines.push(Line::styled(format!("Change them in {}", cuacode::state_root().join(keys::FILE).display()), gray));
-        Opened { title: "Keys".into(), lines, scroll: 0 }
+        section(&mut lines, "Mouse", &mouse);
+        section(&mut lines, "Commands", &commands);
+        lines.push(Line::styled(format!("Keys can be changed in {}", cuacode::state_root().join(keys::FILE).display()), gray));
+        Opened { title: "Help".into(), lines, scroll: 0 }
     }
+
+    // ---- updates
+
+    fn ask_news(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let news = version::check();
+            let offer = match &news {
+                News::Behind(_) => update::offer(),
+                News::Current => Err("it is already the newest version".into()),
+                News::Unknown(why) => Err(why.clone()),
+            };
+            let _ = tx.send((news, offer));
+        });
+        self.news_rx = Some(rx);
+    }
+
+    /// Update now, or as soon as it is known whether there is anything to update to.
+    fn ask_update(&mut self) {
+        match self.update {
+            Some(Step::Offered(_)) => self.start_update(),
+            // Asked for again while it waits for the turn: not waiting is what is meant.
+            Some(Step::Ready(_)) => self.go_on(),
+            Some(Step::Building | Step::Installing) => {}
+            Some(Step::Failed) | None => {
+                self.wanted = true;
+                self.flash("Looking for an update");
+                if self.news_rx.is_none() {
+                    self.ask_news();
+                }
+            }
+        }
+    }
+
+    fn start_update(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        let running = self.building.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::build(&running));
+        });
+        self.built_rx = Some(rx);
+        self.update = Some(Step::Building);
+    }
+
+    /// Take in what has happened to an update since the last look. Whether to draw.
+    fn updating(&mut self) -> bool {
+        let mut drew = false;
+        if let Some((news, offer)) = self.news_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            (self.news, self.news_rx) = (Some(news), None);
+            let wanted = std::mem::take(&mut self.wanted);
+            match offer {
+                Ok(to) => {
+                    self.update = Some(Step::Offered(to));
+                    if wanted {
+                        self.start_update();
+                    }
+                }
+                Err(why) if wanted => self.say(format!("Clovi was not updated: {}.", why.trim_end_matches('.'))),
+                Err(_) => {}
+            }
+            drew = true;
+        }
+        if let Some(built) = self.built_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.built_rx = None;
+            self.jobs_asked = None;
+            self.update = Some(built.map_or(Step::Failed, Step::Ready));
+            drew = true;
+        }
+        if matches!(self.update, Some(Step::Ready(_))) && self.at_rest() && self.jobs_asked.is_none_or(|at| at.elapsed() >= JOBS_EVERY) {
+            self.jobs_asked = Some(Instant::now());
+            // Closing the worker ends the commands it left running, so it is asked first. One
+            // on another machine stays where it is.
+            if self.sess.is_some() && self.host.is_none() {
+                self.act("background.list", json!({}));
+            } else {
+                self.go_on();
+            }
+            drew = true;
+        }
+        drew
+    }
+
+    /// Whether restarting now would interrupt nobody.
+    fn at_rest(&self) -> bool {
+        let busy = self.host.is_none() && (self.running() || self.snap().compacting == "start");
+        !busy && self.prompt.is_none() && self.pending.is_none() && self.held.is_empty() && self.since_key.elapsed() >= Duration::from_secs(1)
+    }
+
+    /// Put a version that is ready in place, and leave for it.
+    fn go_on(&mut self) {
+        let Some(Step::Ready(built)) = self.update.take() else { return };
+        if built.needs {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(update::install(built));
+            });
+            self.built_rx = Some(rx);
+            self.update = Some(Step::Installing);
+            return;
+        }
+        // What is needed to come back is written first: nothing has moved if it cannot be.
+        let file = self.kept().write();
+        match file.and_then(|file| update::swap(&built).map(|()| file.clone()).inspect_err(|_| drop(std::fs::remove_file(&file)))) {
+            Ok(file) => {
+                self.restart = Some(file);
+                self.quit = true;
+            }
+            Err(why) => {
+                self.update = Some(Step::Failed);
+                self.say(format!("The update did not go in: {}.", why.trim_end_matches('.')));
+            }
+        }
+    }
+
+    fn kept(&self) -> Restore {
+        // A chat nobody has written in is not on the disk to go back to.
+        let session = if self.log.spans().is_empty() { String::new() } else { self.snap().session_id.clone() };
+        Restore {
+            session,
+            draft: self.draft.save(),
+            place: if let Place::At(row, off) = self.place { Some((row, off)) } else { None },
+            host: self.host.as_ref().map(|h| h.name.clone()).unwrap_or_default(),
+            mode: self.snap().mode.clone(),
+        }
+    }
+
+    fn doctor(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::doctor());
+        });
+        self.panel_rx = Some(rx);
+        self.opened = Some(Opened { title: DOCTOR.into(), lines: vec![Line::styled("Looking...", Style::new().fg(theme::gray()))], scroll: 0 });
+    }
+}
+
+const DOCTOR: &str = "Doctor";
+
+/// This build's number, as people are shown it.
+pub fn number() -> String {
+    format!("v{}", version::ID.split('.').next().unwrap_or(version::ID))
 }
 
 /// A shell command the way it would be typed, `$ npm test`, in place of the shared

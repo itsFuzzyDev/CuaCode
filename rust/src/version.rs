@@ -92,10 +92,10 @@ fn ask() -> News {
     };
     let (branch, tip) = match parse_symref(&said) {
         Some(parsed) => parsed,
-        None => return News::Unknown(format!("{remote} said nothing about its head")),
+        None => return News::Unknown(format!("{remote} did not name a default branch")),
     };
     let Some(head) = git(&root, &["rev-parse", "HEAD"]).ok() else {
-        return News::Unknown("this checkout has no head to compare".into());
+        return News::Unknown("this checkout has no commits yet".into());
     };
     if head == tip {
         return News::Current;
@@ -107,7 +107,7 @@ fn ask() -> News {
     }
     let target = format!("{remote}/{branch}");
     match git(&root, &["rev-list", "--count", &format!("HEAD..{target}")]) {
-        Err(_) => News::Unknown(format!("{target} is not a ref here")),
+        Err(_) => News::Unknown(format!("git could not compare this checkout with {target}")),
         Ok(count) => match count.parse::<usize>() {
             Ok(0) => News::Current,
             Ok(n) => News::Behind(n),
@@ -140,7 +140,7 @@ pub fn upstream(root: &Path) -> Result<(String, String), String> {
         .ok_or_else(|| "this checkout has no remote to ask".to_string())?;
     let said = git(root, &["ls-remote", "--symref", &remote, "HEAD"])?;
     let (branch, _) = parse_symref(&said)
-        .ok_or_else(|| format!("{remote} said nothing about its head"))?;
+        .ok_or_else(|| format!("{remote} did not name a default branch"))?;
     Ok((remote, branch))
 }
 
@@ -178,29 +178,19 @@ fn parse_symref(said: &str) -> Option<(String, String)> {
     Some((branch?, tip?))
 }
 
-/// The checkout this binary belongs to: the nearest `.git` above the working
-/// directory, then above the binary itself. The binary first would be wrong for
-/// a checkout being run from a build inside it, and the directory first would be
-/// wrong for an installed binary launched from anywhere.
+/// The checkout this binary belongs to: the nearest one of ours above the binary itself,
+/// then above the working directory for a binary that was put somewhere else.
+///
+/// The nearest `.git` is not enough. A binary started inside another project would then
+/// ask that project for news, and an update would be merged into it.
 pub fn root() -> Option<PathBuf> {
-    let mut from = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        from.push(cwd);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let exe = exe.canonicalize().unwrap_or(exe);
-        if let Some(dir) = exe.parent() {
-            from.push(dir.to_path_buf());
-        }
-    }
-    for start in from {
-        for dir in start.ancestors() {
-            if dir.join(".git").exists() {
-                return Some(dir.to_path_buf());
-            }
-        }
-    }
-    None
+    let exe = std::env::current_exe().ok().map(|exe| exe.canonicalize().unwrap_or(exe));
+    [exe, std::env::current_dir().ok()].into_iter().flatten().find_map(|from| above(&from))
+}
+
+fn above(from: &Path) -> Option<PathBuf> {
+    let ours = |dir: &&Path| [".git", "main.py", "rust/Cargo.toml"].iter().all(|name| dir.join(name).exists());
+    from.ancestors().find(ours).map(Path::to_path_buf)
 }
 
 /// Run one git command in `dir`. The last line of stderr is the reason, because
@@ -213,6 +203,9 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         // A repo that wants a password must fail rather than sit on a prompt no
         // one is looking at.
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Nor sit on a line that went quiet halfway through a fetch.
+        .env("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
+        .env("GIT_HTTP_LOW_SPEED_TIME", "30")
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("git: {e}"))?;
@@ -242,6 +235,22 @@ mod tests {
     fn the_checkout_is_found() {
         let root = root().expect("no checkout above the crate");
         assert!(root.join("rust").is_dir(), "found {} which is not the tree", root.display());
+    }
+
+    /// Another project with a `.git` of its own is not this one, however near it is.
+    #[test]
+    fn another_project_is_not_the_checkout() {
+        let base = std::env::temp_dir().join(format!("cuacode-root-{}", std::process::id()));
+        let inner = base.join("inner/deep");
+        std::fs::create_dir_all(base.join("inner/.git")).unwrap();
+        std::fs::create_dir_all(&inner).unwrap();
+        assert_eq!(above(&inner), None);
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+        std::fs::create_dir_all(base.join("rust")).unwrap();
+        std::fs::write(base.join("main.py"), "").unwrap();
+        std::fs::write(base.join("rust/Cargo.toml"), "").unwrap();
+        assert_eq!(above(&inner), Some(base.clone()));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The remote choice is what makes an upgrade ignore a fork the branch

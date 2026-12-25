@@ -7,6 +7,7 @@
 use cuacode::attach::{self, Image};
 use cuacode_term::text::columns;
 use ratatui::style::Style;
+use serde_json::{Value, json};
 
 use crate::theme;
 
@@ -322,6 +323,38 @@ impl Draft {
         }
     }
 
+    /// The message as it can be written down, chips and all.
+    pub fn save(&self) -> Value {
+        let mut out: Vec<Value> = Vec::new();
+        for unit in &self.units {
+            match (unit, out.last_mut()) {
+                (Unit::Char(c), Some(Value::String(s))) => s.push(*c),
+                (Unit::Char(c), _) => out.push(json!(c.to_string())),
+                (Unit::Chip(Chip::File(path)), _) => out.push(json!({ "file": path })),
+                (Unit::Chip(Chip::Image(image, from)), _) => out.push(json!({ "image": image.name, "b64": image.b64, "from": from })),
+                (Unit::Chip(Chip::Paste(text)), _) => out.push(json!({ "paste": text })),
+            }
+        }
+        json!({ "caret": self.caret, "units": out })
+    }
+
+    pub fn restore(&mut self, saved: &Value) {
+        let text = |v: &Value| v.as_str().map(str::to_string);
+        self.units = Vec::new();
+        for part in saved["units"].as_array().into_iter().flatten() {
+            if let Some(words) = part.as_str() {
+                self.units.extend(words.chars().map(Unit::Char));
+            } else if let Some(path) = text(&part["file"]) {
+                self.units.push(Unit::Chip(Chip::File(path)));
+            } else if let Some(paste) = text(&part["paste"]) {
+                self.units.push(Unit::Chip(Chip::Paste(paste)));
+            } else if let (Some(name), Some(b64)) = (text(&part["image"]), text(&part["b64"])) {
+                self.units.push(Unit::Chip(Chip::Image(Image { name, b64 }, text(&part["from"]))));
+            }
+        }
+        self.caret = saved["caret"].as_u64().map_or(self.units.len(), |at| (at as usize).min(self.units.len()));
+    }
+
     // ---- drawing
 
     /// Which picture each unit is, counting from one. Zero for everything else.
@@ -486,6 +519,22 @@ mod tests {
 
     fn drawn(d: &Draft, width: usize) -> Vec<String> {
         d.rows(width).iter().map(|&r| d.runs(r).into_iter().map(|(t, _)| t).collect()).collect()
+    }
+
+    #[test]
+    fn a_message_comes_back_from_the_file_it_was_kept_in() {
+        let mut draft = Draft::default();
+        "é \"a\"\n".chars().for_each(|c| draft.insert(c));
+        draft.chip(Chip::File("src/a b.rs".into()));
+        draft.chip(Chip::Paste("one\ntwo".into()));
+        draft.chip(Chip::Image(Image { name: "x.png".into(), b64: "AAAA".into() }, Some("/x.png".into())));
+        draft.chip(Chip::Image(Image { name: "y.png".into(), b64: "BBBB".into() }, None));
+        draft.caret = 3;
+        let mut back = Draft::default();
+        back.restore(&serde_json::from_str(&draft.save().to_string()).unwrap());
+        assert_eq!((back.units(), back.caret), (draft.units(), 3));
+        back.restore(&Value::Null);
+        assert!(back.is_empty());
     }
 
     #[test]

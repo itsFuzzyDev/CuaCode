@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use cuacode::hosts::Host;
 use cuacode::session::Snapshot;
+use cuacode::steps;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,6 +24,8 @@ pub enum Kind {
     Permissions,
     Hosts,
     Config,
+    /// Which model does each side job.
+    Helpers,
 }
 
 impl Kind {
@@ -47,6 +50,7 @@ impl Kind {
             Kind::Permissions => "Permissions",
             Kind::Hosts => "Choose a machine",
             Kind::Config => "Settings",
+            Kind::Helpers => "Helper models",
         }
     }
 
@@ -109,6 +113,8 @@ pub struct Menu {
     pub error: String,
     /// The provider a list of models belongs to.
     pub provider: String,
+    /// The side job a provider or a model is being chosen for, and none for the chat's own.
+    pub role: Option<&'static Role>,
     /// The folder a list of folders was asked for.
     pub asked: Option<String>,
 }
@@ -130,6 +136,7 @@ impl Menu {
             ready: false,
             error: String::new(),
             provider: String::new(),
+            role: None,
             asked: None,
         }
     }
@@ -186,6 +193,14 @@ impl Menu {
         }
     }
 
+    /// Put the same list in again with what it says now, leaving the reader where they are.
+    pub fn renew(&mut self, items: Vec<Item>, recent: &Recent) {
+        let (at, top) = (self.at, self.top);
+        self.fill(items, recent);
+        (self.at, self.top) = (at.min(self.shown.len().saturating_sub(1)), top);
+        self.keep_in_view();
+    }
+
     /// Say how many rows there is room for, which a small window makes fewer.
     pub fn fit(&mut self, rows: usize) {
         self.rows = rows.max(1);
@@ -201,6 +216,14 @@ impl Menu {
         self.top = self.top.clamp((self.at + 1).saturating_sub(self.rows), self.at);
         // No empty rows under the end of a list that would fill them.
         self.top = self.top.min(self.shown.len().saturating_sub(self.rows));
+    }
+
+    /// Move to the row that means this.
+    pub fn select(&mut self, value: &str) {
+        if let Some(at) = (0..self.shown.len()).find(|&n| self.item(n).is_some_and(|i| i.value == value)) {
+            self.at = at;
+            self.keep_in_view();
+        }
     }
 
     pub fn item(&self, shown: usize) -> Option<&Item> {
@@ -304,14 +327,16 @@ impl Recent {
 
 // ---- where the rows come from
 
-/// The commands this screen answers itself.
-pub const LOCAL: &[(&str, &str)] = &[
-    ("config", "Change the settings"),
-    ("new", "Start a new chat"),
-    ("resume", "Open an older chat"),
-    ("permissions", "Set what it asks you about"),
-    ("help", "Show the keys"),
-    ("quit", "Close Clovi"),
+/// The commands this screen answers itself, with the other name one may have.
+pub const LOCAL: &[(&str, &str, &str)] = &[
+    ("config", "settings", "Change the settings"),
+    ("new", "", "Start a new chat"),
+    ("resume", "", "Open an older chat"),
+    ("permissions", "", "Set what it asks you about"),
+    ("update", "", "Update Clovi and carry on from here"),
+    ("doctor", "", "Check this install and the last update"),
+    ("help", "", "Show the keys and the commands"),
+    ("quit", "", "Close Clovi"),
 ];
 
 /// The worker's commands and this screen's own.
@@ -319,15 +344,19 @@ pub fn commands(reply: &Value) -> Vec<Item> {
     let mut out: Vec<Item> = rows(reply, "commands")
         .filter_map(|row| {
             let name = text(row, "name");
+            // In the settings, with what else there is of their kind. Typed, they still work.
+            if ["vision", "version"].contains(&name) {
+                return None;
+            }
             let alias = row.get("aliases").and_then(|a| a.get(0)).and_then(Value::as_str).unwrap_or("");
             let mut item = Item::new(format!("/{name}"), text(row, "description"), name);
             item.alias = alias.to_string();
             (!name.is_empty()).then_some(item)
         })
         .collect();
-    for (name, said) in LOCAL {
+    for (name, alias, said) in LOCAL {
         if !out.iter().any(|item| item.value == *name) {
-            out.push(Item::new(format!("/{name}"), *said, *name));
+            out.push(Item { alias: alias.to_string(), ..Item::new(format!("/{name}"), *said, *name) });
         }
     }
     out
@@ -359,6 +388,8 @@ pub fn choices(reply: &Value, name: &str) -> Vec<String> {
         .map(|all| all.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
 }
+
+const BLIND: &str = "cannot see images";
 
 /// The rows in a reply to one of the list commands, and which list it answers.
 pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
@@ -398,7 +429,7 @@ pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
         "models" => {
             let blind = |id: &str| rows(data, "blind").any(|v| v.as_str() == Some(id));
             let list = rows(data, "models").filter_map(|v| v.as_str());
-            (Kind::Models, list.map(|id| Item::new(id, if blind(id) { "cannot see pictures" } else { "" }, id).current(id == active)).collect())
+            (Kind::Models, list.map(|id| Item::new(id, if blind(id) { BLIND } else { "" }, id).current(id == active)).collect())
         }
         "sessions" => (
             Kind::Sessions,
@@ -425,7 +456,7 @@ pub fn efforts(all: &[String], now: &str) -> Vec<Item> {
 pub fn permissions(now: &str) -> Vec<Item> {
     [
         ("ask", "Asks you before each call"),
-        ("auto", "A small model decides"),
+        ("auto", "A model decides for you"),
         ("bypass", "Asks only before what cannot be undone"),
         ("off", "Never asks"),
     ]
@@ -440,7 +471,107 @@ pub fn hosts(all: &[Host], now: Option<&str>) -> Vec<Item> {
     std::iter::once(here).chain(rest).collect()
 }
 
-pub fn config(snap: &Snapshot, folder: &str) -> Vec<Item> {
+/// A job another model can do beside the chat, by the worker's name for it.
+#[derive(Debug, PartialEq)]
+pub struct Role {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// Who does it when nobody is named.
+    unset: &'static str,
+}
+
+pub const ROLES: [Role; 4] = [
+    Role { key: "vision", label: "Images", unset: "whichever can see" },
+    Role { key: "steps", label: "Step names", unset: "same as for images" },
+    Role { key: "compactor", label: "Compaction", unset: "same as the chat" },
+    Role { key: "permission", label: "Auto approvals", unset: "same as the chat" },
+];
+
+/// One model for all of them.
+pub const EVERY: Role = Role { key: "every", label: "All four", unset: "the default for each" };
+
+impl Role {
+    pub fn of(key: &str) -> Option<&'static Role> {
+        ROLES.iter().chain([&EVERY]).find(|role| role.key == key)
+    }
+
+    /// The jobs a choice for this one is about.
+    pub fn keys(&self) -> impl Iterator<Item = &'static str> {
+        ROLES.iter().map(|role| role.key).filter(|key| self.key == EVERY.key || *key == self.key)
+    }
+
+    /// The provider and the model named for it, in the worker's list of helpers.
+    pub fn named<'a>(&self, helpers: &'a Value) -> (&'a str, &'a str) {
+        if self.key == EVERY.key {
+            let first = ROLES[0].named(helpers);
+            return if ROLES.iter().all(|role| role.named(helpers) == first) { first } else { ("", "") };
+        }
+        let row = rows(helpers, "helpers").find(|r| text(r, "role") == self.key).unwrap_or(&Value::Null);
+        (text(row, "provider"), text(row, "model"))
+    }
+
+    /// A list made for the chat, as the choice this job has.
+    pub fn choices(&self, kind: Kind, provider: &str, items: Vec<Item>, helpers: &Value) -> Vec<Item> {
+        let (who, model) = self.named(helpers);
+        let mut out = Vec::new();
+        if kind == Kind::Providers {
+            out.push(Item::new("Automatic", self.unset, "").current(who.is_empty()));
+        }
+        let now = if kind == Kind::Providers { who } else if who == provider { model } else { "" };
+        // One that cannot see is no choice for looking at pictures.
+        let fits = |i: &Item| !(self.keys().any(|key| key == "vision") && kind == Kind::Models && i.hint == BLIND);
+        out.extend(items.into_iter().filter(fits).map(|i| {
+            let now = !now.is_empty() && i.value == now;
+            i.current(now)
+        }));
+        out
+    }
+}
+
+/// What there is to say about this build: its number and its news, and what enter does.
+pub struct About {
+    pub version: String,
+    pub does: &'static str,
+}
+
+pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, about: &About) -> Vec<Item> {
+    let mut out = settings(snap, folder);
+    if !helpers.is_null() {
+        // Which models those are, each of them once.
+        let mut said: Vec<&str> = Vec::new();
+        for role in &ROLES {
+            let (who, model) = role.named(helpers);
+            let name = if who.is_empty() { "automatic" } else if model.is_empty() { who } else { model };
+            if !said.contains(&name) {
+                said.push(name);
+            }
+        }
+        out.push(Item::new("Helper models", said.join(", "), "helpers"));
+    }
+    let used = snap.context_used.max(0);
+    if snap.context_max > 0 {
+        let said = format!("{} of {} used", steps::amount(used), steps::amount(snap.context_max));
+        out.push(Item::new("Context", said, "context"));
+    }
+    out.push(Item::new("Version", &about.version, about.does));
+    out
+}
+
+/// The side jobs and who does each.
+pub fn helpers(helpers: &Value) -> Vec<Item> {
+    let row = |role: &Role| {
+        let hint = match role.named(helpers) {
+            _ if role.key == EVERY.key => "use one model for all of these".to_string(),
+            ("", _) => format!("automatic, {}", role.unset),
+            (who, "") => who.to_string(),
+            (who, model) => format!("{model} ({who})"),
+        };
+        Item::new(role.label, hint, role.key)
+    };
+    ROLES.iter().chain([&EVERY]).map(row).collect()
+}
+
+fn settings(snap: &Snapshot, folder: &str) -> Vec<Item> {
     vec![
         Item::new("Provider", &snap.provider, "provider"),
         Item::new("Model", &snap.model, "model"),
@@ -535,6 +666,22 @@ mod tests {
         let item = Item { alias: "Compress".into(), ..Item::new("Compact", "", "") };
         assert_eq!(rank(&item, "compr"), Some((1, 0, vec![9, 10, 11, 12, 13])));
         assert_eq!(item.shown().chars().skip(9).take(5).collect::<String>(), "Compr");
+    }
+
+    #[test]
+    fn a_side_job_is_chosen_from_the_same_lists_with_its_own_mark() {
+        let helpers = json!({ "helpers": [{ "role": "vision", "provider": "ollama", "model": "sees" }, { "role": "steps", "provider": "", "model": "" }] });
+        let [images, steps, ..] = &ROLES;
+        let providers = || vec![Item::new("openai", "", "openai").current(true), Item::new("ollama", "", "ollama")];
+        let marked = |items: Vec<Item>| items.into_iter().map(|i| (i.label, i.now)).collect::<Vec<_>>();
+        let row = |label: &str, now| (label.to_string(), now);
+        assert_eq!(marked(images.choices(Kind::Providers, "", providers(), &helpers)), [row("Automatic", false), row("openai", false), row("ollama", true)]);
+        assert_eq!(marked(steps.choices(Kind::Providers, "", providers(), &helpers)), [row("Automatic", true), row("openai", false), row("ollama", false)]);
+        // The model named for it belongs to one provider, and one that is blind is no choice.
+        let models = || vec![Item::new("sees", "", "sees"), Item::new("text", BLIND, "text")];
+        assert_eq!(marked(images.choices(Kind::Models, "ollama", models(), &helpers)), [row("sees", true)]);
+        assert_eq!(marked(images.choices(Kind::Models, "openai", models(), &helpers)), [row("sees", false)]);
+        assert_eq!(steps.choices(Kind::Models, "ollama", models(), &helpers).len(), 2);
     }
 
     #[test]
