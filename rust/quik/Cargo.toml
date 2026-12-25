@@ -10,6 +10,8 @@ path = "src/main.rs"
 [dependencies]
 # The shared half below: the wire, the worker, the session, the transcript.
 cuacode = { path = "..", package = "cuacode-rs" }
+# And what it has in common with the other terminal frontend.
+cuacode-term = { path = "../term" }
 crossterm = "0.29.0"
 ratatui = "0.30.2"
 serde_json = "1"
@@ -17,7 +19,3 @@ serde_json = "1"
 # out by, so what the wrap counts is what the screen paints.
 unicode-width = "0.2"
 
-[target.'cfg(windows)'.dependencies]
-# The console queue is what tells a pasted newline from a sent enter on Windows:
-# crossterm's Windows backend has no bracketed paste to do it.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }

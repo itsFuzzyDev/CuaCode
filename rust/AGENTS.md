@@ -89,7 +89,13 @@ file.
   branch's upstream, which a fork can leave pointing at the fork. Its tiny
   `cuacode-doctor` binary keeps Windows from having to overwrite a running
   frontend. Prints and exits, before any window is made.
-- `quik/view.rs` - what a row looks like in cells, and `ink`, quik's only palette.
+- `src/steps.rs` - the rows as turns, with the work between two answers on one line, and
+  the one table of words for what a call is doing and has done.
+- `term/` - what the terminal frontends share and the shared half cannot hold, since it
+  draws nothing: `text` (wrapping, links, columns), `markdown`, `call` (a call's name,
+  its details, a permission's document), `ink` (the palette), `keys`, `ask`, `input`, and
+  `launch` (the flags, and `--frame`). A fix there lands in every terminal frontend.
+- `quik/view.rs` - what a row looks like in cells.
 - `quik/keys.rs` - every global key as a named action, and `~/.cuacode/keys.json`.
 - `quik/main.rs`, `quik/menu.rs` - the window, the keys, and the `/`, `$`, `@` menus.
 - `fastrs/view.rs` - what a row looks like on the page, in cells.

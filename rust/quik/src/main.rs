@@ -33,11 +33,9 @@ mod keys;
 mod menu;
 mod scan;
 mod view;
-#[cfg(windows)]
-mod winpaste;
 
 use std::collections::HashMap;
-use std::io::{self, Read};
+use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -52,7 +50,6 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::backend::{CrosstermBackend, TestBackend};
-use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -71,34 +68,16 @@ use keys::Action;
 use menu::{Item, Kind, Menu};
 use view::{ink, Drawn};
 
+use cuacode_term::Opened;
+use cuacode_term::ask::{ASK_AFTER, Ask, answered, needs_you};
+use cuacode_term::input::{altgr, paths_as_images};
+use cuacode_term::launch::{Start, flag, frame_size, opening_message, print_colours, print_frame_text, probe_keys, start_of};
+#[cfg(target_os = "windows")]
+use cuacode_term::winpaste;
+
 /// How long two clicks on the same row must be apart to be a fold rather than
 /// two clicks.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
-
-/// An agent has stopped to ask. `fleet` runs this frontend in a pty and draws its
-/// screen, but a permission question is raised and answered *inside* here, so
-/// without this the control plane never learns the one thing it exists to show:
-/// that a pane is blocked on a person.
-///
-/// OSC 9 is "set the window title" to a terminal that has never heard of us, so a
-/// terminal that does not know the sequence does nothing with it, rather than
-/// printing a stray string over the screen. It is written to the tty between
-/// frames and never through ratatui, so it cannot land in a cell.
-///
-/// The bytes are a contract with `fleet/src/term.rs`, which reads them back off
-/// the emulator's stream: they are written here once, and
-/// `the_permission_mark_is_the_bytes_fleet_reads` is what holds both sides to
-/// them.
-fn needs_you() -> &'static str {
-    "\u{1b}]9;cua-code-needs-you\u{7}"
-}
-
-/// The question has been answered, whichever way: allowed or refused. It goes
-/// out on every exit from the prompt, so a pane that is asked twice ends its mark
-/// the same way both times.
-fn answered() -> &'static str {
-    "\u{1b}]9;cua-code-needs-you-answer\u{7}"
-}
 
 /// The composer's own line: two cells, a light vertical rule and the cell the text
 /// starts in. It is the only vertical mark on the screen, and the accent's one use in
@@ -117,17 +96,6 @@ const COMPOSER_W: usize = 75;
 /// The cells a row of the message owes before its text: the prompt glyph and the
 /// space after it. The wrap, the caret and a click all count from the same two.
 const LEAD: usize = 2;
-
-/// What the launch asked for before the first frame.
-#[derive(Clone, PartialEq, Eq, Debug)]
-enum Start {
-    /// A new conversation, straight away. What no flag at all means.
-    Fresh,
-    /// Come up and ask which conversation to carry on with.
-    Ask,
-    /// Carry on with the one that was named.
-    This(String),
-}
 
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -201,132 +169,6 @@ fn main() -> io::Result<()> {
     run(app)
 }
 
-/// Print what this terminal sends, byte by byte, until ctrl-c.
-///
-/// The one thing a key that does not work needs is the bytes the terminal
-/// actually sent, and they cannot be guessed: shift-enter is its own sequence in
-/// the kitty protocol, a different one in xterm's modifyOtherKeys, and plain
-/// enter's single byte in a terminal that has neither. One that has the key
-/// mapped to a sequence sends whatever the mapping says, which is how VS Code
-/// comes to send `1b 0d` (escape, carriage return) for shift-enter.
-fn probe_keys() -> io::Result<()> {
-    // What the terminal claims, printed first because the wait for an answer is
-    // where a keypress would otherwise be eaten: the query reads the terminal
-    // itself and drops what it does not recognise. It is a different question
-    // from the one this tool answers, and a terminal that claims yes can still
-    // send something else for shift-enter. The bytes below are the truth.
-    let claims = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
-    println!("claims keyboard enhancement: {claims}");
-    println!("press keys, ctrl-c to stop\n");
-    enable_raw_mode()?;
-    let result = loop {
-        let mut buf = [0u8; 64];
-        match io::stdin().read(&mut buf) {
-            Ok(0) => break Ok(()),
-            Ok(n) => {
-                let got = &buf[..n];
-                if got.contains(&3) {
-                    break Ok(());
-                }
-                let hex: Vec<String> = got.iter().map(|b| format!("{b:02x}")).collect();
-                let shown: String = got
-                    .iter()
-                    .map(|b| match b {
-                        27 => "\\e".to_string(),
-                        32..=126 => (*b as char).to_string(),
-                        _ => ".".to_string(),
-                    })
-                    .collect();
-                println!("{:<32} {shown}", hex.join(" "));
-            }
-            Err(e) => break Err(e),
-        }
-    };
-    disable_raw_mode()?;
-    result
-}
-
-fn flag(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
-}
-
-/// Every flag whose value is the word after it, so the message walk can step
-/// over that word rather than reading it as words to send. Bare switches are
-/// not here: they take nothing, and skipping a word that follows one would eat
-/// the first word of the message.
-///
-/// `--resume` and its aliases are values because when one follows it is the id,
-/// and a launch that resumes must not also send the id as a message. A bare
-/// `-r` with a message right after it is the one combination this reads wrong,
-/// and it reads wrong in the flag parsing itself.
-const WITH_VALUE: &[&str] = &["--fixture", "--home", "--resume", "-r", "--continue", "-c"];
-
-/// The message to open the conversation with, from the launch itself, so a
-/// session can be handed something to do without a person typing it.
-///
-/// The first argument that is not a flag starts it, and the words after it are
-/// part of it: the message is a sentence, not a word. When it is one word and
-/// that word names a file, it is the file's contents -- which is what makes
-/// `quik prompt.txt` mean what it reads like. A word that names no file is a
-/// word, and nothing says so: `quik why is this failing` is a sentence.
-fn opening_message(args: &[String]) -> Option<String> {
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if arg == "--" {
-            i += 1;
-            break;
-        }
-        if arg.starts_with('-') {
-            i += if WITH_VALUE.contains(&arg) { 2 } else { 1 };
-            continue;
-        }
-        break;
-    }
-    let rest = &args[i.min(args.len())..];
-    if rest.len() == 1 {
-        if let Ok(text) = std::fs::read_to_string(&rest[0]) {
-            return nonempty(text);
-        }
-    }
-    nonempty(rest.join(" "))
-}
-
-/// A message that carries nothing is not one: a blank prompt.txt would send a
-/// turn the model cannot answer.
-fn nonempty(text: String) -> Option<String> {
-    (!text.trim().is_empty()).then_some(text)
-}
-
-/// Read the command line for the one flag that changes what the launch does.
-///
-/// A bare `--resume` is "show me the list"; an id after it, or `--resume=<id>`,
-/// is that conversation. `--continue` and `-c` are the same question under the
-/// name people reach for first. Both frontends read it the same way, because
-/// they are one program as far as the person typing at them is concerned.
-fn start_of(args: &[String]) -> Start {
-    let (mut resume, mut id) = (false, None);
-    for (i, arg) in args.iter().enumerate() {
-        if matches!(arg.as_str(), "--resume" | "-r" | "--continue" | "-c") {
-            resume = true;
-            // A following flag is not an id.
-            if let Some(next) = args.get(i + 1) {
-                if !next.starts_with('-') {
-                    id = Some(next.clone());
-                }
-            }
-        } else if let Some(rest) = arg.strip_prefix("--resume=") {
-            resume = true;
-            id = Some(rest.to_string());
-        }
-    }
-    match (resume, id) {
-        (false, _) => Start::Fresh,
-        (true, Some(id)) => Start::This(id),
-        (true, None) => Start::Ask,
-    }
-}
-
 /// Fold a recorded stream and print it as text. The one way to see what the
 /// screen would draw with no terminal, no worker, no model and no network.
 fn print_fixture(path: &str, open: bool) -> io::Result<()> {
@@ -351,17 +193,6 @@ fn print_fixture(path: &str, open: bool) -> io::Result<()> {
     }
     println!("\n{} rows from {drawn} events", log.rows.len());
     Ok(())
-}
-
-/// The size a `--frame` draws at: `--frame 120x40`, or 100 by 30.
-fn frame_size(args: &[String]) -> (u16, u16) {
-    let given = args
-        .iter()
-        .position(|a| a == "--frame")
-        .and_then(|at| args.get(at + 1))
-        .and_then(|s| s.split_once('x'))
-        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
-    given.unwrap_or((100, 30))
 }
 
 /// One frame of the conversation, drawn into a test buffer and printed.
@@ -393,74 +224,6 @@ fn print_frame(path: &str, w: u16, h: u16, open: bool, colour: bool) -> io::Resu
     Ok(())
 }
 
-/// The frame as characters, the way the test backend writes it, with the link
-/// sequence a cell carries taken out: an escape in the middle of a row is not
-/// layout, and this printing is how a layout is read.
-fn print_frame_text(buffer: &Buffer) {
-    for cells in buffer.content.chunks(buffer.area.width as usize) {
-        let mut row = String::from("\"");
-        let mut skip = 0u16;
-        for cell in cells {
-            let glyph = view::without_link(cell.symbol());
-            if skip == 0 {
-                row.push_str(&glyph);
-            }
-            skip = skip.max(view::columns(&glyph) as u16).saturating_sub(1);
-        }
-        row.push('"');
-        println!("{row}");
-    }
-}
-
-/// The same frame, one letter a cell, the letter standing for the colour that
-/// cell is painted in, with the legend under it.
-///
-/// A test buffer carries no style in its text, so a colour can only be checked
-/// off the cells themselves. `#` marks a bold cell, `*` a reversed one.
-fn print_colours(buffer: &Buffer) {
-    let area = buffer.area;
-    let mut keys: Vec<(Color, Color, Modifier)> = Vec::new();
-    let mut grid: Vec<Vec<usize>> = Vec::new();
-    for y in area.top()..area.bottom() {
-        let mut row = Vec::new();
-        for x in area.left()..area.right() {
-            let (fg, bg, modifier) = match buffer.cell((x, y)) {
-                Some(cell) => (cell.fg, cell.bg, cell.modifier),
-                None => (Color::Reset, Color::Reset, Modifier::empty()),
-            };
-            let style = (fg, bg, modifier & (Modifier::BOLD | Modifier::REVERSED));
-            let at = match keys.iter().position(|k| *k == style) {
-                Some(at) => at,
-                None => {
-                    keys.push(style);
-                    keys.len() - 1
-                }
-            };
-            row.push(at);
-        }
-        grid.push(row);
-    }
-    let letter = |i: usize| (b'a' + (i % 26) as u8) as char;
-    for row in &grid {
-        println!("{}", row.iter().map(|i| letter(*i)).collect::<String>());
-    }
-    println!();
-    for (i, (fg, bg, m)) in keys.iter().enumerate() {
-        let mark = if m.contains(Modifier::BOLD) {
-            "#"
-        } else if m.contains(Modifier::REVERSED) {
-            "*"
-        } else {
-            " "
-        };
-        let show = |c: &Color| match c {
-            Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
-            other => format!("{other:?}"),
-        };
-        println!("{} {mark} fg {}  bg {}", letter(i), show(fg), show(bg));
-    }
-}
-
 /// What this screen measured about the round in flight, or the last one.
 ///
 /// The wire carries no clock: no event says when a round started, how long it
@@ -483,88 +246,6 @@ impl Turn {
     pub fn secs(&self) -> f64 {
         self.ended.unwrap_or_else(Instant::now).duration_since(self.started).as_secs_f64()
     }
-}
-
-/// A question the worker is blocked on.
-///
-/// One shape for both kinds: a permission, and a question the model asked with
-/// `ask_user`. They arrive on the same envelope, so they are held the same way,
-/// and the difference is whether `options` carries anything.
-#[derive(Clone)]
-struct Ask {
-    /// The id to answer back under.
-    id: String,
-    /// "question" or "permission", as the worker said. Never inferred here.
-    kind: String,
-    /// What the worker says it wants: `ask_user` for a question, a tool's name
-    /// for a permission.
-    name: String,
-    /// What is being asked. For a permission this is the model's own sentence
-    /// about why, and empty when there is none.
-    question: String,
-    /// Context the answer needs: the two diffs, the file list, the error.
-    detail: String,
-    /// The answers to pick between. Empty means the binary prompt: y or n.
-    options: Vec<String>,
-    /// Which option the arrows are on. `options.len()` means the free-text row.
-    picked: usize,
-    /// What the person is typing instead of picking. Non-empty means the caret is
-    /// here and the arrows do nothing: typing an answer is the point of not
-    /// wanting any of the options.
-    typed: String,
-    /// Which question this is, and how many there are: "2 of 3". Zero when the
-    /// worker did not say, which is the case for a permission.
-    n: usize,
-    of: usize,
-    /// How far down the document is scrolled: the call, the reason, the change. The
-    /// rows that answer are never scrolled, so this only ever moves what is behind
-    /// them. Clamped where the document is folded into the panel.
-    scroll: usize,
-    /// A permission's document: why the gate stopped the call, the call itself as
-    /// the row names it, what it would do, and the change it would make. Empty for a
-    /// question, which has its question and its detail instead.
-    body: Vec<Line<'static>>,
-}
-
-/// How long the keyboard has to be still before a held prompt is put up.
-///
-/// A permission arrives in the middle of whatever the person was doing, and taking
-/// the keys out of their hands in the middle of a word is what makes a prompt feel
-/// thrown at them. The worker is blocked on the answer either way, so the wait costs
-/// nothing but the wait.
-const ASK_AFTER: Duration = Duration::from_secs(3);
-
-impl Ask {
-    /// Whether this is a question the model asked rather than a permission.
-    ///
-    /// From the envelope's own `kind`, which the worker sets. Nothing is inferred:
-    /// keying this off the tool name was wrong, because a permission can be raised
-    /// for a tool called anything, and keying it off "are there options" was worse,
-    /// because the question with no options is exactly the one that needs a text
-    /// box. An envelope from an older worker carries no kind, and the fallback is
-    /// the question mark being present, which only a question sets.
-    fn is_question(&self) -> bool { self.kind == "question" }
-
-    /// The row under the cursor, counting the free-text row after the options.
-    fn rows(&self) -> usize { self.options.len() + 1 }
-
-    fn on_custom(&self) -> bool { self.picked >= self.options.len() }
-
-    /// Whether there is a list to move around in. With no options there is only
-    /// the text row, and up/down have nothing to do -- so they must not eat the
-    /// keys a text field wants.
-    fn has_choices(&self) -> bool { !self.options.is_empty() }
-}
-
-/// A call opened in full.
-///
-/// The row says what a call cost and one line of what came back; this is the
-/// document the worker keeps of it, on the records rather than on the wire, which
-/// is why opening one is a round trip.
-struct Opened {
-    title: String,
-    lines: Vec<Line<'static>>,
-    scroll: u16,
 }
 
 /// Everything the screen holds. `sess` is `None` when replaying a file: there is
@@ -3388,27 +3069,6 @@ fn frame_wait(idle: Duration, moving: bool) -> u64 {
     }
 }
 
-/// Whether this key is AltGr's character rather than a ctrl or alt binding.
-///
-/// Windows reports AltGr as ctrl+alt and puts the character the layout made in
-/// the same event: `AltGr+Q` is `@` on a German keyboard. So those two
-/// modifiers are not asking for a binding there, they are how that character
-/// was reached, and spending them on one is how a typed character goes missing.
-///
-/// The character is what tells the two apart. AltGr's level carries symbols and
-/// accented letters -- `@ { [ ] } \ ~` and the currency and letter forms beside
-/// them -- and never a plain ASCII letter or digit, which is what a ctrl or alt
-/// binding is spelled with. So ctrl+alt+backspace and ctrl+alt+the arrows stay
-/// bindings, and `\` typed on a German keyboard lands in the message.
-///
-/// ponytail: a layout whose AltGr level makes an ASCII letter or digit would be
-/// read as a binding instead. None of the ones I know do, and the alternative is
-/// asking Windows which layout is on the keyboard on every keystroke.
-fn altgr(k: KeyEvent) -> bool {
-    k.modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        && matches!(k.code, KeyCode::Char(c) if !c.is_ascii_alphanumeric())
-}
-
 fn run(mut app: App) -> io::Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -4106,84 +3766,6 @@ struct Shot {
 /// thing to the caret: a character inside one is the whole of it.
 fn shot_at(shots: &[Shot], at: usize) -> Option<usize> {
     shots.iter().position(|s| at >= s.at && at < s.at + s.len)
-}
-
-/// The picture paths in a pasted block, if every token in it is one.
-///
-/// All or nothing on purpose: a paste that is mostly prose with a filename in it
-/// is prose. Backslash-escaped spaces and quoted strings are the two ways a
-/// terminal hands a path over, and both are read the way a shell reads them.
-fn paths_as_images(text: &str) -> Option<Vec<attach::Image>> {
-    let mut paths = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut chars = trimmed.chars().peekable();
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some(q), _) if c == q => quote = None,
-            (Some(_), '\\') => {
-                // On Windows a backslash is a separator, not an escape: a
-                // quoted `C:\shots\one.png` has to keep every one of them.
-                if cfg!(windows) {
-                    current.push('\\');
-                } else if let Some(next) = chars.next() {
-                    current.push(next);
-                }
-            }
-            (Some(_), _) => current.push(c),
-            (None, '\'' | '"') => quote = Some(c),
-            (None, '\\') => {
-                // The same on an unquoted path: `C:\shots\one.png` is one
-                // token, and eating each separator leaves a name no disk has.
-                if cfg!(windows) {
-                    current.push('\\');
-                } else if let Some(next) = chars.next() {
-                    current.push(next);
-                }
-            }
-            (None, c) if c.is_whitespace() => {
-                if !current.is_empty() {
-                    paths.push(std::mem::take(&mut current));
-                }
-            }
-            (None, _) => current.push(c),
-        }
-    }
-    if !current.is_empty() {
-        paths.push(current);
-    }
-    if paths.is_empty() || !paths.iter().all(|p| attach::looks_like_image(p)) {
-        return None;
-    }
-    let mut out = Vec::new();
-    for path in paths {
-        let path = expand_tilde(&path);
-        match attach::read_file(&path) {
-            Ok(image) => out.push(image),
-            // Every path named a picture and one of them could not be read: the
-            // paste is that file's failure rather than the user's, so nothing is
-            // attached and the text stands as it was typed.
-            Err(_) => return None,
-        }
-    }
-    Some(out)
-}
-
-/// `~/shot.png`, which is how a path is usually written and never how the disk
-/// spells it.
-fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = cuacode::home_dir() {
-            // Joined, not formatted: a Windows home already ends in a drive and
-            // joins with the separator the rest of the path is checked against.
-            return home.join(rest).display().to_string();
-        }
-    }
-    path.to_string()
 }
 
 /// The style a column of the field's line is drawn in: the body tone for the words

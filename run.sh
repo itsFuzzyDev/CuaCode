@@ -119,7 +119,7 @@ export CUACODE_CWD="${CUACODE_CWD:-$launch_dir}"
 if [ "$name" = "doctor" ]; then
     bin="rust/target/release/cuacode-doctor"
     [ "${OS:-}" = "Windows_NT" ] && bin="$bin.exe"
-    if [ ! -x "$bin" ] || [ -n "$(find rust/src rust/Cargo.toml -newer "$bin" -print -quit)" ]; then
+    if [ ! -x "$bin" ] || [ -n "$(find rust/src rust/term/src rust/Cargo.toml -newer "$bin" -print -quit)" ]; then
         (cd rust && cargo build --release --bin cuacode-doctor) >&2
     fi
     exec "$bin" "$@"
@@ -155,7 +155,7 @@ if [ -n "$crate" ]; then
     # half it links moved past the binary: a cargo run with nothing to do still prints a line, and that
     # line lands on top of a fullscreen UI.
     bin="rust/target/release/$name"
-    if [ ! -x "$bin" ] || [ -n "$(find "$crate/src" "$crate/Cargo.toml" rust/src rust/Cargo.toml -newer "$bin" -print -quit)" ]; then
+    if [ ! -x "$bin" ] || [ -n "$(find "$crate/src" "$crate/Cargo.toml" rust/src rust/term/src rust/Cargo.toml -newer "$bin" -print -quit)" ]; then
         (cd "$crate" && cargo build --release) >&2
     fi
     exec "$bin" "$@"

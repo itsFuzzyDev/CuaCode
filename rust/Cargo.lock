@@ -230,10 +230,10 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "cuacode-rs",
+ "cuacode-term",
  "ratatui",
  "serde_json",
  "unicode-width",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -242,6 +242,18 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "cuacode-term"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "cuacode-rs",
+ "ratatui",
+ "serde_json",
+ "unicode-width",
  "windows-sys 0.59.0",
 ]
 
