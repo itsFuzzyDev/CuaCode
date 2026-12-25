@@ -459,7 +459,18 @@ def _helper_use(w, env):
 
 def _session_fields(w) -> dict:
     return {"state": "session", "session_id": w.sess.id, **w.settings_fields(),
-            "msg_count": len(w.messages)}
+            **w.context_fields(last_measured(w.sess.records())), "msg_count": len(w.messages)}
+
+
+def last_measured(records: list) -> dict:
+    """What the window held at the last round the provider billed, or nothing when a
+    compaction has happened since: that figure is about a chat that is gone."""
+    compacted = max((r.get("ts") or "" for r in records if r.get("t") == "compact"), default="")
+    for r in reversed(records):
+        if r.get("t") == "assistant" and (u := r.get("u")):
+            if (r.get("ts") or "") < compacted: return {}
+            return {"input": u.get("in") or 0, "output": u.get("out") or 0}
+    return {}
 
 
 def _session_effort(w, env):

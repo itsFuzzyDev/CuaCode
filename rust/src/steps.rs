@@ -55,6 +55,8 @@ pub enum Block {
     Steps(Vec<Step>),
     /// A call with a line of its own: a change to a file, a failure, a refusal.
     Call(Step),
+    /// Changes to one file, one after another, which are read as one change.
+    Edits(Vec<Step>),
     /// A notice, a peer's message, an error.
     Other(usize),
 }
@@ -117,11 +119,6 @@ fn turn(log: &Transcript, from: usize, until: usize, user: Option<usize>, end: O
         if Some(row) == user {
             continue;
         }
-        let close = |blocks: &mut Vec<Block>, open: &mut Vec<Step>| {
-            if !open.is_empty() {
-                blocks.push(Block::Steps(std::mem::take(open)));
-            }
-        };
         match &log.rows[row] {
             // A message typed into this turn that the turn never read is the next
             // turn's own, and is drawn there.
@@ -160,7 +157,17 @@ fn turn(log: &Transcript, from: usize, until: usize, user: Option<usize>, end: O
                 }
                 if own {
                     close(&mut blocks, &mut open);
-                    blocks.push(Block::Call(step));
+                    let again = |s: &Step| *outcome == Outcome::Ok && kind == Kind::Edit && s.kind == kind && s.target == step.target
+                        && log.fact(s.row).is_none_or(|f| f.outcome == Outcome::Ok);
+                    let block = match blocks.pop() {
+                        Some(Block::Edits(all)) if again(&all[0]) => Block::Edits([all, vec![step]].concat()),
+                        Some(Block::Call(first)) if again(&first) => Block::Edits(vec![first, step]),
+                        last => {
+                            blocks.extend(last);
+                            Block::Call(step)
+                        }
+                    };
+                    blocks.push(block);
                 } else {
                     open.push(step);
                 }
@@ -171,10 +178,26 @@ fn turn(log: &Transcript, from: usize, until: usize, user: Option<usize>, end: O
             }
         }
     }
-    if !open.is_empty() {
-        blocks.push(Block::Steps(open));
-    }
+    close(&mut blocks, &mut open);
     Turn { user, from, blocks, end, tools }
+}
+
+/// Put the steps gathered so far on a line. A thought between two changes is no news of its
+/// own, so its time goes on the line above them, or on one put there for it.
+fn close(blocks: &mut Vec<Block>, open: &mut Vec<Step>) {
+    if open.is_empty() {
+        return;
+    }
+    let steps = std::mem::take(open);
+    let work = |b: &Block| matches!(b, Block::Steps(_) | Block::Call(_) | Block::Edits(_));
+    let run = blocks.iter().rposition(|b| !work(b)).map_or(0, |at| at + 1);
+    if steps.iter().any(|s| s.kind != Kind::Think) {
+        blocks.push(Block::Steps(steps));
+    } else if let Some(Block::Steps(above)) = blocks[run..].iter_mut().rfind(|b| matches!(b, Block::Steps(_))) {
+        above.extend(steps);
+    } else {
+        blocks.insert(run, Block::Steps(steps));
+    }
 }
 
 /// What a call is and what it is on.
@@ -390,6 +413,14 @@ fn tidy(path: &str) -> String {
     }
 }
 
+/// Several changes to one file as one: `Edited menu.rs +106 -6`.
+pub fn edits_line(steps: &[Step], log: &Transcript) -> Vec<(String, Tone)> {
+    // Nothing when one of them was not counted, which the rest would then be passed off as.
+    let sum = |of: fn(&Fact) -> Option<usize>| steps.iter().map(|s| log.fact(s.row).and_then(of)).sum();
+    let all = Fact { outcome: Outcome::Ok, created: false, unchanged: false, added: sum(|f| f.added), removed: sum(|f| f.removed), found: None };
+    call_line(&steps[0], Some(&all))
+}
+
 /// A call that has a line to itself, in pieces.
 pub fn call_line(step: &Step, fact: Option<&Fact>) -> Vec<(String, Tone)> {
     let (_, past, could) = words(step.kind);
@@ -564,6 +595,7 @@ mod tests {
             out.extend(turn.blocks.iter().map(|b| match b {
                 Block::Text(row) | Block::Said(row) | Block::Other(row) => text(*row),
                 Block::Steps(steps) => summary(steps),
+                Block::Edits(steps) => edits_line(steps, &self.0).into_iter().map(|(t, _)| t).collect(),
                 Block::Call(step) => {
                     call_line(step, self.0.fact(step.row)).into_iter().map(|(t, _)| t).collect()
                 }
@@ -617,6 +649,29 @@ mod tests {
         assert_eq!(c.lines(), [["> go", "Read a.sh", "Edited a.sh +2 -1", "Read b.sh", "Ran npm test, exit 1", "Ran ls"]]);
     }
 
+    #[test]
+    fn a_thought_between_changes_is_counted_above_them_and_one_file_is_one_line() {
+        let edit = |c: &mut Chat, path: &str, added: usize| {
+            c.text("thinking", "hm");
+            c.did("file", json!({"action": "edit", "path": path}), json!({"result": {"path": path, "added": added, "removed": 1}}));
+        };
+        let mut c = Chat::new();
+        c.say("go").read("/p/x.rs");
+        edit(&mut c, "/p/a.rs", 73);
+        edit(&mut c, "/p/a.rs", 33);
+        edit(&mut c, "/p/b.rs", 4);
+        c.text("thinking", "hm").text("content", "Next.");
+        // With no line above to go on, the thoughts get one there.
+        edit(&mut c, "/p/a.rs", 1);
+        edit(&mut c, "/p/a.rs", 2);
+        c.end("done");
+        assert_eq!(
+            c.lines(),
+            [["> go", "Read x.rs, thought for 4s", "Edited a.rs +106 -2", "Edited b.rs +4 -1", "Next.", "Thought for 2s", "Edited a.rs +3 -2"]]
+        );
+        assert_eq!(turns(&c.0)[0].tools, 6);
+    }
+
     /// Every way a call can come out, what it says and whether it counts as one.
     #[test]
     fn a_call_says_how_it_came_out() {
@@ -653,10 +708,13 @@ mod tests {
     #[test]
     fn a_cut_diff_gives_no_count_rather_than_half_of_one() {
         let mut c = Chat::new();
-        let args = json!({"action": "edit", "path": "a"});
-        c.did("file", args.clone(), json!({"result": {"diff": "--- a\n+++ b\n+x\n... 40 more diff lines"}}));
-        c.did("file", args, json!({"result": {"diff": "--- a\n+++ b\n+x\n... 40 more", "added": 41, "removed": 0}}));
-        assert_eq!(c.lines(), [["Edited a", "Edited a +41"]]);
+        let edit = |path: &str| json!({"action": "edit", "path": path});
+        c.did("file", edit("a"), json!({"result": {"diff": "--- a\n+++ b\n+x\n... 40 more diff lines"}}));
+        c.did("file", edit("b"), json!({"result": {"diff": "--- a\n+++ b\n+x\n... 40 more", "added": 41, "removed": 0}}));
+        // Nor does the sum of two, when one of them has none.
+        c.did("file", edit("a"), json!({"result": {"added": 2, "removed": 0}}));
+        c.did("file", edit("a"), json!({"result": {"diff": "--- a\n+++ b\n+x\n... 40 more diff lines"}}));
+        assert_eq!(c.lines(), [["Edited a", "Edited b +41", "Edited a"]]);
     }
 
     #[test]

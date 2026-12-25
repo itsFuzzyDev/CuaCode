@@ -27,7 +27,7 @@ use crate::composer::{Chip, Draft, Fill, file_chip};
 use crate::copy::{self, Select};
 use crate::keys::{self, Action, Keymap};
 use crate::menu::{self, About, Item, Kind, Menu, Recent};
-use crate::pill::Pill;
+use crate::pill::{Pill, Speed};
 use crate::theme;
 use crate::update::{self, Built, Restore, Running, Step};
 
@@ -108,6 +108,7 @@ pub struct App {
     pub after: Option<After>,
     stopping: bool,
     pub retry: Option<String>,
+    pub speed: Speed,
     pub thought: String,
     thought_at: Instant,
     /// Commands typed while a turn ran. The worker reads no commands inside one.
@@ -194,6 +195,7 @@ impl App {
             after: None,
             stopping: false,
             retry: None,
+            speed: Speed::default(),
             thought: String::new(),
             thought_at: now,
             held: Vec::new(),
@@ -460,6 +462,12 @@ impl App {
         }
         let was = self.running();
         self.log.apply(&ev);
+        match ev.state() {
+            "rate" => self.speed.count(Instant::now(), self.log.running().and_then(|s| s.tokens()).map_or(0, |(n, _)| n)),
+            // The round is over, or what comes next is a tool's to do.
+            "usage" | "tool_calls" | "tool_output" => self.speed.stop(),
+            _ => {}
+        }
         // The chat an update left is all here again, so its place in it is too.
         if ev.state() == "done" && let Some(place) = self.back_to.take() {
             self.place = place;

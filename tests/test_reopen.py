@@ -70,6 +70,15 @@ def test_an_ending_never_reaches_a_model():
     assert plain == ended
 
 
+def test_how_full_a_reopened_chat_is():
+    said = commands.last_measured
+    rounds = [{"t": "assistant", "ts": at(4), "u": {"in": 900, "out": 30}}, {"t": "assistant", "ts": at(9), "u": {"in": 1000, "out": 12}}]
+    assert said(rounds) == {"input": 1000, "output": 12}
+    assert said([{"t": "compact", "ts": at(5)}, *rounds]) == {"input": 1000, "output": 12}
+    assert said([{"t": "compact", "ts": at(10)}, *rounds]) == {}, "a size from before the compaction"
+    assert said([{"t": "user", "ts": at(1), "text": "hi"}]) == {}
+
+
 def test_the_file_menu_lists_what_git_would():
     root = Path(tempfile.mkdtemp(prefix="find-"))
     for name in ("top.py", "src/deep/a.rs", "out/built", "new file"):

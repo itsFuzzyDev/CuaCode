@@ -602,7 +602,7 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
     let Some(state) = app.pill() else { return };
     let cost = match (&app.after, app.running()) {
         (Some(after), false) => after.cost.clone(),
-        _ => pill::running_cost(&app.log),
+        _ => pill::running_cost(&app.log, &app.speed),
     };
     let doing = pill::doing(&app.log, Some(app.snap()), app.retry.as_deref());
     let tick = (app.born.elapsed().as_millis() / SPIN_EVERY.as_millis()) as usize;
@@ -679,7 +679,8 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     let snap = app.snap();
     let (used, most) = (snap.context_used, snap.context_max);
     let context = match (most > 0, fit.narrow) {
-        (false, _) => String::new(),
+        // How much the model can hold is not always known. How much it was sent is.
+        (false, _) => if used > 0 { whole(used) } else { String::new() },
         (_, true) => format!("{}%", used * 100 / most),
         _ => format!("{}/{}", whole(used), whole(most)),
     };

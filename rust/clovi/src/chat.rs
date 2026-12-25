@@ -153,7 +153,7 @@ impl Chat {
         for (n, block) in turn.blocks.iter().enumerate() {
             // Work sits right under the words that announced it, and close together: a run
             // of it is one thing to read. Words get air.
-            let work = matches!(block, Block::Steps(_) | Block::Call(_));
+            let work = matches!(block, Block::Steps(_) | Block::Call(_) | Block::Edits(_));
             let after_user = n == 0 || matches!(turn.blocks[n - 1], Block::Said(_));
             if !work || after_user {
                 self.gap();
@@ -163,6 +163,7 @@ impl Chat {
                 Block::Said(row) => self.user(log, look, *row, width),
                 Block::Steps(steps) => self.steps(log, look, steps, width),
                 Block::Call(step) => self.call(log, step, width),
+                Block::Edits(steps) => self.edits(log, look, steps, width),
                 Block::Other(row) => self.other(log, look, *row, live, width),
             }
         }
@@ -301,21 +302,22 @@ impl Chat {
         }
     }
 
-    fn call(&mut self, log: &Transcript, step: &Step, width: usize) {
-        let fact = log.fact(step.row);
-        let mut runs = Vec::new();
-        for (text, tone) in steps::call_line(step, fact) {
-            match tone {
-                // What was done, and then to what, which is the part looked for.
-                Tone::Plain => {
-                    let at = text.find(' ').unwrap_or(text.len());
-                    runs.push((text[..at].to_string(), fg(theme::gray())));
-                    runs.push((text[at..].to_string(), fg(theme::soft())));
-                }
-                Tone::Added => runs.push((text, fg(theme::green()))),
-                Tone::Removed | Tone::Failed => runs.push((text, fg(theme::red()))),
+    /// Changes to one file on one line, and each of them under it once it is opened.
+    fn edits(&mut self, log: &Transcript, look: &Look, steps: &[Step], width: usize) {
+        let row = steps[0].row;
+        self.one(row, Some(Press::Toggle(row)), toned(steps::edits_line(steps, log)), width);
+        if look.is_open(row) {
+            for step in steps {
+                let mut runs = toned(steps::call_line(step, log.fact(step.row)));
+                runs.insert(0, ("  ".into(), Style::new()));
+                self.one(step.row, Some(Press::Call(step.row)), runs, width);
             }
         }
+    }
+
+    fn call(&mut self, log: &Transcript, step: &Step, width: usize) {
+        let fact = log.fact(step.row);
+        let runs = toned(steps::call_line(step, fact));
         // A refusal has no result to show: nothing ran.
         let press = (fact.map(|f| &f.outcome) != Some(&Outcome::Refused)).then_some(Press::Call(step.row));
         self.one(step.row, press, runs, width);
@@ -434,6 +436,24 @@ impl Chat {
             self.lines[at].joined = (k > 0).then_some(gap);
         }
     }
+}
+
+/// The pieces of a call's line in their colours.
+fn toned(pieces: Vec<(String, Tone)>) -> Vec<Run> {
+    let mut runs = Vec::new();
+    for (text, tone) in pieces {
+        match tone {
+            // What was done, and then to what, which is the part looked for.
+            Tone::Plain => {
+                let at = text.find(' ').unwrap_or(text.len());
+                runs.push((text[..at].to_string(), fg(theme::gray())));
+                runs.push((text[at..].to_string(), fg(theme::soft())));
+            }
+            Tone::Added => runs.push((text, fg(theme::green()))),
+            Tone::Removed | Tone::Failed => runs.push((text, fg(theme::red()))),
+        }
+    }
+    runs
 }
 
 /// What hangs in the margin beside a line.

@@ -1,6 +1,9 @@
 //! The pill: what is happening now, above the message. The chat is the past, so nothing
 //! that is still going on is said anywhere else.
 
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
 use cuacode::session::Snapshot;
 use cuacode::steps::{self, cost};
 use cuacode::transcript::{Row, Transcript};
@@ -105,16 +108,68 @@ pub fn dots(text: &str, room: usize) -> String {
     format!("{}...", head.trim_end_matches('\u{2026}').trim_end())
 }
 
-/// Time, tools and tokens of the turn running now.
-pub fn running_cost(log: &Transcript) -> Vec<String> {
+/// Time, tools and tokens of the whole turn so far, and how fast it is writing right now.
+pub fn running_cost(log: &Transcript, speed: &Speed) -> Vec<String> {
     let Some(span) = log.running() else { return Vec::new() };
     let tools = steps::turns_from(log, span.from).last().map_or(0, |t| t.tools);
-    cost(span.secs(), tools, span.tokens())
+    let mut out = cost(span.secs(), tools, span.tokens());
+    out.extend(speed.now(Instant::now()).map(|n| format!("~{n} tok/s")));
+    out
+}
+
+/// How fast the model is writing at this moment: the last few seconds of a count that only
+/// grows. The worker's own rate is the average since the thought or the answer began.
+#[derive(Default)]
+pub struct Speed(VecDeque<(Instant, i64)>);
+
+const OVER: Duration = Duration::from_secs(3);
+
+impl Speed {
+    pub fn count(&mut self, at: Instant, tokens: i64) {
+        // A count that went down is another round's.
+        if self.0.back().is_some_and(|&(_, last)| tokens < last) {
+            self.0.clear();
+        }
+        self.0.push_back((at, tokens));
+        while self.0.front().is_some_and(|&(first, _)| at.duration_since(first) > OVER) {
+            self.0.pop_front();
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.0.clear();
+    }
+
+    /// Nothing until there is half a second to go by, and nothing once it has gone quiet:
+    /// a command is running, or a call is being written that arrives whole.
+    fn now(&self, now: Instant) -> Option<i64> {
+        let (&(from, first), &(until, last)) = (self.0.front()?, self.0.back()?);
+        let secs = until.duration_since(from).as_secs_f64();
+        let quiet = now.duration_since(until) > OVER / 2;
+        (secs >= 0.5 && !quiet && last > first).then(|| ((last - first) as f64 / secs).round() as i64)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_speed_is_of_the_last_seconds_and_goes_when_it_stops() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut speed = Speed::default();
+        speed.count(at(0), 1000);
+        assert_eq!(speed.now(at(0)), None);
+        (1..=20).for_each(|n| speed.count(at(n * 250), 1000 + 5 * n as i64));
+        assert_eq!(speed.now(at(5000)), Some(20));
+        // Four times as fast from here, and soon nothing is left of how it was.
+        (1..=16).for_each(|n| speed.count(at(5000 + n * 250), 1100 + 20 * n as i64));
+        assert_eq!(speed.now(at(9000)), Some(80));
+        assert_eq!(speed.now(at(11000)), None);
+        speed.count(at(11100), 3);
+        assert_eq!(speed.now(at(11100)), None);
+    }
 
     fn text(doing: &str, room: usize) -> String {
         let cost = vec!["5m 02s".into(), "12 tools".into(), "~5.3k tokens".into()];
