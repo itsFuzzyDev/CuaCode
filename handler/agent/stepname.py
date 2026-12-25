@@ -36,12 +36,13 @@ HINT = 64
 MIN_THOUGHT = 24
 
 # A thought this long is worth a name while it is still going on, once it has gone on
-# for this many seconds. Each one after that waits until there is this much more of it,
-# so the longest thought there is costs a dozen names and not a hundred.
+# for this many seconds. The one after waits until it has grown by half, or by this many
+# characters once it is long, so a minute of thought is a handful of names.
 LONG = 1600
 SETTLE = 4.0
 AGAIN = 6.0
 GROWN = 1.5
+MORE = 8000
 
 SYSTEM = """You label one step of an AI coding agent's work, for a transcript that
 shows the conversation one line per step.
@@ -289,4 +290,5 @@ class Live:
         if provider and not _start((self.send, self.asked, excerpt(thought), None, provider, model,
                                     self.called, keep), wait=False):
             return     # busy: the next words ask again
-        self.at, self.after = int(self.size * GROWN), now + AGAIN
+        self.at = min(int(self.size * GROWN), self.size + MORE)
+        self.after = now + AGAIN

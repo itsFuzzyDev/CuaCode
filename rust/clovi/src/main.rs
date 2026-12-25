@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use crossterm::cursor::Show;
 use crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event as Input, KeyEventKind};
 use crossterm::execute;
-use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode, window_size};
 use cuacode::version;
 use cuacode_term::launch::{Start, flag, frame_size, opening_message, print_colours, print_frame_text, probe_keys, start_of};
 use ratatui::Terminal;
@@ -187,7 +187,16 @@ fn run(mut app: App) -> io::Result<Option<PathBuf>> {
             dirty = true;
         }
         if dirty {
+            // The pictures of a frame and the cells that show them are one change.
+            if icons::on() {
+                execute!(term.backend_mut(), BeginSynchronizedUpdate)?;
+                app.cell = window_size().ok().filter(|w| w.width > 0 && w.columns > 0 && w.rows > 0).map(|w| (w.width / w.columns, w.height / w.rows));
+            }
             term.draw(|f| draw::draw(f, &mut app))?;
+            if icons::on() {
+                term.backend_mut().write_all(&std::mem::take(&mut app.strips.out))?;
+                execute!(term.backend_mut(), EndSynchronizedUpdate)?;
+            }
             dirty = false;
             // Its message is on the screen now, and nowhere else is it needed.
             if let Some(file) = app.restored.take() {

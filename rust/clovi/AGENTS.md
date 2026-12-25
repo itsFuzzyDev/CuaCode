@@ -48,7 +48,11 @@ The mockups are written out in `docs/clovi-plan.md`.
 - `chat.rs`, `blocks.rs` - the turns as lines at a width.
 - `composer.rs` - the message: characters and chips, the caret, wrapping.
 - `menu.rs` - the lists, how they are ordered, and the settings.
-- `pill.rs`, `rail.rs`, `copy.rs`, `icons.rs`, `theme.rs`, `keys.rs` - one each.
+- `prose.rs` - what models write around markdown, made into the markdown `rust/term` draws.
+  Its links are the chat's own: a click opens them and pointing says where they go.
+- `rail.rs` - the marks beside the chat, in pixels where the terminal shows pictures
+  (`icons::Strips`) and in characters elsewhere. Look at both.
+- `pill.rs`, `copy.rs`, `icons.rs`, `theme.rs`, `keys.rs` - one each.
 - `update.rs` - building the next version and putting it in place.
 
 Wrapping, markdown, key parsing and the permission panel's text are in `rust/term`.

@@ -34,7 +34,7 @@ const SMALL: (u16, u16) = (2, 1);
 pub const BUTTON: (u16, u16) = (4, 2);
 
 /// Placeholders say which row and column of the picture they are by these.
-const PLACE: [char; 4] = ['\u{305}', '\u{30d}', '\u{30e}', '\u{310}'];
+const PLACE: [char; 5] = ['\u{305}', '\u{30d}', '\u{30e}', '\u{310}', '\u{312}'];
 
 /// The picture by this name, on a terminal that shows them.
 pub fn named(name: &str) -> Option<Icon> {
@@ -61,35 +61,107 @@ fn id(n: usize) -> u32 {
 pub fn load(out: &mut impl Write) -> io::Result<()> {
     for (n, (name, png)) in ALL.iter().enumerate() {
         let (wide, high) = if n < 4 && *name != "file" { BUTTON } else { SMALL };
-        let data = cuacode::attach::base64(png);
-        let mut parts = data.as_bytes().chunks(4096).peekable();
-        let mut first = true;
-        while let Some(part) = parts.next() {
-            let more = u8::from(parts.peek().is_some());
-            write!(out, "\u{1b}_G")?;
-            if std::mem::take(&mut first) {
-                write!(out, "q=2,a=T,U=1,f=100,i={},c={wide},r={high},", id(n))?;
-            }
-            write!(out, "m={more};")?;
-            out.write_all(part)?;
-            write!(out, "\u{1b}\\")?;
-        }
+        send(out, id(n), (wide, high), "f=100", png)?;
     }
     let _ = ON.set(());
     out.flush()
 }
 
+/// Whether there are pictures here.
+pub fn on() -> bool {
+    ON.get().is_some()
+}
+
+fn send(out: &mut impl Write, id: u32, (wide, high): (u16, u16), kind: &str, bytes: &[u8]) -> io::Result<()> {
+    let data = cuacode::attach::base64(bytes);
+    let mut parts = data.as_bytes().chunks(4096).peekable();
+    let mut first = true;
+    while let Some(part) = parts.next() {
+        let more = u8::from(parts.peek().is_some());
+        write!(out, "\u{1b}_G")?;
+        if std::mem::take(&mut first) {
+            write!(out, "q=2,a=T,U=1,{kind},i={id},c={wide},r={high},")?;
+        }
+        write!(out, "m={more};")?;
+        out.write_all(part)?;
+        write!(out, "\u{1b}\\")?;
+    }
+    Ok(())
+}
+
+/// The pictures of the rail, one for each row of it and one to change it with: a new one
+/// is sent under the other number, and the cells go over to it in the same frame.
+#[derive(Default)]
+pub struct Strips {
+    sent: Vec<(Vec<Line>, bool)>,
+    /// What the terminal has to be given with the frame that was just drawn.
+    pub out: Vec<u8>,
+}
+
+/// A line in a strip, in pixels: its middle, its length from the right, its thickness.
+pub type Line = (i32, u16, u16, Color);
+
+/// The number of the first strip, and how many there are.
+const STRIPS: (usize, usize) = (0x100, 512);
+
+impl Strips {
+    /// Draw this row of the rail at `x`, `y`, five cells of `cell` pixels.
+    pub fn put(&mut self, buf: &mut Buffer, (x, y): (u16, u16), row: usize, cell: (u16, u16), lines: Vec<Line>) {
+        if 2 * row + 1 >= STRIPS.1 {
+            return;
+        }
+        if self.sent.len() <= row {
+            self.sent.resize(row + 1, (Vec::new(), false));
+        }
+        let (was, other) = &mut self.sent[row];
+        let new = *was != lines;
+        if new {
+            *other = !*other;
+            was.clone_from(&lines);
+        }
+        let n = STRIPS.0 + 2 * row + usize::from(*other);
+        if new {
+            let (wide, high) = (5 * cell.0, cell.1);
+            send(&mut self.out, id(n), (5, 1), &format!("f=24,s={wide},v={high}"), &strip(wide, high, &lines)).ok();
+        }
+        place(buf, x, y, id(n), (5, 1));
+    }
+}
+
+/// Lines with round ends on the page, as the bytes of a picture.
+fn strip(wide: u16, high: u16, lines: &[Line]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(3 * wide as usize * high as usize);
+    for y in 0..high {
+        for x in 0..wide {
+            let mut colour = theme::page();
+            for &(middle, long, thick, tone) in lines {
+                let round = f32::from(thick) / 2.0;
+                let (from, to) = (f32::from(wide) - f32::from(long) + round, f32::from(wide) - round);
+                let (px, py) = (f32::from(x) + 0.5, f32::from(y) + 0.5);
+                let away = (px - px.clamp(from.min(to), to)).hypot(py - middle as f32);
+                colour = theme::mix(colour, tone, round + 0.5 - away);
+            }
+            let Color::Rgb(r, g, b) = colour else { continue };
+            out.extend([r, g, b]);
+        }
+    }
+    out
+}
+
 /// Take them back, on the way out.
 pub fn unload(out: &mut impl Write) {
     if ON.get().is_some() {
-        for n in 0..ALL.len() {
+        for n in (0..ALL.len()).chain(STRIPS.0..STRIPS.0 + STRIPS.1) {
             let _ = write!(out, "\u{1b}_Gq=2,a=d,d=I,i={}\u{1b}\\", id(n));
         }
     }
 }
 
-pub fn put(buf: &mut Buffer, x: u16, y: u16, Icon(n): Icon, (wide, high): (u16, u16)) {
-    let id = id(n.into());
+pub fn put(buf: &mut Buffer, x: u16, y: u16, Icon(n): Icon, size: (u16, u16)) {
+    place(buf, x, y, id(n.into()), size);
+}
+
+fn place(buf: &mut Buffer, x: u16, y: u16, id: u32, (wide, high): (u16, u16)) {
     let style = Style::new().fg(Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8));
     for row in 0..high {
         for col in 0..wide {
@@ -151,6 +223,30 @@ pub fn file(buf: &mut Buffer, x: u16, y: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strip_is_sent_when_it_changes_and_under_its_other_number() {
+        let white = Color::Rgb(255, 255, 255);
+        let bytes = strip(80, 34, &[(17, 48, 4, white)]);
+        assert_eq!(bytes.len(), 80 * 34 * 3);
+        let at = |x: usize, y: usize| bytes[3 * (y * 80 + x)];
+        assert_eq!([at(60, 16), at(60, 17), at(60, 10), at(60, 24), at(20, 17)], [255, 255, theme::PAGE.0, theme::PAGE.0, theme::PAGE.0]);
+        if let Some(folder) = std::env::var_os("SHOTS") {
+            let rail: Vec<u8> = (0..6).flat_map(|row| {
+                let lines = (0..8).map(|k| (k * 24 + 17 - row * 34, if k == 7 { 80 } else { 48 }, if k == 7 { 4 } else { 2 }, if k == 7 { white } else { theme::faint() }));
+                strip(80, 34, &lines.collect::<Vec<_>>())
+            }).collect();
+            let head = b"P6 80 204 255\n".to_vec();
+            std::fs::write(std::path::Path::new(&folder).join("rail.ppm"), [head, rail].concat()).unwrap();
+        }
+        let (mut strips, mut buf) = (Strips::default(), Buffer::empty(ratatui::layout::Rect::new(0, 0, 9, 3)));
+        let mut put = |long| {
+            strips.put(&mut buf, (2, 1), 0, (16, 34), vec![(17, long, 2, white)]);
+            (buf[(2, 1)].fg, std::mem::take(&mut strips.out).len())
+        };
+        let (first, second, third) = (put(48), put(48), put(64));
+        assert!(first.1 > 0 && second == (first.0, 0) && third.1 > 0 && third.0 != first.0);
+    }
 
     #[test]
     fn a_picture_goes_out_in_pieces_a_terminal_takes() {

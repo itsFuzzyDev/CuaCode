@@ -392,24 +392,47 @@ fn corner(buf: &mut Buffer, chat: Rect, app: &mut App) {
 }
 
 fn rail_marks(buf: &mut Buffer, chat: Rect, right: u16, app: &mut App) {
-    let marks = rail::marks(app.chat.asks.len(), chat.height as usize);
     let starts: Vec<usize> = app.chat.asks.iter().map(|&(_, line)| line).collect();
     let now = rail::current(&starts, app.top, chat.height as usize, app.place == Place::End);
-    let first = chat.bottom() - marks.len() as u16;
-    let rect = |n: usize| Rect { x: right.saturating_sub(5), y: first + n as u16, width: 5, height: 1 };
-    app.hits.extend((0..marks.len()).map(|n| (rect(n), Hit::Rail(n))));
-    let over = app.railing();
-    for (n, &(from, until)) in marks.iter().enumerate() {
-        let here = now.is_some_and(|now| (from..until).contains(&now));
-        let (mark, colour) = match (here, over == Some(n)) {
-            (true, _) => ("━━━━━", theme::bright()),
-            (_, true) => ("────", theme::gray()),
-            _ => ("───", theme::faint()),
-        };
-        put(buf, right - columns(mark) as u16, first + n as u16, mark, colour);
+    let cell = app.cell.filter(|_| icons::on());
+    let over = match app.over {
+        Some(Hit::Rail(n)) if app.select.is_none() => Some(n),
+        _ => None,
+    };
+    app.rail.step(starts.len(), chat.height as usize, cell.is_some(), now, over, Instant::now());
+    let x = right.saturating_sub(rail::FULL as u16);
+    app.hits.extend(app.rail.rows.iter().enumerate().map(|(n, &(row, _))| (Rect { x, y: chat.y + row, width: 5, height: 1 }, Hit::Rail(n))));
+    let tone = |mark: &rail::Mark| theme::mix(theme::mix(theme::page(), theme::faint(), mark.wide / 3.0), theme::bright(), mark.lit());
+    if let Some((wide, high)) = cell {
+        let tall = f32::from(high);
+        let mut strips: Vec<Vec<icons::Line>> = vec![Vec::new(); chat.height as usize];
+        for mark in &app.rail.marks {
+            // On whole pixels, or a thin line is a blurred one.
+            let middle = (mark.at * tall).round() as i32;
+            let thick = ((tall / 17.0 * (1.0 + mark.lit())).round() as u16).max(1);
+            let reach = i32::from(thick / 2) + 1;
+            let line = |row: i32| (middle - row * i32::from(high), (mark.wide * f32::from(wide)) as u16, thick, tone(mark));
+            for row in (middle - reach).max(0) / i32::from(high)..=(middle + reach) / i32::from(high) {
+                if let Some(strip) = strips.get_mut(row as usize) {
+                    strip.push(line(row));
+                }
+            }
+        }
+        for (row, lines) in strips.into_iter().enumerate().filter(|(_, lines)| !lines.is_empty()) {
+            app.strips.put(buf, (x, chat.y + row as u16), row, (wide, high), lines);
+        }
+    } else {
+        for mark in &app.rail.marks {
+            // Half a column is as fine as characters go.
+            let halves = (mark.wide * 2.0).round() as usize;
+            let (half, whole) = if mark.lit() > 0.5 { ("╺", "━") } else { ("╶", "─") };
+            let said = format!("{}{}", half.repeat(halves % 2), whole.repeat(halves / 2));
+            put(buf, right - columns(&said) as u16, chat.y + mark.at as u16, &said, tone(mark));
+        }
     }
     if let Some(n) = over.filter(|_| app.rested + REST <= Instant::now()) {
-        preview(buf, chat, right.saturating_sub(7), first + n as u16, marks[n], app);
+        let (row, messages) = app.rail.rows[n.min(app.rail.rows.len() - 1)];
+        preview(buf, chat, right.saturating_sub(7), chat.y + row, messages, app);
     }
 }
 
@@ -1332,11 +1355,11 @@ mod tests {
         assert!(row.contains("turbo") && !row.contains('▂') && !row.contains('█'), "{rows:#?}");
     }
 
-    /// The rows of the chat alone: the pill under it goes on moving.
+    /// The rows of the chat alone: the pill under it and the rail beside it go on moving.
     fn page(app: &mut App, h: u16) -> Vec<String> {
         let mut rows = seen(app, 100, h);
         rows.truncate(app.area.bottom() as usize);
-        rows
+        rows.iter().map(|r| r.chars().take(app.area.right() as usize).collect::<String>().trim_end().to_string()).collect()
     }
 
     #[test]

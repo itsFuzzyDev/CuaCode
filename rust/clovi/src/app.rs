@@ -30,6 +30,7 @@ use crate::icons;
 use crate::keys::{self, Action, Keymap};
 use crate::menu::{self, About, Item, Kind, Menu, Recent};
 use crate::pill::{Pill, Speed};
+use crate::rail::Rail;
 use crate::theme;
 use crate::update::{self, Built, Restore, Running, Step};
 
@@ -135,6 +136,10 @@ pub struct App {
     pub rested: Instant,
     /// The rail mark pressed last and which of its messages that was.
     pub railed: Option<(usize, usize)>,
+    pub rail: Rail,
+    pub strips: icons::Strips,
+    /// How big a cell is in pixels, where the terminal says so.
+    pub cell: Option<(u16, u16)>,
     pub flash: Option<(String, Instant)>,
     /// What was just copied by its button, which says so until then.
     pub copied: Option<(Option<usize>, Instant)>,
@@ -234,6 +239,9 @@ impl App {
             hover: None,
             rested: now,
             railed: None,
+            rail: Rail::default(),
+            strips: icons::Strips::default(),
+            cell: None,
             flash: None,
             copied: None,
             over: None,
@@ -599,6 +607,7 @@ impl App {
             || self.after.as_ref().is_some_and(|a| a.pill == Pill::Done && a.since.elapsed() < Duration::from_secs(3))
             || self.menu.as_ref().is_some_and(|m| m.dial)
             || matches!(self.update, Some(Step::Building | Step::Installing))
+            || self.rail.moving
             || self.greeting()
             || self.calling().is_some()
     }
@@ -1535,8 +1544,7 @@ impl App {
             Hit::Send if self.draft.is_empty() && self.running() => self.stop(),
             Hit::Send => self.send(),
             Hit::Rail(n) => {
-                let marks = crate::rail::marks(self.chat.asks.len(), self.area.height as usize);
-                let Some(&(from, until)) = marks.get(n) else { return };
+                let Some(&(_, (from, until))) = self.rail.rows.get(n) else { return };
                 // Again on the same mark is the next of the messages that share it.
                 let ask = match self.railed {
                     Some((mark, ask)) if mark == n && ask + 1 < until => ask + 1,
