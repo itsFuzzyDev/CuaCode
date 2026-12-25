@@ -79,6 +79,38 @@ def test_how_full_a_reopened_chat_is():
     assert said([{"t": "user", "ts": at(1), "text": "hi"}]) == {}
 
 
+def test_a_compacted_history_claims_nothing_for_the_turn_whose_records_are_gone():
+    records = [
+        {"t": "user", "ts": at(0), "text": "first"},
+        {"t": "assistant", "ts": at(4), "content": "a", "u": {"out": 30}},
+        {"t": "compact", "ts": at(12), "text": "State now: the work so far"},
+        {"t": "assistant", "ts": at(15), "content": "after", "u": {"out": 5}},
+        {"t": "user", "ts": at(20), "text": "second"},
+        {"t": "assistant", "ts": at(24), "content": "b", "u": {"out": 12}},
+        {"t": "end", "ts": at(25), "how": "done"},
+    ]
+    got = replayed(records)
+    ends = [d for d in got if d["state"] == "turn_end"]
+    assert ends == [{"state": "turn_end", "how": "done", "secs": 5.0, "tokens": 12}], ends
+    assert {"state": "notice", "token": "Earlier messages were compacted"} in got
+
+
+def test_a_peer_message_reopens_without_the_tag_the_model_reads():
+    tagged = ('<peer_message from="agent-a" session="s1" cwd="/work" sent="2026-01-01T00:00:04+00:00">\n'
+              'please check the build\nand report back\n</peer_message>')
+    records = [
+        {"t": "peer", "ts": at(0), "from": "agent-a", "from_name": "builder",
+         "from_cwd": "/work", "text": tagged},
+        {"t": "peer", "ts": at(1), "from": "agent-b", "from_name": "tester",
+         "from_cwd": "/work", "text": "plain words from a mid-turn message"},
+    ]
+    got = [d for d in replayed(records) if d["state"] == "peer"]
+    assert got == [
+        {"state": "peer", "token": "Message from builder\nplease check the build\nand report back"},
+        {"state": "peer", "token": "Message from tester\nplain words from a mid-turn message"},
+    ], got
+
+
 def test_the_file_menu_lists_what_git_would():
     root = Path(tempfile.mkdtemp(prefix="find-"))
     for name in ("top.py", "src/deep/a.rs", "out/built", "new file"):

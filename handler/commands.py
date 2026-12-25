@@ -12,7 +12,7 @@ The split that makes this readable is the other half of the change: a handler
 does the wire half (read the envelope, reply to it) and `handler/worker.py` does
 the conversation half. Nothing here owns a turn, and nothing there knows an id.
 """
-import os, subprocess, sys, threading, time
+import os, re, subprocess, sys, threading, time
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
@@ -92,6 +92,17 @@ def fs_listing(root: str, sub: str = "") -> dict:
     return {"dir": rel, "entries": entries[:200]}
 
 
+_PEER_BLOCK = re.compile(r"^\s*<peer_message\b[^>]*>\n?(.*?)\n?</peer_message>\s*$", re.S)
+
+
+def _peer_text(text: str) -> str:
+    """What the peer said, without the tag the model reads it inside. A peer that
+    started a turn is recorded as the rendered block; one that arrived mid-turn is
+    recorded as the words alone, and older records can be either."""
+    m = _PEER_BLOCK.match(text)
+    return m.group(1) if m else text
+
+
 def replay(w, env):
     """Re-send a reopened conversation as the same events the live run sent, so a
     frontend redraws it with the code it already has. Nothing here carries a
@@ -123,10 +134,13 @@ def replay(w, env):
             if turn: turn["how"] = r.get("how") or ""
             close()
         elif t == "compact":
+            # The records this replaced are gone, the first turn's ending included, so a
+            # later turn must not be charged for its time or tokens.
+            turn = None
             w.ipc.reply(env, "token", {"state": "notice", "token": "Earlier messages were compacted"})
         elif t == "peer":
             w.ipc.reply(env, "token", {"state": "peer", "token":
-                "Message from %s\n%s" % (r.get("from_name") or "?", r.get("text") or "")})
+                "Message from %s\n%s" % (r.get("from_name") or "?", _peer_text(r.get("text") or ""))})
         elif t == "user" and r.get("said"):
             for m in r["said"]:
                 w.ipc.reply(env, "token", {"state": "user", "token": m.get("text") or "", "mid": True,
@@ -251,14 +265,20 @@ def _background(w, env):
     w.ipc.reply(env, "status", {"state": "background_ack"})
 
 
+def _jobs(state: str = "all") -> list:
+    # Whether the model has heard that it finished, for a frontend about to close the
+    # worker: a result nobody has read goes with it.
+    return [{**j.brief(), "reported": j.reported} for j in JOBS.list(state)]
+
+
 def _background_list(w, env):
-    w.ipc.reply(env, "jobs", {"jobs": [j.brief() for j in JOBS.list(env.data.get("state") or "all")]})
+    w.ipc.reply(env, "jobs", {"jobs": _jobs(env.data.get("state") or "all")})
 
 
 def _background_kill(w, env):
     jid = env.data.get("job", "")
     w.ipc.reply(env, "jobs", {"killed": JOBS.kill(jid), "job": jid,
-                              "jobs": [j.brief() for j in JOBS.list()]})
+                              "jobs": _jobs()})
 
 
 def _permission_mode(w, env):

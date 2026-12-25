@@ -10,6 +10,7 @@
 //! and draw nothing until it answers, and `cuacode doctor` runs it on the spot
 //! and prints the whole of what it found.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -24,6 +25,10 @@ pub const COMMIT: &str = env!("CUACODE_COMMIT");
 /// Long enough for a fetch over a slow line, short enough that a frontend's
 /// thread is never left holding a question nobody will answer.
 const LIMIT: Duration = Duration::from_secs(8);
+
+/// What ssh is allowed to do when neither the environment nor the checkout chose
+/// a command for it: fail rather than ask on /dev/tty, over the running screen.
+const SSH_GUARD: &str = "ssh -oBatchMode=yes -oConnectTimeout=10";
 
 /// What origin said, in the three shapes a screen can act on.
 #[derive(Clone, Debug, PartialEq)]
@@ -197,8 +202,8 @@ fn above(from: &Path) -> Option<PathBuf> {
 /// git puts the useful sentence last and the rest of a failed command is context
 /// nobody reads on one line.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .args(args)
+    let mut cmd = Command::new("git");
+    cmd.args(args)
         .current_dir(dir)
         // A repo that wants a password must fail rather than sit on a prompt no
         // one is looking at.
@@ -206,15 +211,37 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         // Nor sit on a line that went quiet halfway through a fetch.
         .env("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
         .env("GIT_HTTP_LOW_SPEED_TIME", "30")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
+        .stdin(Stdio::null());
+    let inherited = std::env::var_os("GIT_SSH_COMMAND");
+    if let Some(ssh) = ssh_command(dir, inherited.as_deref()) {
+        cmd.env("GIT_SSH_COMMAND", ssh);
+    }
+    let out = cmd.output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stderr);
         let why = text.trim().lines().last().unwrap_or("").to_string();
         return Err(if why.is_empty() { format!("git {} failed", args[0]) } else { why });
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The GIT_SSH_COMMAND this checkout should use, or None when the person already
+/// chose one in the environment or in core.sshCommand.
+fn ssh_command(dir: &Path, inherited: Option<&OsStr>) -> Option<&'static str> {
+    if inherited.is_some() || config_ssh_command(dir) {
+        return None;
+    }
+    Some(SSH_GUARD)
+}
+
+fn config_ssh_command(dir: &Path) -> bool {
+    let out = Command::new("git")
+        .args(["config", "--get", "core.sshCommand"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    matches!(out, Ok(out) if out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty())
 }
 
 #[cfg(test)]
@@ -318,6 +345,34 @@ mod tests {
             upstream(&checkout),
             Ok(("origin".to_string(), "main".to_string()))
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// ssh must fail rather than ask on the terminal, unless the person already
+    /// set a command of their own in the environment or in the checkout's config.
+    #[test]
+    fn ssh_is_batched_unless_the_person_chose_a_command() {
+        assert_eq!(ssh_command(Path::new("."), None), Some(SSH_GUARD));
+        assert_eq!(ssh_command(Path::new("."), Some(OsStr::new("ssh -i mykey"))), None);
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("cuacode-ssh-{stamp}"));
+        std::fs::create_dir_all(&base).unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&base)
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init", "-q", "."]);
+        assert_eq!(ssh_command(&base, None), Some(SSH_GUARD));
+        run(&["config", "core.sshCommand", "ssh -i /tmp/personalkey"]);
+        assert_eq!(ssh_command(&base, None), None);
         let _ = std::fs::remove_dir_all(&base);
     }
 

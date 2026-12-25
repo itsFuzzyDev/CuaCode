@@ -20,6 +20,9 @@ const GRAY: Rgb = (0x92, 0x92, 0x92);
 const FAINT: Rgb = (0x66, 0x66, 0x66);
 const LINE: Rgb = (0x44, 0x44, 0x44);
 const AMBER: Rgb = (0xf2, 0xb1, 0x4a);
+/// The two ends of the effort dial's lit bars. Half way between them is amber.
+const SLOPE_LOW: Rgb = (0x7a, 0x62, 0x38);
+const SLOPE_HIGH: Rgb = (0xff, 0xe6, 0xb8);
 
 pub fn page() -> Color {
     tone(PAGE)
@@ -67,6 +70,14 @@ pub fn marked() -> Color {
 }
 pub fn amber() -> Color {
     tone(AMBER)
+}
+/// A lit cell of the effort dial, by its place on the whole slope from 0 at the low end
+/// to 1 at the top: dim gold, amber at the middle, then a pale gold.
+pub fn slope(at: f32) -> Color {
+    let at = at.clamp(0.0, 1.0);
+    let (from, to, along) = if at < 0.5 { (SLOPE_LOW, AMBER, at * 2.0) } else { (AMBER, SLOPE_HIGH, at * 2.0 - 1.0) };
+    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * along).round() as u8;
+    tone((mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2)))
 }
 pub fn green() -> Color {
     tone((0x7f, 0xd8, 0x8f))
@@ -143,6 +154,16 @@ fn nearest(r: u8, g: u8, b: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_slope_runs_from_dim_gold_through_amber_to_pale_gold() {
+        assert_eq!(slope(0.0), Color::Rgb(0x7a, 0x62, 0x38));
+        assert_eq!(slope(0.5), Color::Rgb(0xf2, 0xb1, 0x4a));
+        assert_eq!(slope(1.0), Color::Rgb(0xff, 0xe6, 0xb8));
+        // Half way to the middle is half way between its two colours.
+        assert_eq!(slope(0.25), Color::Rgb(0xb6, 0x8a, 0x41));
+        assert_eq!(slope(1.5), Color::Rgb(0xff, 0xe6, 0xb8));
+    }
 
     #[test]
     fn the_nearest_of_256_is_a_gray_for_a_gray() {

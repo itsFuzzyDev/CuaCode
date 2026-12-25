@@ -476,6 +476,8 @@ def _rate(phase: str, think_chars: int, reply_chars: int,
             "thought": context.tokens_for_chars(think_chars),
             "tps": round(tokens / secs, 1) if secs >= 0.2 else 0.0}
 
+_NO_EMIT = object()
+
 def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settings: dict = None,
              system="", cancelled=None, ask=None, auto=None, allow: list = None, extra: dict = None,
              provider_obj=None, detach=None, steer=None, peer_sid=None):
@@ -485,6 +487,22 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
     after the results. peer_sid is the session whose mailbox the round seam drains, so a message from
     another agent is handed over as soon as a round ends rather than when the turn does.
     """
+    # A nested run (subagent, digest, decider, summarizer) shares this ctx and replaces
+    # emit with its own outbox. Put back what was here before, every way out: the parent's
+    # next fold sends its done to whichever emit it finds, and a stale one loses it.
+    ctx = ctx if isinstance(ctx, dict) else {}
+    previous = ctx.get("emit", _NO_EMIT)
+    try:
+        yield from _generate(API_KEY, ctx, messages, settings, system, cancelled, ask, auto,
+                             allow, extra, provider_obj, detach, steer, peer_sid)
+    finally:
+        if previous is _NO_EMIT: ctx.pop("emit", None)
+        else: ctx["emit"] = previous
+
+def _generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settings: dict = None,
+              system="", cancelled=None, ask=None, auto=None, allow: list = None, extra: dict = None,
+              provider_obj=None, detach=None, steer=None, peer_sid=None):
+    """generate()'s body: the loop itself, with ctx["emit"] pointing at its own outbox."""
     from handler import config           # imported late: config imports providers
     settings = settings or {}
     # Default here, not in the signature: the list is appended to and truncated

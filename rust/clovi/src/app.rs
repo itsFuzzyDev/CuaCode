@@ -174,6 +174,17 @@ pub struct App {
     pub born: Instant,
 }
 
+/// Whether the worker's job list means it is still working: a running job, or one that
+/// finished and has not yet been reported to the model. A list without `reported` is
+/// from an older worker and counts only the running ones.
+fn jobs_busy(data: &Value) -> bool {
+    data["jobs"].as_array().is_some_and(|jobs| jobs.iter().any(|j| {
+        matches!(j["state"].as_str(), Some("running" | "killing"))
+            || (matches!(j["state"].as_str(), Some("done" | "error"))
+                && j.get("reported").and_then(Value::as_bool) == Some(false))
+    }))
+}
+
 impl App {
     pub fn new(sess: Option<Session>) -> App {
         let now = Instant::now();
@@ -425,8 +436,7 @@ impl App {
             return;
         }
         if ev.env.kind == "jobs" && matches!(self.update, Some(Step::Ready(_))) {
-            let busy = |j: &Value| matches!(j["state"].as_str(), Some("running" | "killing"));
-            if !ev.env.data["jobs"].as_array().is_some_and(|jobs| jobs.iter().any(busy)) && self.at_rest() {
+            if !jobs_busy(&ev.env.data) && self.at_rest() {
                 self.go_on();
             }
             return;
@@ -959,6 +969,11 @@ impl App {
     pub fn paste(&mut self, text: &str) {
         self.since_key = Instant::now();
         if let Some(menu) = self.menu.as_mut().filter(|m| m.anchor.is_none()) {
+            if menu.kind == Kind::Efforts {
+                // Nothing is searched here, so pasted letters are only a jump.
+                text.chars().find(|c| c.is_alphabetic()).into_iter().for_each(|c| menu.jump(c));
+                return;
+            }
             let typed = format!("{}{}", menu.typed, text.lines().next().unwrap_or(""));
             menu.filter(&typed, &self.recent);
             self.ask_rows();
@@ -1077,14 +1092,22 @@ impl App {
     fn menu_key(&mut self, k: KeyEvent) -> bool {
         let Some(menu) = &mut self.menu else { return false };
         let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::SHIFT);
+        // The effort picker is a ladder of levels, not a list to search. On the dial up
+        // climbs toward max; on the plain list up is the row above, toward off.
+        let effort = menu.kind == Kind::Efforts;
+        let dial = menu.dial;
         match k.code {
             KeyCode::Esc => self.close_menu(),
+            KeyCode::Up if plain && effort => menu.move_by(if dial { 1 } else { -1 }),
+            KeyCode::Down if plain && effort => menu.move_by(if dial { -1 } else { 1 }),
+            KeyCode::Left if plain && effort => menu.move_by(-1),
+            KeyCode::Right if plain && effort => menu.move_by(1),
             KeyCode::Up if plain => menu.step(-1),
             KeyCode::Down if plain => menu.step(1),
             KeyCode::Enter if plain => self.choose(true),
             KeyCode::Tab => self.choose(false),
             _ if menu.anchor.is_some() => return false,
-            KeyCode::Backspace => {
+            KeyCode::Backspace if !effort => {
                 let mut typed = menu.typed.clone();
                 typed.pop();
                 // A folder is left whole, the way it was entered.
@@ -1094,6 +1117,7 @@ impl App {
                 menu.filter(&typed, &self.recent);
                 self.ask_rows();
             }
+            KeyCode::Char(c) if effort && (plain || altgr(k) || k.modifiers == KeyModifiers::SHIFT) => menu.jump(c),
             KeyCode::Char(c) if plain || altgr(k) || k.modifiers == KeyModifiers::SHIFT => {
                 let typed = format!("{}{c}", menu.typed);
                 menu.filter(&typed, &self.recent);
@@ -1320,7 +1344,15 @@ impl App {
         } else if let Some(ask) = &mut self.prompt {
             ask.scroll = ask.scroll.saturating_add_signed(by.into());
         } else if matches!(self.hit(at), Some(Hit::Row(_) | Hit::List)) {
-            self.menu.iter_mut().for_each(|m| m.step(by.signum().into()));
+            self.menu.iter_mut().for_each(|m| {
+                let by = isize::from(by.signum());
+                if m.kind == Kind::Efforts {
+                    // The wheel climbs the dial: up is more. It stops at both ends.
+                    m.move_by(if m.dial { -by } else { by });
+                } else {
+                    m.step(by);
+                }
+            });
         } else {
             self.scroll(by.into());
         }
@@ -1648,4 +1680,21 @@ fn as_typed(ask: &mut Ask, data: &Value) {
         *mark = Span::styled("$ ", Style::new().fg(theme::gray()));
     }
     ask.body.splice(..named, lines);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finished_job_the_model_has_not_been_told_about_keeps_an_update_waiting() {
+        assert!(jobs_busy(&json!({ "jobs": [{ "state": "done", "reported": false }] })));
+        assert!(jobs_busy(&json!({ "jobs": [{ "state": "error", "reported": false }] })));
+        assert!(jobs_busy(&json!({ "jobs": [{ "state": "running", "reported": false }] })));
+        assert!(jobs_busy(&json!({ "jobs": [{ "state": "killing" }] })));
+        assert!(!jobs_busy(&json!({ "jobs": [{ "state": "done", "reported": true }] })));
+        assert!(!jobs_busy(&json!({ "jobs": [{ "state": "done" }] })), "no reported key means not busy");
+        assert!(!jobs_busy(&json!({ "jobs": [] })));
+        assert!(!jobs_busy(&json!({})));
+    }
 }

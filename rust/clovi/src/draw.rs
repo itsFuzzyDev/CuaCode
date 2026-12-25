@@ -19,7 +19,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use crate::app::{App, Hit, Place, REST, SPIN_EVERY, number};
 use crate::chat::{Look, Part};
 use crate::icons;
-use crate::menu::{Item, Kind, Menu, ROWS};
+use crate::menu::{EFFORTS, Item, Kind, Menu, ROWS};
 use crate::update::Step;
 use crate::pill::{self, Pill, dots};
 use crate::rail;
@@ -121,8 +121,14 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
             None if room >= rows + 5 => 5,
             None => 2,
         };
-        let height = (rows + extra).min(room);
-        m.fit(height.saturating_sub(extra));
+        m.dial = false;
+        let height = if let Some(plan) = dial_plan(m, across.width, room) {
+            m.dial = true;
+            plan.height
+        } else {
+            (rows + extra).min(room)
+        };
+        m.fit(if m.dial { rows } else { height.saturating_sub(extra) });
         (take(&mut below, height as u16), extra)
     });
 
@@ -514,6 +520,36 @@ impl Panel {
 
 // ---- lists
 
+/// The effort picker drawn as a dial: each level is one section of a slope rising from
+/// left to right, lit up to the level being chosen.
+struct DialPlan {
+    /// Columns in each section.
+    col: usize,
+    /// Rows the picker takes, title and keys included.
+    height: usize,
+}
+
+/// How the effort picker lays itself out as a dial in this much width and room, or `None`
+/// for the plain list: each section needs 9 to 11 columns with a blank column between
+/// them, and the body needs six rows beside the title and the keys.
+fn dial_plan(menu: &Menu, width: u16, room: usize) -> Option<DialPlan> {
+    if menu.kind != Kind::Efforts || menu.anchor.is_some() || menu.shown.is_empty() {
+        return None;
+    }
+    let inside = width.saturating_sub(2 * PAD) as usize;
+    let sections = menu.shown.len();
+    let col = (9..=11).rev().find(|&w| sections * w + (sections - 1) <= inside)?;
+    let hint = menu.chosen().map_or("", |item| item.hint.as_str());
+    let lines = if hint.is_empty() { 0 } else { wrap_text(hint, inside).len() };
+    // Three rows of bars, the names, the sentence and a blank row above the keys.
+    let least = 7 + lines.max(1);
+    if room < least {
+        return None;
+    }
+    let full = 10 + lines;
+    Some(DialPlan { col, height: room.min(full) })
+}
+
 /// A list. Under a word being typed it is only its rows, in line with that word; a picker
 /// also says what it is choosing and which keys do it.
 fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: bool, hits: &mut Vec<(Rect, Hit)>) {
@@ -523,6 +559,10 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     Clear.render(at, buf);
     buf.set_style(at, Style::new().bg(theme::page()));
     hits.push((at, Hit::List));
+    if let Some(plan) = dial_plan(menu, at.width, at.height as usize) {
+        dial_rows(buf, at, menu, &plan, hits);
+        return;
+    }
     let picker = menu.anchor.is_none();
     let edge = at.x + PAD;
     let room = at.width.saturating_sub(2 * PAD) as usize;
@@ -590,9 +630,75 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
             put(buf, x + 1, y, "✔", theme::green());
         }
         if hints {
-            put(buf, hint, y, &dots(&item.hint, (at.right() - PAD).saturating_sub(hint) as usize), if on { theme::text() } else { theme::gray() });
+            let shown = dots(&item.hint, (at.right() - PAD).saturating_sub(hint) as usize);
+            put(buf, hint, y, &shown, if on { theme::text() } else { theme::gray() });
+            if menu.kind == Kind::Config && item.value == "effort" {
+                meter(buf, hint + columns(&shown) as u16 + 1, y, &item.hint);
+            }
         }
         hits.push((Rect { y, height: 1, ..at }, Hit::Row(n)));
+    }
+}
+
+/// The effort picker as a dial. Every section, its bars and its name together, is one
+/// row as far as the pointer is concerned.
+fn dial_rows(buf: &mut Buffer, at: Rect, menu: &Menu, plan: &DialPlan, hits: &mut Vec<(Rect, Hit)>) {
+    let edge = at.x + PAD;
+    let room = at.width.saturating_sub(2 * PAD) as usize;
+    let hint = menu.chosen().map_or("", |item| item.hint.as_str());
+    let said = if hint.is_empty() { Vec::new() } else { wrap_text(hint, room) };
+    let full = at.height as usize >= 10 + said.len();
+    buf.set_stringn(edge, if full { at.y + 1 } else { at.y }, "How hard should it think?", room, bold(theme::bright()));
+    if full {
+        put(buf, at.x, at.y, &"\u{2500}".repeat(at.width as usize), theme::line());
+    }
+    let (col, n) = (plan.col, menu.shown.len());
+    let wide = n * col + (n - 1);
+    let x0 = at.x + at.width.saturating_sub(wide as u16) / 2;
+    let bars = if full { at.y + 3 } else { at.y + 1 };
+    const EIGHTHS: [char; 8] = ['\u{2581}', '\u{2582}', '\u{2583}', '\u{2584}', '\u{2585}', '\u{2586}', '\u{2587}', '\u{2588}'];
+    let total = n * col;
+    for cell in 0..total {
+        let (section, within) = (cell / col, cell % col);
+        let x = x0 + (section * (col + 1) + within) as u16;
+        // From 1 eighth at the low end to 24, three rows of 8, at the high end.
+        let high = (1.0 + 23.0 * cell as f32 / (total - 1) as f32).round() as usize;
+        let colour = if section <= menu.at { theme::slope(cell as f32 / (total - 1) as f32) } else { theme::band() };
+        for (r, level) in [high.checked_sub(16), high.checked_sub(8), Some(high)].into_iter().enumerate() {
+            let Some(level) = level.map(|eighth| eighth.min(8)).filter(|&eighth| eighth > 0) else { continue };
+            put(buf, x, bars + r as u16, &EIGHTHS[level - 1].to_string(), colour);
+        }
+    }
+    let names = bars + 3;
+    for k in 0..n {
+        let Some(item) = menu.item(k) else { continue };
+        let sx = x0 + (k * (col + 1)) as u16;
+        let name = dots(&item.label, col.saturating_sub(if item.now { 2 } else { 0 }));
+        let pad = col.saturating_sub(columns(&name)) / 2;
+        let style = if k == menu.at { bold(theme::bright()) } else { Style::new().fg(theme::gray()) };
+        let x = buf.set_stringn(sx + pad as u16, names, &name, col, style).0;
+        if item.now {
+            put(buf, x + 1, names, "\u{2714}", theme::green());
+        }
+        hits.push((Rect { x: sx, y: bars, width: col as u16, height: 4 }, Hit::Row(k)));
+    }
+    let first = at.bottom() - 2 - said.len() as u16;
+    for (line, y) in said.iter().zip(first..) {
+        put(buf, edge, y, line, theme::text());
+    }
+    let keys = "\u{2190} \u{2192} to change, enter to set, esc to close";
+    put(buf, edge, at.bottom() - 1, &dots(keys, room), theme::gray());
+}
+
+/// A small effort meter after the word in the settings: one bar for each level above
+/// off, lit up to the level in use. An unknown level has none.
+fn meter(buf: &mut Buffer, x: u16, y: u16, level: &str) {
+    let Some(lit) = EFFORTS.iter().position(|(name, _)| name.eq_ignore_ascii_case(level)) else { return };
+    const BARS: [&str; 4] = ["\u{2582}", "\u{2584}", "\u{2586}", "\u{2588}"];
+    for (k, bar) in BARS.iter().enumerate() {
+        // Each bar is coloured by where its level sits on the dial's slope.
+        let colour = if k < lit { theme::slope((k as f32 + 1.5) / 5.0) } else { theme::band() };
+        put(buf, x + k as u16, y, bar, colour);
     }
 }
 
@@ -940,6 +1046,207 @@ mod tests {
     fn click(app: &mut App, column: u16, row: u16) {
         mouse(app, MouseEventKind::Down(MouseButton::Left), column, row);
         mouse(app, MouseEventKind::Up(MouseButton::Left), column, row);
+    }
+
+    /// A screen with the worker's effort ladder, with the picker open from `/effort`.
+    fn effort_picker() -> App {
+        let mut app = working();
+        let all = json!({ "commands": [{ "name": "effort", "description": "How hard it thinks", "choices": ["off", "low", "medium", "high", "max"] }] });
+        feed(&mut app, "commands", all);
+        "/effort".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        app
+    }
+
+    fn chosen(app: &App) -> String {
+        app.menu.as_ref().unwrap().chosen().unwrap().value.clone()
+    }
+
+    /// The screen with every cell's symbol, colour and whether it is bold, for the tests
+    /// that check the paint.
+    fn painted(app: &mut App, w: u16, h: u16) -> Vec<Vec<(String, Color, bool)>> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, app)).unwrap();
+        term.backend().buffer().content.chunks(w as usize).map(|row| row.iter().map(|c| (c.symbol().to_string(), c.fg, c.modifier.contains(Modifier::BOLD))).collect()).collect()
+    }
+
+    #[test]
+    fn the_effort_picker_is_a_dial_and_right_then_enter_sets_the_next_level() {
+        let mut app = effort_picker();
+        let rows = seen(&mut app, 100, 40);
+        println!("{}", rows.join("\n"));
+        let at = |rows: &[String], what: &str| rows.iter().position(|r| r.contains(what)).unwrap_or_else(|| panic!("{what} {rows:#?}"));
+        assert!(rows.iter().any(|r| r.contains("How hard should it think?")), "{rows:#?}");
+        let top = at(&rows, "▁");
+        // Three rows of bars over the names, each with a full-height column.
+        for row in &rows[top..top + 3] {
+            assert!(row.contains('█'), "{rows:#?}");
+        }
+        let names = &rows[top + 3];
+        // Each name is centred under its 11-column section: off, low, medium, high and max
+        // start at columns 24, 36, 46, 59 and 72, with a blank column between the sections.
+        for (name, x) in [("off", 24), ("low", 36), ("medium", 46), ("high", 59), ("max", 72)] {
+            let column = names[..names.find(name).unwrap_or_else(|| panic!("{name} {names:?}"))].chars().count();
+            assert_eq!(column, x, "{names:?}");
+        }
+        assert!(names.contains("high ✔"), "{names:?}");
+        assert!(!names.contains("max ✔"), "{names:?}");
+        assert!(rows.iter().any(|r| r.contains("Thinks hard before it answers. Slower, and uses more tokens.")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("← → to change, enter to set, esc to close")), "{rows:#?}");
+        // In use is high: its section is lit, amber at the middle of the slope, and max
+        // above it is still the resting band.
+        let screen = painted(&mut app, 100, 40);
+        let fg = |x: usize, y: usize| screen[y][x].1;
+        let amber = Color::Rgb(0xf2, 0xb1, 0x4a);
+        let band = Color::Rgb(0x33, 0x33, 0x33);
+        assert_eq!(screen[top + 2][20].0, "▁");
+        assert_eq!(fg(20, top + 2), Color::Rgb(0x7a, 0x62, 0x38), "the low end is dim gold");
+        assert_eq!(fg(49, top + 2), amber, "the middle of the slope is amber");
+        assert_eq!(fg(78, top + 2), band, "above the chosen level is unlit");
+        // The chosen name is bold and bright, the others gray, and the green check is on
+        // the level in use.
+        assert_eq!(fg(59, top + 3), Color::Rgb(0xff, 0xff, 0xff));
+        assert!(screen[top + 3][59].2, "the chosen name is bold");
+        assert_eq!(fg(24, top + 3), Color::Rgb(0x92, 0x92, 0x92));
+        assert!(!screen[top + 3][24].2);
+        assert_eq!(screen[top + 3][64], ("✔".into(), Color::Rgb(0x7f, 0xd8, 0x8f), false));
+        // Right climbs to max: the whole slope lights and the top end is pale gold.
+        app.key(KeyCode::Right.into());
+        assert_eq!(chosen(&app), "max");
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("Thinks as much as the model can. The slowest, and uses the most tokens.")), "{rows:#?}");
+        let screen = painted(&mut app, 100, 40);
+        assert_eq!(screen[top + 2][78].1, Color::Rgb(0xff, 0xe6, 0xb8), "the top end is pale gold");
+        assert_eq!(screen[top + 2][49].1, amber, "amber stays in the middle");
+        // Max is now the chosen name, and high keeps the check as the level still in use.
+        assert_eq!(screen[top + 3][72].1, Color::Rgb(0xff, 0xff, 0xff));
+        assert!(screen[top + 3][72].2);
+        assert_eq!(screen[top + 3][59].1, Color::Rgb(0x92, 0x92, 0x92));
+        assert!(!screen[top + 3][59].2);
+        assert_eq!(screen[top + 3][64].0, "✔");
+        // Enter sets it and the picker closes.
+        app.key(KeyCode::Enter.into());
+        assert!(app.menu.is_none());
+        assert!(matches!(app.log.rows.last(), Some(Row::Notice { .. })), "it tried to set max: {:#?}", app.log.rows.last());
+    }
+
+    #[test]
+    fn the_effort_dial_stops_at_both_ends_and_a_letter_jumps_to_its_level() {
+        let mut app = effort_picker();
+        let rows = seen(&mut app, 100, 40);
+        let top = rows.iter().position(|r| r.contains("▁")).unwrap() as u16;
+        // It opens on high. Right reaches max and stays there.
+        assert_eq!(chosen(&app), "high");
+        app.key(KeyCode::Right.into());
+        assert_eq!(chosen(&app), "max");
+        app.key(KeyCode::Right.into());
+        assert_eq!(chosen(&app), "max");
+        // Up is more on the dial and stops at max too; down is less.
+        app.key(KeyCode::Up.into());
+        assert_eq!(chosen(&app), "max");
+        app.key(KeyCode::Down.into());
+        assert_eq!(chosen(&app), "high");
+        // Left walks down to off and stays there; down stops there as well.
+        for _ in 0..6 {
+            app.key(KeyCode::Left.into());
+        }
+        assert_eq!(chosen(&app), "off");
+        app.key(KeyCode::Down.into());
+        assert_eq!(chosen(&app), "off");
+        // A letter jumps to the first level starting with it, and nothing is filtered out.
+        app.key(KeyCode::Char('m').into());
+        assert_eq!(chosen(&app), "medium");
+        assert_eq!(app.menu.as_ref().unwrap().shown.len(), 5);
+        app.key(KeyCode::Char('O').into());
+        assert_eq!(chosen(&app), "off");
+        // The wheel climbs too: up is more, down is less, and both stop at the ends.
+        mouse(&mut app, MouseEventKind::ScrollDown, 25, top);
+        assert_eq!(chosen(&app), "off");
+        mouse(&mut app, MouseEventKind::ScrollUp, 25, top);
+        assert_eq!(chosen(&app), "low");
+        mouse(&mut app, MouseEventKind::ScrollUp, 25, top);
+        assert_eq!(chosen(&app), "medium");
+    }
+
+    #[test]
+    fn a_narrow_or_short_window_gets_the_plain_effort_list() {
+        let mut app = effort_picker();
+        let rows = seen(&mut app, 50, 40);
+        assert!(rows.iter().any(|r| r.contains("Choose an effort")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("> high")), "{rows:#?}");
+        assert!(rows.iter().all(|r| !r.contains("How hard should it think?") && !r.contains('█') && !r.contains('▁')), "{rows:#?}");
+        // The plain list reads top down and stops at max.
+        app.key(KeyCode::Down.into());
+        assert_eq!(chosen(&app), "max");
+        app.key(KeyCode::Down.into());
+        assert_eq!(chosen(&app), "max");
+        // Too short for the bars beside the title and keys, the same list.
+        let mut short = effort_picker();
+        let rows = seen(&mut short, 100, 12);
+        assert!(rows.iter().any(|r| r.contains("Choose an effort")), "{rows:#?}");
+        assert!(rows.iter().all(|r| !r.contains("How hard should it think?") && !r.contains('█') && !r.contains('▁')), "{rows:#?}");
+        // 53 columns is the narrowest that fits five 9-column sections and their gaps.
+        let mut edge = effort_picker();
+        let rows = seen(&mut edge, 53, 40);
+        assert!(rows.iter().any(|r| r.contains("How hard should it think?")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("Thinks hard before it")), "{rows:#?}");
+        let mut under = effort_picker();
+        let rows = seen(&mut under, 52, 40);
+        assert!(rows.iter().any(|r| r.contains("Choose an effort")), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_point_or_click_on_an_effort_section_chooses_it() {
+        let mut app = effort_picker();
+        let rows = seen(&mut app, 100, 40);
+        let top = rows.iter().position(|r| r.contains("▁")).unwrap() as u16;
+        // Each section is one row from the top of its bars to its name.
+        let sections: Vec<Rect> = app.hits.iter().filter(|(_, h)| matches!(h, Hit::Row(_))).map(|(r, _)| *r).collect();
+        assert_eq!(sections.len(), 5);
+        for (k, r) in sections.iter().enumerate() {
+            assert_eq!((r.x, r.y, r.width, r.height), (20 + 12 * k as u16, top, 11, 4), "section {k}");
+        }
+        // Pointing at a section chooses it: the sentence under the dial says so.
+        let low = sections[1];
+        mouse(&mut app, MouseEventKind::Moved, low.x + 2, low.y + 3);
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("Thinks briefly. Good for quick questions and small edits.")), "{rows:#?}");
+        assert_eq!(chosen(&app), "low");
+        // A click on the name sets it, as does one on the bars.
+        click(&mut app, low.x + 2, low.y + 3);
+        assert!(app.menu.is_none());
+        assert!(matches!(app.log.rows.last(), Some(Row::Notice { .. })), "it tried to set low: {:#?}", app.log.rows.last());
+        let mut app = effort_picker();
+        let rows = seen(&mut app, 100, 40);
+        let top = rows.iter().position(|r| r.contains("▁")).unwrap() as u16;
+        assert!(app.hits.iter().any(|(r, h)| *h == Hit::Row(4) && r.contains(Position::new(74, top + 3))), "max's name is its own section");
+        click(&mut app, 74, top + 3);
+        assert!(app.menu.is_none());
+    }
+
+    #[test]
+    fn the_settings_meter_shows_the_effort_in_the_slopes_colours() {
+        let mut app = working();
+        "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        let rows = seen(&mut app, 100, 40);
+        println!("{}", rows.join("\n"));
+        let y = rows.iter().position(|r| r.contains("Effort")).unwrap_or_else(|| panic!("{rows:#?}"));
+        let x = rows[y].find("high ▂▄▆█").unwrap_or_else(|| panic!("{rows:#?}"));
+        let painted = painted(&mut app, 100, 40);
+        // The three bars up to high are lit from dim gold through amber; max is dark.
+        assert_eq!(painted[y][x + 5].1, theme::slope(1.5 / 5.0), "low");
+        assert_eq!(painted[y][x + 6].1, Color::Rgb(0xf2, 0xb1, 0x4a), "medium is amber");
+        assert_eq!(painted[y][x + 7].1, theme::slope(3.5 / 5.0), "high");
+        assert_eq!(painted[y][x + 8].1, theme::band(), "max is not reached");
+        // Nothing is shown for a level the ladder does not know.
+        let mut unknown = working();
+        unknown.still.effort = "turbo".into();
+        "/settings".chars().for_each(|c| unknown.key(KeyCode::Char(c).into()));
+        unknown.key(KeyCode::Enter.into());
+        let rows = seen(&mut unknown, 100, 40);
+        let row = rows.iter().find(|r| r.contains("Effort")).unwrap();
+        assert!(row.contains("turbo") && !row.contains('▂') && !row.contains('█'), "{rows:#?}");
     }
 
     #[test]

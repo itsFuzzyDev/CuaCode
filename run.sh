@@ -134,7 +134,7 @@ fi
 # needing one.
 sentinel="bin/.deps-ok"
 if [ ! -f "$sentinel" ] || [ requirements.txt -nt "$sentinel" ]; then
-    if ! "${CUACODE_PYTHON:-python3}" -c 'import openai' >/dev/null 2>&1; then
+    if ! "$(pick_python)" -c 'import openai' >/dev/null 2>&1; then
         ./install.sh || exit 1
     fi
     mkdir -p bin && touch "$sentinel"

@@ -354,6 +354,78 @@ check("...which is the difference between folding and not at a 50k trigger",
       as_text > 50_000 and compact.tokens(pictured) < 50_000,
       (compact.tokens(pictured), as_text))
 
+# 9. A nested run shares the parent's ctx, and must hand back the emit it found.
+#    A subagent, digest, decider or summarizer runs generate() with its parent's ctx.
+#    Once it left ctx["emit"] pointing at its own outbox, the parent's next fold sent
+#    its "done" there: the screen got "start" and stayed compacting for the rest of
+#    the turn.
+nested_events, outer_calls, in_nested = [], {"n": 0}, {"on": False}
+nested_sess = FakeSession()
+nested_msgs = ([{"role": "user", "content": "the original request: build the thing " * 40}]
+               + [m for i in range(40) for m in (
+                   {"role": "assistant", "content": "step %d: read and wrote a file %s" % (i, "x" * 200)},
+                   {"role": "tool", "tool_call_id": "c%d" % i, "content": "result %d %s" % (i, "y" * 200)})]
+               + [{"role": "user", "content": "now finish it"}])
+nested_sess.adopt(nested_msgs)
+nested_ctx = {"session": nested_sess}
+
+def opened_after_nested(p, provider, model, msgs, tools_, system, params):
+    if in_nested["on"]:
+        return ("ok", (iter([]), None))
+    outer_calls["n"] += 1
+    if outer_calls["n"] == 1:
+        # Stands in for the summarizer's subagent: a whole generate() on the same ctx,
+        # finishing normally before the parent is refused and folds.
+        in_nested["on"] = True
+        try:
+            for chunk in agent_main.generate(
+                    ctx=nested_ctx, messages=[{"role": "user", "content": "nested"}],
+                    settings={"provider": "openai", "model": "fake-1"},
+                    system="nested test", cancelled=lambda: False,
+                    provider_obj=FakeProvider(Window(window_chars=200_000))):
+                nested_events.append(chunk)
+        finally:
+            in_nested["on"] = False
+        return ("err", Exception("413 request too large"))
+    return ("ok", (iter([]), None))
+
+real_opened = agent_main._opened
+real_summarize, real_note = compact.summarize, compact.note
+agent_main._opened = opened_after_nested
+compact.summarize = lambda recs, ctx=None: {
+    "long": "the earlier work, in short: files were read and one was edited. " * 4,
+    "short": "files were read and one was edited.",
+    "topic": "a folded stretch", "use_when": "read before touching the earlier files"}
+compact.note = lambda prev, fresh, records, ctx=None: {"state": "the conversation now"}
+try:
+    nested_parent = list(agent_main.generate(
+        ctx=nested_ctx, messages=nested_msgs,
+        settings={"provider": "openai", "model": "fake-1"},
+        system="you are a test", cancelled=lambda: False,
+        provider_obj=FakeProvider(Window(window_chars=200_000))))
+finally:
+    agent_main._opened = real_opened
+    compact.summarize, compact.note = real_summarize, real_note
+
+check("the nested run finished", any(e.get("type") == "done" for e in nested_events), nested_events[-3:])
+stages = [e.get("stage") for e in nested_parent if e.get("type") == "compacting"]
+check("a fold after a nested run delivers its start", "start" in stages, stages)
+check("a fold after a nested run delivers its done", "done" in stages, stages)
+check("and the nested run gave the parent its emit back", "emit" not in nested_ctx, nested_ctx.get("emit"))
+
+# Every way out of the generator puts back the emit it found, including a caller
+# closing it early with a round budget still open.
+def earlier_emit(ev): pass
+closed_ctx = {"emit": earlier_emit}
+closed_gen = agent_main.generate(
+    ctx=closed_ctx, messages=[{"role": "user", "content": "hi"}],
+    settings={"provider": "openai", "model": "fake-1"},
+    system="you are a test", cancelled=lambda: False,
+    provider_obj=FakeProvider(Window(window_chars=200_000)))
+next(closed_gen)
+closed_gen.close()
+check("a generator closed early restores the previous emit", closed_ctx.get("emit") is earlier_emit, closed_ctx.get("emit"))
+
 print()
 if FAILS:
     print("FAILED: " + ", ".join(FAILS))

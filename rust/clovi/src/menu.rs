@@ -117,6 +117,8 @@ pub struct Menu {
     pub role: Option<&'static Role>,
     /// The folder a list of folders was asked for.
     pub asked: Option<String>,
+    /// Whether the effort picker was drawn as the dial the last time it was on screen.
+    pub dial: bool,
 }
 
 /// The most rows a list shows at once.
@@ -138,6 +140,7 @@ impl Menu {
             provider: String::new(),
             role: None,
             asked: None,
+            dial: false,
         }
     }
 
@@ -189,6 +192,25 @@ impl Menu {
     pub fn step(&mut self, by: isize) {
         if !self.shown.is_empty() {
             self.at = (self.at as isize + by).rem_euclid(self.shown.len() as isize) as usize;
+            self.keep_in_view();
+        }
+    }
+
+    /// Move by `by` rows and stop at either end rather than wrapping.
+    pub fn move_by(&mut self, by: isize) {
+        if !self.shown.is_empty() {
+            self.at = (self.at as isize + by).clamp(0, self.shown.len() as isize - 1) as usize;
+            self.keep_in_view();
+        }
+    }
+
+    /// Move to the first row whose name starts with this letter, whatever its case.
+    pub fn jump(&mut self, letter: char) {
+        let found = (0..self.shown.len()).find(|&n| {
+            self.item(n).and_then(|i| i.label.chars().next()).is_some_and(|first| first.eq_ignore_ascii_case(&letter))
+        });
+        if let Some(at) = found {
+            self.at = at;
             self.keep_in_view();
         }
     }
@@ -449,8 +471,23 @@ pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
     })
 }
 
+/// The effort levels from lowest to highest, each with what choosing it means. A level
+/// the worker names that is not here has nothing to say about it.
+pub const EFFORTS: [(&str, &str); 5] = [
+    ("off", "Answers right away, without thinking first."),
+    ("low", "Thinks briefly. Good for quick questions and small edits."),
+    ("medium", "Thinks a fair amount. A good middle for most work."),
+    ("high", "Thinks hard before it answers. Slower, and uses more tokens."),
+    ("max", "Thinks as much as the model can. The slowest, and uses the most tokens."),
+];
+
 pub fn efforts(all: &[String], now: &str) -> Vec<Item> {
-    all.iter().map(|e| Item::new(e, "", e).current(e.eq_ignore_ascii_case(now))).collect()
+    all.iter()
+        .map(|e| {
+            let said = EFFORTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(e)).map_or("", |(_, said)| *said);
+            Item::new(e, said, e).current(e.eq_ignore_ascii_case(now))
+        })
+        .collect()
 }
 
 pub fn permissions(now: &str) -> Vec<Item> {
@@ -682,6 +719,50 @@ mod tests {
         assert_eq!(marked(images.choices(Kind::Models, "ollama", models(), &helpers)), [row("sees", true)]);
         assert_eq!(marked(images.choices(Kind::Models, "openai", models(), &helpers)), [row("sees", false)]);
         assert_eq!(steps.choices(Kind::Models, "ollama", models(), &helpers).len(), 2);
+    }
+
+    #[test]
+    fn the_effort_rows_say_what_each_level_does() {
+        let all: Vec<String> = ["off", "low", "medium", "high", "max", "turbo"].map(String::from).to_vec();
+        let items = efforts(&all, "High");
+        let said: Vec<(&str, &str)> = items.iter().map(|i| (i.value.as_str(), i.hint.as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                ("off", "Answers right away, without thinking first."),
+                ("low", "Thinks briefly. Good for quick questions and small edits."),
+                ("medium", "Thinks a fair amount. A good middle for most work."),
+                ("high", "Thinks hard before it answers. Slower, and uses more tokens."),
+                ("max", "Thinks as much as the model can. The slowest, and uses the most tokens."),
+                ("turbo", ""),
+            ]
+        );
+        let used: Vec<&str> = items.iter().filter(|i| i.now).map(|i| i.value.as_str()).collect();
+        assert_eq!(used, ["high"]);
+    }
+
+    #[test]
+    fn effort_steps_stop_at_the_ends_and_a_letter_jumps_to_its_level() {
+        let all: Vec<String> = ["off", "low", "medium", "high", "max"].map(String::from).to_vec();
+        let mut menu = Menu::new(Kind::Efforts, None);
+        menu.fill(efforts(&all, "high"), &Recent::default());
+        assert_eq!(menu.at, 3);
+        menu.move_by(1);
+        assert_eq!(menu.at, 4);
+        menu.move_by(1);
+        assert_eq!(menu.at, 4);
+        menu.move_by(-9);
+        assert_eq!(menu.at, 0);
+        menu.move_by(-1);
+        assert_eq!(menu.at, 0);
+        menu.jump('m');
+        assert_eq!(menu.chosen().unwrap().value, "medium");
+        menu.jump('x');
+        assert_eq!(menu.chosen().unwrap().value, "medium");
+        menu.jump('M');
+        assert_eq!(menu.chosen().unwrap().value, "medium");
+        menu.jump('H');
+        assert_eq!(menu.chosen().unwrap().value, "high");
     }
 
     #[test]
