@@ -5,6 +5,7 @@ pub mod ask;
 pub mod call;
 pub mod ink;
 pub mod input;
+pub mod keys;
 pub mod launch;
 pub mod markdown;
 pub mod text;

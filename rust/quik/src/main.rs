@@ -69,7 +69,7 @@ use menu::{Item, Kind, Menu};
 use view::{ink, Drawn};
 
 use cuacode_term::Opened;
-use cuacode_term::ask::{ASK_AFTER, Ask, answered, needs_you};
+use cuacode_term::ask::{ASK_AFTER, Ask, Press, answered, needs_you};
 use cuacode_term::input::{altgr, paths_as_images};
 use cuacode_term::launch::{Start, flag, frame_size, opening_message, print_colours, print_frame_text, probe_keys, start_of};
 #[cfg(target_os = "windows")]
@@ -610,53 +610,11 @@ impl App {
         // held for the keyboard rather than folded into the transcript. The panel
         // carries what answering needs: the reason, the call, what it would do.
         if ev.env.kind == "permission" {
-            let name = ev.env.data.get("name").and_then(|v| v.as_str()).unwrap_or("?").to_string();
-            // A question the model asked arrives on this same envelope, carrying
-            // the question and the answers to pick between. A permission carries
-            // neither, so this is the whole of the difference the screen needs.
-            let question = ev.env.data.get("question").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let options: Vec<String> = ev
-                .env
-                .data
-                .get("options")
-                .and_then(|v| v.as_array())
-                .map(|rows| rows.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
-            let kind = ev.env.data.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            // No kind means an older worker; the question mark is the one field only
-            // a question carries, so it is the honest fallback.
-            let kind = if kind.is_empty() {
-                if ev.env.data.get("question").is_some() { "question".to_string() }
-                else { "permission".to_string() }
-            } else { kind };
-            let asked = Ask { id: ev.env.id.clone(), kind, name, question,
-                              detail: ev.env.data.get("detail").and_then(|v| v.as_str())
-                                  .unwrap_or("").to_string(),
-                              // Zero is the first option when there is one, and the
-                              // text row when there is not: rows() is options+1, so
-                              // picked 0 with no options is already past the list.
-                              options, picked: 0, typed: String::new(),
-                              n: ev.env.data.get("n").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
-                              of: ev.env.data.get("of").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
-                              scroll: 0, body: Vec::new() };
-            // A permission is the same panel with two answers and no list of its own:
-            // the rows are the decision, and the document behind them is what the
-            // decision is about. Refusing on a clipped line is refusing blind.
-            let asked = if asked.is_question() {
-                asked
-            } else {
-                let body = view::ask_body(&asked.name, &ev.env.data);
-                Ask {
-                    options: vec!["allow".to_string(), "refuse".to_string()],
-                    body,
-                    ..asked
-                }
-            };
             // Held rather than shown: the worker is blocked either way, and a panel
             // that takes the keyboard out of someone's hands mid-sentence is worse
             // than one that arrives a few seconds later. `raise_ask` puts it up once
             // the keyboard has been still for `ASK_AFTER`.
-            self.pending = Some(asked);
+            self.pending = Some(Ask::from_event(&ev));
             // The question has the keyboard, so a menu open under it would be a
             // list of things that cannot be chosen.
             self.menu = None;
@@ -1890,9 +1848,6 @@ impl App {
         // below eats a character that was typed.
         let gr = altgr(k);
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL) && !gr;
-        let alt = k.modifiers.contains(KeyModifiers::ALT) && !gr;
-        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
-        let cmd = k.modifiers.contains(KeyModifiers::SUPER);
         // Any key at all is someone at the keyboard, and the clock a held prompt
         // waits on is this one: 3 seconds after the last of them, not before.
         self.since_key = Instant::now();
@@ -1911,152 +1866,17 @@ impl App {
         // A question the worker is blocked on is answered before anything else: it
         // is the thing that cannot wait, and the panel beside it is only what the
         // answer needs.
-        if let Some(mut asked) = self.prompt.clone() {
-            // A question with options gets a panel and the keyboard: arrows move,
-            // enter takes what is under them, a key that is not navigation starts
-            // typing a custom answer instead. Picking from a list is the shortcut;
-            // nothing about it should stop you from saying what you actually mean.
-            //
-            // A permission keeps the y/n it always had. It is binary, it is urgent,
-            // and one keystroke is the right amount of ceremony for it.
-            let reply = if asked.is_question() {
-                match k.code {
-                    // Arrows only move among real choices. A question with no
-                    // options has no list, and swallowing up/down there just
-                    // removes keys from a text field for no reason.
-                    KeyCode::Up if asked.has_choices() && asked.typed.is_empty() => {
-                        asked.picked = asked.picked.saturating_sub(1);
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    KeyCode::Down if asked.has_choices() && asked.typed.is_empty() => {
-                        asked.picked = (asked.picked + 1).min(asked.rows() - 1);
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    // A new line in the answer, in the spellings a terminal
-                    // actually sends: shift-enter where it reports a shifted key,
-                    // alt-enter where it maps the key to `1b 0d`, and ctrl-j
-                    // everywhere, since raw mode makes 0x0A a key of its own.
-                    // Enter is the answer, so a break is only ever a modified
-                    // form -- and it is what makes a two-paragraph answer one.
-                    KeyCode::Enter if shift || alt => {
-                        if !asked.on_custom() {
-                            asked.picked = asked.options.len();
-                        }
-                        asked.typed.push('\n');
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    KeyCode::Char('j') if ctrl => {
-                        if !asked.on_custom() {
-                            asked.picked = asked.options.len();
-                        }
-                        asked.typed.push('\n');
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    KeyCode::Enter => {
-                        if asked.on_custom() {
-                            // The typed answer, or nothing worth sending.
-                            let said = asked.typed.trim().to_string();
-                            if said.is_empty() { return true; }
-                            Some(serde_json::json!({ "answer": said }))
-                        } else {
-                            Some(serde_json::json!({ "choice": asked.options[asked.picked] }))
-                        }
-                    }
-                    KeyCode::Esc if !asked.typed.is_empty() => {
-                        // Escape backs out of what was typed before it backs out of
-                        // the question: the first thing escape means is "undo that",
-                        // the second is "never mind".
-                        asked.typed.clear();
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    KeyCode::Esc => Some(serde_json::json!({ "answer": "" })),
-                    KeyCode::Backspace => {
-                        asked.typed.pop();
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    // A digit picks that option straight away, but only while the
-                    // list is what has the cursor: once someone is typing an answer
-                    // that happens to contain a number, the number is text.
-                    KeyCode::Char(c) if c.is_ascii_digit() && asked.typed.is_empty()
-                        && asked.has_choices() && !asked.on_custom() =>
-                    {
-                        let i = c.to_digit(10).unwrap_or(0) as usize;
-                        if i >= 1 && i <= asked.options.len() {
-                            self.prompt = Some(Ask { picked: i - 1, ..asked });
-                            return true;
-                        }
-                        return true;
-                    }
-                    KeyCode::Char(c) if !ctrl && !alt && !cmd => {
-                        // Any other character is the first character of a custom
-                        // answer, and from then on this is a text field.
-                        if !asked.on_custom() {
-                            asked.picked = asked.options.len();
-                        }
-                        asked.typed.push(c);
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    code => {
-                        self.scroll_opened(code);
-                        return true;
-                    }
+        if let Some(asked) = &mut self.prompt {
+            let body = match asked.key(k) {
+                Press::Held => return true,
+                Press::Other(code) => {
+                    self.scroll_opened(code);
+                    return true;
                 }
-            } else {
-                // The same list a question gets, with two answers and no free text:
-                // arrows move, a digit picks, enter takes what is under them. y and n
-                // stay because they are the muscle memory this had before it was a
-                // panel, and nothing about them is wrong.
-                match k.code {
-                    KeyCode::Up => {
-                        asked.picked = 0;
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    KeyCode::Down => {
-                        asked.picked = 1;
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    KeyCode::Char(c @ ('1' | '2')) if !ctrl && !alt => {
-                        asked.picked = usize::from(c == '2');
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    // The document behind the rows, the same keys a call's panel takes:
-                    // a diff cut off at the pane is the one thing a person deciding on a
-                    // write has to be able to reach.
-                    KeyCode::PageUp => {
-                        asked.scroll = asked.scroll.saturating_sub(10);
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    KeyCode::PageDown => {
-                        asked.scroll = asked.scroll.saturating_add(10);
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    KeyCode::Home => {
-                        asked.scroll = 0;
-                        self.prompt = Some(asked);
-                        return true;
-                    }
-                    KeyCode::Enter => Some(serde_json::json!({ "allow": asked.picked == 0 })),
-                    KeyCode::Char('y') => Some(serde_json::json!({ "allow": true })),
-                    KeyCode::Char('n') | KeyCode::Esc => Some(serde_json::json!({ "allow": false })),
-                    code => {
-                        self.scroll_opened(code);
-                        return true;
-                    }
-                }
+                Press::Answer(body) => body,
             };
-            if let (Some(sess), Some(body)) = (&mut self.sess, reply) {
+            let asked = asked.clone();
+            if let Some(sess) = &mut self.sess {
                 let _ = sess.reply(&asked.id, "permission", body);
             }
             // A question is said in the conversation's own voice, because it is gone
@@ -2065,12 +1885,7 @@ impl App {
             // result lands against it, so `· allowed file` under it was the same fact
             // twice, and in the one row of this transcript that has no mark to carry.
             if asked.is_question() {
-                let picked = if asked.on_custom() {
-                    asked.typed.trim().to_string()
-                } else {
-                    asked.options.get(asked.picked).cloned().unwrap_or_default()
-                };
-                self.say(format!("{} {}", asked.question, picked).trim().to_string());
+                self.say(format!("{} {}", asked.question, asked.answer()).trim().to_string());
             }
             // Both answers land here, which is why the mark comes down here too:
             // every way out of the prompt takes it down.
