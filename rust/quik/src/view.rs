@@ -1,10 +1,10 @@
 //! What quik draws, in cells.
 //!
-//! One page of a Figma file, built for a terminal: a dark page, rows led by a
-//! dot with their detail hanging under a corner, the line you typed on a bar of
-//! its own, and the input fenced by two rules. The rows come from
-//! `cuacode::transcript`: nothing here re-derives a conversation, and nothing
-//! here owns one.
+//! One page of a terminal: a dark page, every row led by a mark in its first two
+//! cells and its content on column 2 (`CONTRACT.md` section 3), a step compressed
+//! to its name and one `fold row`, and the line you typed on a plate of its own.
+//! The rows come from `cuacode::transcript`: nothing here re-derives a
+//! conversation, and nothing here owns one.
 //!
 //! The model's own text is markdown and is drawn as some of it: bold, italic,
 //! code, headings, bullets and fences, with the markers gone. Nothing else on a row
@@ -22,7 +22,7 @@ use ratatui::text::{Line, Span};
 use std::num::NonZeroU16;
 use serde_json::Value;
 
-use crate::{Opened, Turn};
+use crate::Opened;
 
 /// The page colour, in one place: the terminal's own background is set to this
 /// at startup, so a cell nothing draws is still the page.
@@ -154,11 +154,10 @@ pub mod ink {
 
 /// The verb of a call -- what a row *did* -- in the one place its voice is written.
 ///
-/// `call` is ember's accent and the accent means "you can act on this"; the bold is
-/// the second half of the same sentence, because the verb is the one word a row is
-/// about, and a row that named it in the accent alone had to be read to be told
-/// apart from the path beside it. Nothing else on the page is bold: bold is not
-/// emphasis, it is the word the row exists to say.
+/// The accent means one thing in this file, a verb (`CONTRACT.md` section 1), and
+/// the bold is the second half of the same sentence: the verb is the one word a row
+/// is about. Nothing else on the page is bold, so a call is the only row that
+/// shouts, and it shouts one word.
 fn verb_style() -> Style {
     Style::new().fg(ink::call()).add_modifier(Modifier::BOLD)
 }
@@ -172,14 +171,19 @@ fn thought_style() -> Style {
 }
 
 /// The dot, the tick, the cross, the prompt, and what hangs in front of a head line
-/// or its detail. Both leads are two cells wide and start at the content's own left
-/// column, so a wrapped line has the whole width to wrap in and a continuation lands
+/// or its detail. A lead is a mark and the space after it, two cells wide, and it
+/// owns columns 0..2: the content of every row starts on column 2 (`CONTRACT.md`
+/// section 3). A continuation is indented by the lead's own width, so it lands
 /// under the text it belongs to rather than under the glyph.
 ///
 /// U+25CF is a filled circle with text presentation, unlike the mockup's U+23FA,
 /// which terminals paint as an emoji. There is no dot icon to be had, so the dot is
 /// a character that cannot be mistaken for one.
 const DOT: &str = "\u{25cf}";
+/// A call that has not reported yet: a hollow circle, the same family as the dot and
+/// not the same state. A filled dot beside a filled dot is two things at one column
+/// that a reader has to tell apart by the words after them.
+const PENDING: &str = "\u{25cc}";
 const TICK: &str = "\u{2713}";
 const CROSS: &str = "\u{2717}";
 /// The checklist's own three marks: the step being worked, one not started, and one
@@ -195,46 +199,45 @@ const GONE: &str = "\u{2500}";
 /// a face is an emoji in a column of dots, and this reads as a mark.
 const BUDDY: &str = "\u{2726}";
 pub const PROMPT: &str = "\u{276f}";
+/// The step's own mark: a filled dot, in `quiet` unless something inside it
+/// failed. Green is not a state here, it is what every row is: a finished step is
+/// the default and says nothing.
 const HEAD_LEAD: &str = "\u{25cf} ";
-/// It opens up and to the right, so the stroke points back at the head it
-/// dropped from and the arm runs into the text beside it. U+250C is the same
-/// corner the other way up, and reads as the detail having fallen off the
-/// bottom of the head.
-const BODY_LEAD: &str = "  \u{2514} ";
-/// An opened step's detail. Four columns, which is where a call's own text starts
-/// (`  \u{25cf} `), so a thought and the calls under it share one left edge and the
-/// single corner above them stays the summary's mark alone.
-/// The lead on a thought inside an opened step. A rail rather than a mark: a
-/// thought is several lines of somebody's working, and a mark at the top of it
-/// said nothing about the lines under it. The calls beside it wear a dot, so a
-/// column of rails and a column of dots is two kinds of thing at a glance.
-const THOUGHT_LEAD: &str = "  \u{2502} ";
-
-/// How much room a code block needs before its box is worth drawing at all. Below
-/// this the frame is more of it than the code is.
-const MIN_BOX: usize = 16;
+/// The fold row's mark, closed and open. It says there is more under this row, so
+/// it is drawn on the row that has more under it and nowhere else.
+const FOLD_LEAD: &str = "\u{25b8} ";
+const OPEN_LEAD: &str = "\u{25be} ";
+/// A quiet line that is content and not a row of its own: a notice, a plan's own
+/// state, a peer's message. Its lead is the gutter and nothing more, so its words
+/// still start on column 2 and the eye reads a column and not a shape.
+const NOTE_LEAD: &str = "  ";
+/// A thought inside an opened step hangs off the call above it. The rail puts it
+/// under that call and the branch says it is the one line of it, so reasoning and
+/// the calls it came from never read as one column of rows. Both leads are eight
+/// cells and the same eight, so a thought sits on one column whether it is folded
+/// or open.
+const THOUGHT_FOLD: &str = "  \u{2502} \u{2514} \u{25b8} ";
+const THOUGHT_LEAD: &str = "  \u{2502}     ";
+/// The one child line under a step's head: what the step cost and what it ran.
+const META_LEAD: &str = "  \u{2514} ";
 
 /// How long a path may draw before its middle is dropped. A path that fits is
 /// left whole, which is what keeps a file in this project reading as `src/view.rs`:
 /// where it is, in full, because it is short enough to say.
 const PATH_MAX: usize = 40;
 
-/// Frames for the turn indicator. A still character beside a live stream reads
-/// as a hang, and the wait is the part nobody can account for.
-const SPINNER: [&str; 10] = [
-    "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
-    "\u{2807}", "\u{280f}",
-];
-
 /// The shape that leads a row, which is what says at a glance what kind of row it
 /// is and what became of it: a reasoning row and the answer keep the dot, a call
-/// that ran gets a tick or a cross, and a call that never reported keeps a dim dot.
+/// that ran gets a tick or a cross, and a call that never reported keeps a hollow
+/// one.
 ///
 /// The mockup led every row with the same dot in one of four colours, and four
 /// colours down a column is four things to tell apart from memory.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mark {
     Dot,
+    /// A call that has not reported: the dot's shape with nothing in it.
+    Hollow,
     Tick,
     Cross,
     /// Two agents talking. Its own shape because it is neither of the other two: a
@@ -246,6 +249,7 @@ impl Mark {
     fn glyph(self) -> &'static str {
         match self {
             Mark::Dot => DOT,
+            Mark::Hollow => PENDING,
             Mark::Tick => TICK,
             Mark::Cross => CROSS,
             Mark::Buddy => BUDDY,
@@ -298,17 +302,6 @@ pub struct Piece {
 }
 
 impl Piece {
-    /// Say where this piece is given room: a blank line above it, below it, or
-    /// both. The answer is what the run was for rather than a step through it, so
-    /// it gets both. A row showing its detail gets air above its head and below
-    /// its detail, which keeps a run of heads tight while the detail hangs
-    /// straight off the head it belongs to.
-    fn air(mut self, above: bool, below: bool) -> Piece {
-        self.air_above = above;
-        self.air_below = below;
-        self
-    }
-
     /// The piece as plain text with the styles dropped: what `--print` writes and
     /// what a test reads.
     pub fn text(&self) -> String {
@@ -902,6 +895,45 @@ fn clusters(rows: &[Row]) -> Vec<Cluster> {
     out
 }
 
+/// What a stretch of the screen is to the reader, which is the only thing that
+/// decides where the one blank line goes: `CONTRACT.md` section 3 asks for one
+/// blank row between turns and none between the rows of one step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Step,
+    User,
+    Answer,
+    Peer,
+    Notice,
+    Fold,
+    Error,
+}
+
+impl Kind {
+    /// Whether a blank row sits above this thing, given what came before it.
+    ///
+    /// `CONTRACT.md` section 3: one blank row between voices. Your line stands alone
+    /// with whatever rode in on it (a recall note, the images line), then a blank,
+    /// then the reply. Inside the reply, one blank between its own prose blocks and
+    /// none between the rows of one step, so the work hangs under the sentence that
+    /// led to it.
+    fn opens(self, prev: Option<Kind>) -> bool {
+        match self {
+            // The reply takes the air where it starts, and nothing after it does: a
+            // step is the working of the sentence above it, not a new voice.
+            Kind::Step => !matches!(prev, Some(Kind::Answer) | Some(Kind::Step)),
+            // Two answers in a row are the model talking twice with nothing
+            // between: its own paragraphs, not two voices.
+            Kind::Answer => prev != Some(Kind::Answer),
+            // A notice rode in on the turn above it, so it is glued to the user's
+            // line and to the notice beside it and opens on its own only when it
+            // follows something else.
+            Kind::Notice => !matches!(prev, Some(Kind::User) | Some(Kind::Notice)),
+            _ => prev.is_some(),
+        }
+    }
+}
+
 /// Every logical line of the transcript, each tagged with the row it came from.
 ///
 /// The one definition of what a row looks like: `draw` wraps these for the
@@ -927,118 +959,144 @@ pub fn pieces(
     shimmer: Option<usize>,
 ) -> Vec<Held> {
     let mut out = Vec::new();
+    let mut prev: Option<Kind> = None;
     for cluster in clusters(rows) {
-        let (i, think, earlier, calls) = match cluster {
+        let at = out.len();
+        let kind;
+        match cluster {
             Cluster::Step { think, earlier, calls } => {
                 let head = think.unwrap_or_else(|| calls[0]);
-                (head, think, earlier, calls)
+                // The step's own first row, which does not move when a later round
+                // joins it and renames it. Folding has to be remembered against that:
+                // keyed on the name, an opened step closed itself every time the work
+                // moved on to its next thought.
+                let start = earlier.first().copied().or(think).unwrap_or(head);
+                let start = step_start(rows, start);
+                let open = expanded(start, &rows[start]);
+                out.extend(step(think, &earlier, &calls, shimmer, rows, open, unfolded, figures, writing, flash, width, start));
+                kind = Kind::Step;
             }
-            Cluster::Row(i) => (i, None, Vec::new(), Vec::new()),
-        };
-        if think.is_some() || !calls.is_empty() {
-            // The step's own first row, which does not move when a later round
-            // joins it and renames it. Folding has to be remembered against that:
-            // keyed on the name, an opened step closed itself every time the work
-            // moved on to its next thought.
-            let start = earlier.first().copied().or(think).unwrap_or(i);
-            let start = step_start(rows, start);
-            let open = expanded(start, &rows[start]);
-            out.extend(step(think, &earlier, &calls, shimmer, rows, open, unfolded, figures, writing, flash, width, start));
-            continue;
-        }
-        let row = &rows[i];
-        match row {
-            // The line you typed, on its own bar, and the runtime text that keeps
-            // only the line saying what it is. Neither has a dot.
-            Row::User { text, images } => {
-                // The line you typed is the raised surface and the prompt, and no rail:
-                // a rail down its left made the record of what was said look like a second
-                // composer sitting in the conversation. One blank line above it and none
-                // under it: the turn is where this screen is read from, and air around
-                // every answer would double the height of the conversation.
-                out.push(Held { row: i, head: i, piece: plain(
-                    "",
-                    Style::new().bg(ink::bar()),
-                    &format!("{PROMPT} {text}"),
-                    Style::new().fg(ink::text()).bg(ink::bar()),
-                ).air(true, false) });
-                if !images.is_empty() {
-                    out.push(Held { row: i, head: i, piece: plain(
-                        "",
-                        Style::new(),
-                        &format!("{} attached: {}", images.len(), images.join(", ")),
-                        Style::new().fg(ink::faint()),
-                    ) });
-                }
-            }
-            Row::Peer { head, text } => {
-                // The buddy leads it, in the peer colour: "agent x to y" is not a note
-                // about the machine, and a plain notice row reads as one. The body hangs
-                // under it like a call's result, so a long message collapses to its head
-                // and opens on a press.
-                let shown = expanded(i, row);
-                out.push(Held { row: i, head: i, piece: led(Mark::Buddy, ink::peer(), ink::peer(), head).air(shown, false) });
-                if shown && !text.trim().is_empty() {
-                    let room = width.saturating_sub(columns(BODY_LEAD)).max(1);
-                    // A message that just landed is swept once, and a round that is still
-                    // running keeps its sweep: the same highlight either way, and the same
-                    // phase, so the row does not change speed when the run ends. `shimmer`
-                    // counts this screen's own clock and is None when nothing is moving.
-                    let lines = match shimmer {
-                        Some(phase) => shimmer_runs(
-                            formatted(text, Style::new().fg(ink::dim()), room),
-                            ink::dim(),
+            Cluster::Row(i) => {
+                let row = &rows[i];
+                match row {
+                    // The line you typed, on its own plate. The prompt is the lead
+                    // and not the first word of the text, so a line that wraps keeps
+                    // its two columns of indent and its own left edge. Neither the
+                    // line nor its attachments has a mark: this is the person, and a
+                    // mark would make it a row of the machine's work.
+                    Row::User { text, images } => {
+                        let plate = Style::new().fg(ink::text()).bg(ink::bar());
+                        out.push(Held { row: i, head: i, piece: plain(
+                            format!("{PROMPT} "),
+                            plate,
+                            text,
+                            plate,
+                        ) });
+                        if !images.is_empty() {
+                            out.push(Held { row: i, head: i, piece: plain(
+                                NOTE_LEAD,
+                                Style::new(),
+                                &format!("{} attached: {}", images.len(), images.join(", ")),
+                                Style::new().fg(ink::faint()),
+                            ) });
+                        }
+                        kind = Kind::User;
+                    }
+                    Row::Peer { head, text } => {
+                        // The buddy leads it, in the peer colour: "agent x to y" is not
+                        // a note about the machine, and a plain notice row reads as one.
+                        // The body hangs under it in the content column, so a long
+                        // message collapses to its head and opens on a press.
+                        let shown = expanded(i, row);
+                        out.push(Held { row: i, head: i, piece: led(Mark::Buddy, ink::peer(), ink::peer(), head) });
+                        if shown && !text.trim().is_empty() {
+                            let room = width.saturating_sub(columns(NOTE_LEAD)).max(1);
+                            // A message that just landed is swept once, and a round that is
+                            // still running keeps its sweep: the same highlight either way,
+                            // and the same phase, so the row does not change speed when the
+                            // run ends. `shimmer` counts this screen's own clock and is None
+                            // when nothing is moving.
+                            let lines = match shimmer {
+                                Some(phase) => shimmer_runs(
+                                    formatted(text, Style::new().fg(ink::dim()), room),
+                                    ink::dim(),
+                                    ink::text(),
+                                    Motion::Pass,
+                                    phase,
+                                ),
+                                None => formatted(text, Style::new().fg(ink::dim()), room),
+                            };
+                            out.push(Held { row: i, head: i, piece: Piece {
+                                lead: NOTE_LEAD.to_string(),
+                                lead_style: Style::new(),
+                                air_above: false,
+                                air_below: false,
+                                rail: false,
+                                lines,
+                            } });
+                        }
+                        kind = Kind::Peer;
+                    }
+                    // A notice is one quiet line: the runtime words a turn rode in
+                    // on, and the one-line mark a fold leaves behind. It has no mark
+                    // and no count behind it, because the payload never reached the
+                    // screen and a "+3 lines" on something that cannot open is a
+                    // promise the rows cannot keep.
+                    Row::Notice { head, .. } => match compaction(head) {
+                        Some(words) => {
+                            out.push(Held { row: i, head: i, piece: plain(
+                                NOTE_LEAD,
+                                Style::new(),
+                                &words,
+                                Style::new().fg(ink::quiet()),
+                            ) });
+                            kind = Kind::Fold;
+                        }
+                        None => {
+                            out.push(Held { row: i, head: i, piece: plain(
+                                NOTE_LEAD,
+                                Style::new(),
+                                head,
+                                Style::new().fg(ink::quiet()),
+                            ) });
+                            kind = Kind::Notice;
+                        }
+                    },
+                    // The answer is the model's own text, so it is the one head that is
+                    // read as markdown. Its dot is white whatever else is true: this is
+                    // what the run was for, and the one row that is not a step towards it.
+                    Row::Content { text, .. } => {
+                        out.push(Held { row: i, head: i, piece: led_prose(
+                            Mark::Dot,
                             ink::text(),
-                            Motion::Pass,
-                            phase,
-                        ),
-                        None => formatted(text, Style::new().fg(ink::dim()), room),
-                    };
-                    out.push(Held { row: i, head: i, piece: Piece {
-                        lead: BODY_LEAD.to_string(),
-                        lead_style: Style::new().fg(ink::branch()),
-                        air_above: false,
-                        air_below: true,
-                        rail: false,
-                        lines,
-                    } });
+                            ink::text(),
+                            text,
+                            width.saturating_sub(columns(HEAD_LEAD)).max(1),
+                        ) });
+                        kind = Kind::Answer;
+                    }
+                    Row::Error(text) => {
+                        out.push(Held { row: i, head: i, piece: led(Mark::Cross, ink::failed(), ink::failed(), text) });
+                        kind = Kind::Error;
+                    }
+                    // Thought and call rows never reach here: `clusters` has already put
+                    // them in a step, and `step` draws the lot.
+                    Row::Thinking { .. } | Row::Tool { .. } => {
+                        kind = Kind::Step;
+                    }
                 }
             }
-            Row::Notice { head, hidden } => {
-                let tail = if *hidden > 0 {
-                    format!("   +{hidden} lines")
-                } else {
-                    String::new()
-                };
-                out.push(Held { row: i, head: i, piece: plain(
-                    "",
-                    Style::new(),
-                    &format!("\u{b7} {head}{tail}"),
-                    Style::new().fg(ink::quiet()),
-                ) });
-            }
-            // The answer is the model's own text, so it is the one head that is
-            // read as markdown. Its dot is white whatever else is true: this is
-            // what the run was for, and the one row that is not a step towards it.
-            Row::Content { text, .. } => out.push(Held { row: i, head: i, piece: led_prose(
-                Mark::Dot,
-                ink::text(),
-                ink::text(),
-                text,
-                width.saturating_sub(columns(HEAD_LEAD)).max(1),
-            ).air(true, true) }),
-            Row::Error(text) => out.push(Held { row: i, head: i, piece: led(Mark::Cross, ink::failed(), ink::failed(), text) }),
-            // Thought and call rows never reach here: `clusters` has already put
-            // them in a step, and `step` draws the lot.
-            Row::Thinking { .. } | Row::Tool { .. } => {}
         }
+        if let Some(first) = out.get_mut(at) {
+            first.piece.air_above = kind.opens(prev);
+        }
+        prev = Some(kind);
     }
     out
 }
 
-/// One step on screen: a head that says what it was doing, one line under it
-/// saying what that cost and what it ran, and the detail when the reader opens
-/// it.
+/// One step on screen: its name when it has a thought to be named for, the plan's
+/// own state, and one row that says what it ran.
 ///
 /// `head` is the row the fold is remembered against, which is the thought when
 /// there is one and the first call when there is not. `unfolded` is the reader's
@@ -1088,15 +1146,6 @@ fn step(
         Row::Tool { result: Some(r), .. } => failed(r),
         _ => false,
     });
-    // One mark, four states, and no second shape: green when the step is done,
-    // blinking white while it is being written, red when anything in it failed.
-    let lead = if live {
-        blink(flash)
-    } else if failed_any {
-        ink::failed()
-    } else {
-        ink::done()
-    };
     let mut out = Vec::new();
 
     // A `todo` call is not a call that ran: its result is the state of the work. It is
@@ -1116,13 +1165,6 @@ fn step(
         }
     }
 
-    // The head: the step's name. A thought is the model's own words, cut to the
-    // sentence that says what it is doing; a run of calls is named by the tool it
-    // ran, with the count when there is more than one.
-    // Which thought names the step: the last one that has a call after it. A
-    // merged run usually ends on a thought with nothing after it -- the wrap-up
-    // before the answer -- and that one is a sentence about being finished, not a
-    // name for the work.
     // Which thought names the step, in order of preference: one the small model
     // has already named, then one with a call after it (a merged run usually ends
     // on a wrap-up sentence, which is about being finished and not a name), then
@@ -1157,7 +1199,7 @@ fn step(
             let name = given.map(str::to_string).unwrap_or_else(|| thought_name(text));
             vec![(name, Style::new().fg(ink::text()))]
         }
-        None => group_head(rows, if counted.is_empty() { calls } else { &counted }),
+        None => Vec::new(),
     };
     // The words on the head, which is what a detail line is compared against: a
     // thought whose whole text is already the head is not drawn again under it.
@@ -1183,11 +1225,25 @@ fn step(
         }
         _ => said,
     };
-    out.push(Held {
-        row: head,
-        head,
-        piece: led_runs(format!("{DOT} "), Style::new().fg(lead), said).air(true, false),
-    });
+
+    // The head. A step with a thought is named by it, and the mark in front says
+    // one thing: this step had something in it, in `quiet`, or in `failed` when
+    // something in it broke. It is not green for finishing, because finishing is
+    // what every row on this page did.
+    //
+    // A step with no thought has no name to lead with: its one row is what it ran,
+    // and a head over it would repeat it.
+    // The name is the whole head. What the step cost used to hang off it, which put
+    // a number where the name is and left the tally on a third row of its own: three
+    // rows of paperwork for one step. It is one child line below instead.
+    if think.is_some() {
+        let mark = if failed_any { ink::failed() } else { ink::quiet() };
+        out.push(Held {
+            row: head,
+            head,
+            piece: led_runs(HEAD_LEAD.to_string(), Style::new().fg(mark), said),
+        });
+    }
 
     // The plan, in its own words, straight under the head it belongs to: how far along
     // it is and what it is on. One line whether the step is open or folded -- opening
@@ -1203,68 +1259,53 @@ fn step(
         out.push(Held { row: head, head, piece: plan_line(found) });
     }
 
-    // The line under it: what the thinking cost, what the calls were, and what
-    // went wrong. One line, because this row is the compression: everything a
-    // reader needs to decide whether to open it, and nothing more.
-    let mut meta: Vec<Run> = Vec::new();
-    let said = |text: String, colour: Color, meta: &mut Vec<Run>| {
-        if text.is_empty() {
-            return;
+    // What the step cost and what it ran, on one line hung under the name:
+    // `└ Reasoning │ 5.8k tokens  223 tok/s   ·   ran shell ×9`. The count is the
+    // step's own, summed over its rounds, and the rate is the last round's, because
+    // three rounds have three speeds and an average names none. Each verb carries
+    // how many times it ran, so nine shells and four edits say both numbers instead
+    // of a total that names neither.
+    let spent = rounds(think, earlier, figures).filter(|r| r.tokens > 0 || r.tps > 0.0);
+    let tally = if counted.is_empty() { String::new() } else { ran(&counted, rows) };
+    if think.is_some() && (spent.is_some() || !tally.is_empty()) {
+        let mut runs: Vec<Run> = Vec::new();
+        if let Some(round) = spent {
+            runs.push(("Reasoning".to_string(), Style::new().fg(ink::quiet())));
+            runs.push((" \u{2502} ".to_string(), Style::new().fg(ink::branch())));
+            runs.push((cost(round), Style::new().fg(ink::faint())));
         }
-        if !meta.is_empty() {
-            meta.push(("  \u{b7}  ".to_string(), Style::new().fg(ink::branch())));
+        if !tally.is_empty() {
+            // A run that broke says so here, because while the step is shut this line
+            // is the only place the failure can be seen: the calls are what says
+            // which one, and they are one press away.
+            let seam = if runs.is_empty() { "" } else { "   \u{b7}   " };
+            let tone = if failed_any { ink::failed() } else { ink::quiet() };
+            runs.push((seam.to_string(), Style::new().fg(ink::rule())));
+            runs.push((format!("ran {tally}"), Style::new().fg(tone)));
         }
-        meta.push((text, Style::new().fg(colour)));
-    };
-    // What the reasoning cost: every round's thinking tokens summed, and the rate
-    // of the round that reported last. A count and a rate are meta, so they are
-    // `faint`; what the calls were is the row's tail and is `quiet`, one rung
-    // further from the head it hangs under.
-    if let Some(round) = rounds(think, earlier, figures).filter(|r| r.tokens > 0 || r.tps > 0.0) {
-        said(reasoning(round), ink::faint(), &mut meta);
-    }
-    // One call says what came back, which is the mock's own call box and the row
-    // this screen had before it had steps: a head, and the line under it. It is
-    // also the only way a failure says *what* failed without opening anything.
-    // A run of calls cannot say all their results on one line, so it says what it
-    // ran instead.
-    if counted.len() == 1 && !(open && think.is_some()) {
-        if let Row::Tool { args, result: Some(r), .. } = &rows[counted[0]] {
-            if !r.is_empty() {
-                let ink = if failed(r) { ink::failed() } else { ink::quiet() };
-                said(call_result(args, r), ink, &mut meta);
-            }
-        }
-    }
-    // A failure is the one thing on this line that is worth reading collapsed: a
-    // red dot says something went wrong and this says what. One call says its own
-    // result; a run of them says how much of it failed.
-    let broken: Vec<usize> = counted
-        .iter()
-        .copied()
-        .filter(|&c| matches!(&rows[c], Row::Tool { result: Some(r), .. } if failed(r)))
-        .collect();
-    if counted.len() > 1 && think.is_some() {
-        said(ran(&counted, rows), ink::quiet(), &mut meta);
-    }
-    // One call said its own failure above, or says it on its own line when the
-    // step is opened. A run of them cannot, so it says how much of it broke.
-    if !broken.is_empty() && counted.len() > 1 {
-        said(format!("{} of {} failed", broken.len(), counted.len()), ink::failed(), &mut meta);
-    }
-    if !meta.is_empty() {
         out.push(Held {
             row: head,
             head,
-            piece: Piece {
-                lead: BODY_LEAD.to_string(),
-                lead_style: Style::new().fg(ink::branch()),
-                air_above: false,
-                air_below: false,
-                rail: false,
-                lines: vec![meta],
-            },
+            piece: led_runs(META_LEAD.to_string(), Style::new().fg(ink::branch()), runs),
         });
+    }
+
+    // What the step ran, as one row. A step that ran exactly one call is that call's
+    // own row, in the shape the calls list gives it, because one result is the whole
+    // of what there is to read and a fold row over it would be a second row saying
+    // the same call. A run of several is the fold row (`CONTRACT.md` section 7).
+    // A step with a head already said what it ran, on the line under the name, so it
+    // draws no call row of its own: a row that is there while the call is the only
+    // one and gone the moment a second lands is a row the reader loses mid-run, and
+    // a closed step should hold still while it works. A step with no thought to name
+    // it is only its calls, so those are what it draws.
+    match counted.len() {
+        1 if think.is_none() => {
+            out.push(call_row(counted[0], head, rows, writing, flash, width, ""));
+        }
+        0 => {}
+        _ if think.is_none() => out.push(fold_row(head, open, &counted, rows, failed_any)),
+        _ => {}
     }
 
     // Opened: the step's own rows, in the order they happened -- a thought, the
@@ -1273,6 +1314,7 @@ fn step(
     // rearranged to suit the shape of the data, and it put reasoning above calls
     // that had happened before it.
     if open {
+        let before = out.len();
         let last = earlier
             .iter()
             .chain(think.iter())
@@ -1281,6 +1323,10 @@ fn step(
             .max()
             .unwrap_or(head)
             .max(head);
+        // Whether the row before this one was a thought. A round ends with the
+        // thought that came out of it and the next round opens with the calls it
+        // asked for, so the blank row goes there: between one round and the next,
+        // never between a call and its own thought and never inside a run.
         let mut after_thought = false;
         for r in head..=last {
             match &rows[r] {
@@ -1288,61 +1334,56 @@ fn step(
                     if text.trim().is_empty() || is_name(text, &name) {
                         continue;
                     }
+                    let was = out.len();
                     // Folded or not, the thought is a line of its own; what the
                     // reader's own fold decides is whether that line is its text or
                     // the triangle that opens it. A step full of reasoning used to be
                     // a wall of it with the calls buried in between, and the calls are
                     // what the step was opened for.
-                    let mut said = if unfolded(r) {
-                        thought(r, head, text, &name, width)
-                    } else {
-                        vec![folded_thought(r, head, text, &name, figures, width)]
-                    };
-                    if after_thought {
-                        // The seam between what it thought and what it ran: one
-                        // line, once per group, rather than between every pair.
-                        for piece in said.iter_mut().take(1) {
-                            piece.piece.air_above = true;
-                        }
+                    if unfolded(r) {
+                        out.extend(thought(r, head, text, &name, width));
+                    } else if let Some(piece) = folded_thought(r, head, text, &name, figures) {
+                        out.push(piece);
                     }
-                    out.extend(said);
-                    after_thought = true;
+                    if out.len() > was {
+                        after_thought = true;
+                    }
                 }
-                // The call the head is already named for is not drawn again: an
-                // opened one-call step would otherwise say the same thing twice.
+                // A plan's detail is the checklist, and only the newest plan in the
+                // step draws one: an older one's list is the same list with fewer
+                // ticks on it, and two checklists is the wall this replaced.
                 Row::Tool { .. } => {
-                    // A plan's detail is the checklist, and only the newest plan in the
-                    // step draws one: an older one's list is the same list with fewer
-                    // ticks on it, and two checklists is the wall this replaced.
                     if let Some(at) = plans.iter().position(|(c, _)| *c == r) {
                         if at + 1 == plans.len() {
                             for piece in checklist(&plans[at].1) {
                                 out.push(Held { row: r, head, piece });
                             }
                         }
-                        after_thought = false;
                         continue;
                     }
-                    // The call the head is already named for is not drawn again: an
-                    // opened one-call step would otherwise say the same thing twice.
-                    if think.is_none() && calls.len() == 1 {
+                    // The call the step is one row of is not drawn again: an opened
+                    // one-call step with no head would otherwise say the same thing
+                    // twice. A step with a head never drew it above in the first place.
+                    if think.is_none() && counted.len() == 1 && counted[0] == r {
                         continue;
                     }
-                    let mut line = call_line(r, head, rows, writing, flash, width);
-                    if after_thought {
-                        line.piece.air_above = true;
-                    }
-                    out.push(line);
+                    let mut held = call_row(r, head, rows, writing, flash, width, "  ");
+                    // The calls that answer a thought open the next round, and the
+                    // blank row above them is what makes two rounds read as two.
+                    held.piece.air_above = after_thought;
                     after_thought = false;
+                    out.push(held);
                 }
                 _ => {}
             }
         }
         // An opened step is a block and a closed one is a line, so the gap that
-        // separates two of them belongs only after a block: the lines of the list
-        // stay tight, and the block is not run into by the next head.
-        if let Some(last) = out.last_mut() {
-            last.piece.air_below = true;
+        // separates two of them belongs only after a block: the rows of the step
+        // itself stay tight, and the block is not run into by the next head.
+        if out.len() > before {
+            if let Some(last) = out.last_mut() {
+                last.piece.air_below = true;
+            }
         }
     }
     out
@@ -1405,59 +1446,56 @@ fn rounds(
     })
 }
 
-/// A thought with its text folded away, as an opened step draws it: the rail and a
-/// triangle, enough words to tell whether it is worth opening, and what that round
-/// cost.
+/// A thought with its text folded away, as an opened step draws it: a triangle,
+/// enough words to tell whether it is worth opening, and what that round cost.
 ///
 /// The words are the thought's own name, which is the same name the head carries
-/// when this is the thought the step is named for. That one leads with the figures
-/// instead: a row whose whole text is the line above it has said nothing.
+/// when this is the thought the step is named for. That one shows the figures
+/// instead: a row whose whole text is the line above it has said nothing. A
+/// thought that is the head's words with no figures under it is not drawn at all,
+/// because a row that only says "there was a thought here" is the row this file
+/// spends its compression to avoid.
 ///
 /// The figures are the round's own -- its tokens and the rate it thought them at,
 /// as the worker reported them -- and not the step's total. A step merges rounds,
-/// so a reader asking what one thought cost is asking about that thought, and the
-/// numbers on the line under the head are the only ones that are about the stretch.
+/// so a reader asking what one thought cost is asking about that thought.
 fn folded_thought(
     index: usize,
     head: usize,
     text: &str,
     name: &str,
     figures: &dyn Fn(usize) -> Option<Round>,
-    width: usize,
-) -> Held {
+) -> Option<Held> {
     let own = thought_name(text);
-    let room = width.saturating_sub(columns(THOUGHT_LEAD) + 2).max(1);
     let spent = figures(index).map(cost).unwrap_or_default();
-    // Words that are the head's words are said by the head, so that line is the
-    // figures alone. Every other thought leads with its own opening words, which
-    // wear the reasoning's voice, and the figures hang off them as meta.
-    let mut runs: Vec<Run> = vec![(format!("{NOW} "), Style::new().fg(ink::branch()))];
     let words = own != name;
-    if words && spent.is_empty() {
-        runs.push((clip(&own, room), thought_style()));
-    } else if words {
-        let sep = "  \u{b7}  ";
-        let most = room.saturating_sub(columns(&spent) + columns(sep)).max(1);
-        runs.push((clip(&own, most), thought_style()));
-        runs.push((sep.to_string(), Style::new().fg(ink::branch())));
-        runs.push((spent, Style::new().fg(ink::faint())));
-    } else if spent.is_empty() {
-        runs.push(("thinking".to_string(), Style::new().fg(ink::faint())));
-    } else {
-        runs.push((clip(&spent, room), Style::new().fg(ink::faint())));
+    if !words && spent.is_empty() {
+        return None;
     }
-    Held {
+    // No separator dot: `CONTRACT.md` section 2 retires it from everything but a
+    // call's own result, and two spaces say the same thing for free.
+    let mut runs: Vec<Run> = Vec::new();
+    if words {
+        runs.push((own, thought_style()));
+        if !spent.is_empty() {
+            runs.push(("  ".to_string(), Style::new().fg(ink::branch())));
+            runs.push((spent, Style::new().fg(ink::faint())));
+        }
+    } else {
+        runs.push((spent, Style::new().fg(ink::faint())));
+    }
+    Some(Held {
         row: index,
         head,
         piece: Piece {
-            rail: true,
-            lead: THOUGHT_LEAD.to_string(),
+            rail: false,
+            lead: THOUGHT_FOLD.to_string(),
             lead_style: Style::new().fg(ink::branch()),
             air_above: false,
             air_below: false,
             lines: vec![runs],
         },
-    }
+    })
 }
 
 /// A thought as the opened step draws it: a paragraph per rail, so a long piece of
@@ -1514,42 +1552,75 @@ fn thought(index: usize, head: usize, text: &str, name: &str, width: usize) -> V
     out
 }
 
-/// The head of a step with no thought in it: the tool it ran, and how many calls
-/// that was.
+/// A fold's one line, off the sentence the worker sends when it makes one
+/// (`CONTRACT.md` section 7: `14 records  3 sections  2.1k freed`, quiet, no lead).
 ///
-/// One call is drawn whole, exactly as a call's own row says it: `shell(git log)`.
-/// A mixed run is named by its verbs rather than by its first call, because the
-/// first call's argument is not what the run was: `read, shell ×3`.
-fn group_head(rows: &[Row], calls: &[usize]) -> Vec<Run> {
-    let Some(Row::Tool { name, args, call, .. }) = calls.first().map(|&c| &rows[c]) else {
-        return Vec::new();
+/// The numbers are the worker's own and are read out of its sentence: `compacted 412
+/// records to 9 - 138,204 chars freed - 7 sections in archive/01.jsonl - the
+/// original is in archive/ on this session`. Nothing is invented -- a part the
+/// sentence does not carry is left out, and a sentence that is not a fold is drawn
+/// as it was written by the caller.
+///
+/// ponytail: a sentence parse, because the only fold a frontend ever sees is this
+/// notice. Give the wire a fold token (records, freed, sections) and this function
+/// is four fields and a format.
+fn compaction(head: &str) -> Option<String> {
+    let rest = head.strip_prefix("compacted ")?;
+    let before = |key: &str| -> Option<u64> {
+        let at = rest.find(key)?;
+        rest[..at].split_whitespace().last()?.replace(',', "").parse().ok()
     };
-    let (verb, hint) = call_name(name, args, call);
-    if calls.len() == 1 {
-        let mut said = vec![(verb, verb_style())];
-        if let Some(hint) = hint {
-            said.push(("(".to_string(), Style::new().fg(ink::text())));
-            said.extend(arg_runs(&hint, ink::text()));
-            said.push((")".to_string(), Style::new().fg(ink::text())));
-        }
-        return said;
+    let records = before(" records")?;
+    let mut facts = vec![format!("{records} {}", if records == 1 { "record" } else { "records" })];
+    if let Some(n) = before(" sections") {
+        facts.push(format!("{n} {}", if n == 1 { "section" } else { "sections" }));
     }
-    vec![(tally(&verbs(calls, rows)), Style::new().fg(ink::call()))]
+    if let Some(n) = before(" chars freed") {
+        facts.push(format!("{} freed", kchars(n)));
+    }
+    Some(facts.join("  "))
 }
 
-/// What a step ran, in the words the line uses: `Ran shell`, `Ran read ×4`,
-/// `Ran 5 tools · read ×4, shell ×1`. Verbs, not tool names: a call's head is its
-/// verb, and the line under a thought has to speak the same vocabulary.
-fn ran(calls: &[usize], rows: &[Row]) -> String {
-    let verbs = verbs(calls, rows);
-    match verbs.len() {
-        0 => String::new(),
-        1 => format!("Ran {}", verbs[0]),
-        // One verb, so the count is the whole of it: `Ran read ×4` says it once,
-        // where "Ran 4 tools" in front of it would say four twice.
-        _ if verbs.iter().all(|v| *v == verbs[0]) => format!("Ran {}", tally(&verbs)),
-        n => format!("Ran {n} tools · {}", tally(&verbs)),
+/// A count of characters as a line says it: `138k`, `2.1k`, `900`.
+fn kchars(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1000..=9999 => format!("{:.1}k", n as f64 / 1000.0),
+        _ => format!("{}k", n / 1000),
     }
+}
+
+/// The verbs of a run, in the order they were run, each said once: `read, edit`.
+///
+/// The count of calls is the fold row's own fact, so a verb does not need a `×4`
+/// beside it. `CONTRACT.md` section 7 is `▸ 5 tools  read, edit`, and a verb
+/// repeated five times would say the count a second time.
+/// What a run of calls ran, each verb once with how many times: `shell \u{d7}9, edit \u{d7}4`.
+/// One call of a verb keeps its bare name, because a `\u{d7}1` is a number that says
+/// nothing.
+fn ran(calls: &[usize], rows: &[Row]) -> String {
+    let mut pairs: Vec<(String, usize)> = Vec::new();
+    for verb in verbs(calls, rows) {
+        match pairs.iter_mut().find(|(seen, _)| *seen == verb) {
+            Some((_, n)) => *n += 1,
+            None => pairs.push((verb, 1)),
+        }
+    }
+    pairs
+        .into_iter()
+        .map(|(verb, n)| if n == 1 { verb } else { format!("{verb} \u{d7}{n}") })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn verb_list(calls: &[usize], rows: &[Row]) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    for verb in verbs(calls, rows) {
+        if !seen.iter().any(|s| *s == verb) {
+            seen.push(verb);
+        }
+    }
+    seen.join(", ")
 }
 
 /// The verbs of a run, in the order they were run.
@@ -1563,80 +1634,138 @@ fn verbs(calls: &[usize], rows: &[Row]) -> Vec<String> {
         .collect()
 }
 
-/// How many of each, most frequent first: `read ×4, shell ×1`.
+/// A result as the runs a row draws it in: the facts in the row's own tone, the
+/// dot between two of them in `rule` (`CONTRACT.md` section 2: the dot survives
+/// inside a call's result, in `rule`, and nowhere else, and only between two **like**
+/// facts).
 ///
-/// Five verbs with two repeats in them is a list you count yourself, and the count
-/// is the thing worth knowing at a glance. Ties go by name so the line does not
-/// shuffle between two draws of the same run.
-fn tally(verbs: &[String]) -> String {
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for verb in verbs {
-        match counts.iter_mut().find(|(name, _)| name == verb) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((verb.clone(), 1)),
-        }
+/// The duration is not one of those facts: it is what the call cost and the others
+/// are the shape of what came back, so a leading `0.3s` takes the row's own
+/// two-space slot instead of a dot, and `stdout:29B \u{b7} +1` keeps the one dot it
+/// earns. A duration anywhere but first is somebody else's format and is left alone.
+fn result_runs(text: &str, tone: Color) -> Vec<Run> {
+    let mut parts: Vec<&str> = text.split(" \u{b7} ").collect();
+    let mut out: Vec<Run> = Vec::new();
+    // A lone duration is the whole result, so it is drawn as the whole result and
+    // not as a slot with nothing after it.
+    if parts.len() > 1 && parts.first().is_some_and(|p| duration(p)) {
+        let first = parts.remove(0);
+        out.push((first.to_string(), Style::new().fg(tone)));
+        out.push(("  ".to_string(), Style::new()));
     }
-    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    counts
-        .iter()
-        .map(|(name, n)| format!("{name} ×{n}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    for (n, part) in parts.into_iter().enumerate() {
+        if n > 0 {
+            out.push((" \u{b7} ".to_string(), Style::new().fg(ink::rule())));
+        }
+        out.push((part.to_string(), Style::new().fg(tone)));
+    }
+    out
 }
 
-/// One call, on the single line an opened step gives it: what it ran on, and what
-/// came back. The panel behind ctrl-o is where the rest of it is.
-fn call_line(
+/// Whether a segment is the worker's own duration: `0.3s`, `12s`, `1.2s`. `brief`
+/// in `transcript.rs` writes it that way and nothing else on the wire does, so this
+/// reads one shape rather than guessing at prose.
+fn duration(text: &str) -> bool {
+    let digits = text.strip_suffix('s').unwrap_or("");
+    digits.chars().any(|c| c.is_ascii_digit())
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+/// One call on a row of its own: its state in the mark, its verb and what it was
+/// run on, and what came back. `indent` is empty at the top level, where the call is
+/// the whole step, and two columns inside an opened one.
+///
+/// The ingredients are `call_lead`'s, so a call reads the same here as in the list
+/// behind ctrl-o: the verb in the accent and bold, the argument in the row's own
+/// white, the mark in the colour of what happened.
+fn call_row(
     index: usize,
     head: usize,
     rows: &[Row],
     writing: Option<usize>,
     flash: bool,
     width: usize,
+    indent: &str,
 ) -> Held {
     let Row::Tool { name, args, call, result, .. } = &rows[index] else {
         return Held { row: index, head, piece: plain("", Style::new(), "", Style::new()) };
     };
-    let dot = if writing == Some(index) && result.is_none() {
-        blink(flash)
-    } else {
-        call_ink(result.as_deref())
-    };
+    let live = writing == Some(index) && result.is_none();
+    let mark = if live { blink(flash) } else { call_ink(result.as_deref()) };
     let (verb, hint) = call_name(name, args, call);
     let colour = arg_ink(result.as_deref());
-    // A call is one row by design: the panel has the whole of it, and a row that
-    // wraps takes a second line that reads like a second result. So the arguments
-    // and the result are both cut to what the line has left, not wrapped.
-    let lead_width = columns(&format!("  {DOT} "));
+    // Inside an opened step a call is a dot in the colour of what happened to it.
+    // The run is one receipt: the tick belongs on the line that folds it, not on
+    // every row under that line.
+    let glyph = match (indent.is_empty(), result.is_none()) {
+        (true, _) => call_state(result.as_deref()).glyph(),
+        // A call inside an opened step is a dot once it has answered and the hollow
+        // circle until it has: the dot is a call that happened, and one that has not
+        // answered yet has not happened.
+        (false, true) => PENDING,
+        (false, false) => DOT,
+    };
+    let lead = format!("{indent}{glyph} ");
     let tail = result
         .as_deref()
         .filter(|r| !r.is_empty())
         .map(|r| call_result(args, r))
         .unwrap_or_default();
-    let hint_room = width
-        .saturating_sub(lead_width + columns(&verb) + 2 + columns("  \u{b7}  ") + columns(&tail))
-        .max(8);
-    let hint = hint.map(|h| clip(&h, hint_room));
-    let mut said = vec![(verb.clone(), verb_style())];
-    let mut head_width = columns(&verb);
+    // A call is one row by design: the panel has the whole of it, and a row that
+    // wraps takes a second line that reads like a second result. So the argument
+    // and the result are both cut to what the line has left, not wrapped. The
+    // argument gives way first: a verb and a result are what the row is about, and
+    // a path cut at its head still names its file.
+    let seam = if indent.is_empty() { "  " } else { " \u{b7} " };
+    let used = columns(&lead) + columns(&verb) + 2 + columns(seam) + columns(&tail);
+    let hint_room = width.saturating_sub(used).max(8);
+    let mut said: Vec<Run> = vec![(verb, verb_style())];
     if let Some(hint) = hint {
         said.push(("(".to_string(), Style::new().fg(colour)));
-        said.extend(arg_runs(&hint, colour));
+        said.extend(arg_runs(&clip(&hint, hint_room), colour));
         said.push((")".to_string(), Style::new().fg(colour)));
-        head_width += columns(&hint) + 2;
     }
-    if let Some(r) = result.as_deref().filter(|r| !r.is_empty()) {
-        // The result is the row's tail: the head said what ran, and this is what
-        // came back. A failure is a state and keeps the red.
+    if !tail.is_empty() {
+        let r = result.as_deref().unwrap_or_default();
         let tone = if failed(r) { ink::failed() } else { ink::quiet() };
-        let used = lead_width + head_width + columns("  \u{b7}  ");
-        let room = width.saturating_sub(used).max(8);
-        said.push((format!("  \u{b7}  {}", clip(&tail, room)), Style::new().fg(tone)));
+        let left = width.saturating_sub(columns(&lead) + runs_width(&said) + columns(seam)).max(8);
+        said.push((seam.to_string(), Style::new().fg(ink::rule())));
+        said.extend(clip_runs(&result_runs(&tail, tone), left));
     }
     Held {
         row: index,
         head,
-        piece: led_runs(format!("  {DOT} "), Style::new().fg(dot), said),
+        piece: led_runs(lead, Style::new().fg(mark), said),
+    }
+}
+
+/// The fold row: the one line a run of calls says when it is closed (`CONTRACT.md`
+/// section 7: `▸ 5 tools  read, edit`).
+///
+/// The count is the run's own and the verbs are each said once, in the row's quiet
+/// tone with the count one rung louder. A run that broke keeps its triangle in the
+/// failure's red, because the row is where that is visible while the run is folded.
+fn fold_row(
+    head: usize,
+    open: bool,
+    counted: &[usize],
+    rows: &[Row],
+    failed_any: bool,
+) -> Held {
+    let lead = if open { OPEN_LEAD } else { FOLD_LEAD };
+    let mark = if failed_any { ink::failed() } else { ink::quiet() };
+    let quiet = Style::new().fg(ink::quiet());
+    let n = counted.len();
+    let word = if n == 1 { "tool" } else { "tools" };
+    let runs = vec![
+        (format!("{n} {word}"), Style::new().fg(ink::dim())),
+        ("  ".to_string(), quiet),
+        (verb_list(counted, rows), quiet),
+    ];
+    Held {
+        row: head,
+        head,
+        piece: led_runs(lead.to_string(), Style::new().fg(mark), runs),
     }
 }
 
@@ -1747,10 +1876,10 @@ fn plan_text(state: PlanState) -> Color {
 fn plan_line(plan: &Plan) -> Piece {
     let mut said: Vec<Run> = vec![(plan.summary.clone(), Style::new().fg(ink::text()))];
     if let Some(current) = &plan.current {
-        said.push((" \u{b7} ".to_string(), Style::new().fg(ink::quiet())));
+        said.push(("  ".to_string(), Style::new().fg(ink::quiet())));
         said.push((current.clone(), Style::new().fg(ink::dim())));
     }
-    led_runs(BODY_LEAD.to_string(), Style::new().fg(ink::branch()), said)
+    led_runs(NOTE_LEAD.to_string(), Style::new(), said)
 }
 
 /// The checklist itself: one row per item, in the order the plan keeps them, and a
@@ -1989,7 +2118,13 @@ fn blink(flash: bool) -> Color {
 /// something would be lying about the answer. `room` is how wide the row is, which
 /// only a rule and a table need.
 fn formatted(text: &str, style: Style, room: usize) -> Vec<Vec<Run>> {
-    let lines: Vec<&str> = text.split('\n').collect();
+    // A message often ends on its own newline, and a piece whose last line is
+    // nothing draws a blank row between itself and the gap that follows it. The
+    // transcript's spacing is `draw`'s to decide, so the one line a final newline
+    // made is not drawn. One, and only when it is the last thing in the text: a
+    // blank line inside a fence is the code's own.
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let lines: Vec<&str> = body.split('\n').collect();
     let mut out = Vec::new();
     let mut fenced = false;
     // What the open fence said it was written in, and what its last line left open:
@@ -2013,7 +2148,7 @@ fn formatted(text: &str, style: Style, room: usize) -> Vec<Vec<Run>> {
             continue;
         }
         if fenced {
-            out.push(code_line(&untabbed(line), &mut fence, style));
+            out.push(code_line(&untabbed(line), &mut fence, style.fg(ink::code())));
             continue;
         }
         // A table is a block rather than a line: it is only a table because of the
@@ -2100,7 +2235,10 @@ fn formatted(text: &str, style: Style, room: usize) -> Vec<Vec<Run>> {
 /// clickable inside a fence: a fence never goes through `inline`.
 fn code_tone(tone: Tone, base: Style) -> Style {
     match tone {
-        Tone::Plain => base.fg(ink::code()),
+        // The block's own words are the caller's colour: the transcript's code is
+        // amber, and a command in a permission is the row's white, because that panel
+        // is a decision and not a listing.
+        Tone::Plain => base,
         Tone::Comment => base.fg(ink::faint()),
         Tone::String => base.fg(ink::done()),
         Tone::Keyword => base.fg(ink::link()),
@@ -2827,7 +2965,7 @@ pub fn call_ink(result: Option<&str>) -> Color {
         Mark::Cross => ink::failed(),
         // A call never reports as a peer: the buddy mark belongs to the peer row, and
         // this arm is here so the two marks cannot be confused for each other.
-        Mark::Dot | Mark::Buddy => ink::quiet(),
+        Mark::Dot | Mark::Hollow | Mark::Buddy => ink::quiet(),
     }
 }
 
@@ -2837,7 +2975,7 @@ fn call_state(result: Option<&str>) -> Mark {
     match result {
         Some(r) if failed(r) => Mark::Cross,
         Some(_) => Mark::Tick,
-        None => Mark::Dot,
+        None => Mark::Hollow,
     }
 }
 
@@ -2918,7 +3056,7 @@ fn pair(key: &str, value: &Value, indent: usize, room: usize) -> Vec<Vec<Run>> {
             if lines.is_empty() {
                 return Vec::new();
             }
-            let title = format!("{key} \u{b7} {}", lines_n(lines.len()));
+            let title = format!("{key}, {}", lines_n(lines.len()));
             code_block(&title, &lines, room, indent)
         }
         _ => match one_line(value) {
@@ -2951,92 +3089,54 @@ fn lines_n(n: usize) -> String {
     }
 }
 
-/// One line of a box: the number in its gutter, if it has one, and the runs it
+/// One line of a block: the number in its gutter, if it has one, and the runs it
 /// draws in.
 type Body = (Option<usize>, Vec<Run>);
 
-/// A box with a title on its top edge and a body inside it, a line to a row.
+/// A titled block: one quiet row saying what it is and how much of it there is,
+/// then the lines themselves.
 ///
-/// `room` is how many columns it may take, `indent` how far it hangs in. The box
-/// is as wide as its longest line, or as wide as the title needs, and never wider
-/// than the room there is. A body that carries numbers gets a gutter down its
-/// left, ruled off from the text, which is what makes a file read as a file and
-/// not as a paragraph that happens to have digits in it.
+/// `CONTRACT.md` section 4 draws no borders, so the block has no frame and no
+/// edge: its title row and the gutter are what say where it begins, and a code
+/// line's own indentation is the block's left edge. A body that carries numbers
+/// gets them in the gutter with two spaces after them, not a rule: a vertical mark
+/// belongs to the composer's rail and to nothing else.
 ///
-/// Nothing is clipped. A line that runs past the box wraps inside it and keeps its
-/// edge, because the point of showing a call's input is to read it, and an ellipsis
-/// would be the same loss the head's was. Too little room for a box at all, the
-/// body is drawn as plain lines rather than as a broken frame.
+/// Nothing is clipped. A line that runs past the room wraps under its own gutter,
+/// because the point of showing a call's input is to read it.
 fn framed(title: &str, body: &[Body], room: usize, indent: usize) -> Vec<Vec<Run>> {
     let pad = " ".repeat(indent);
-    let room = room.saturating_sub(indent);
-    let frame = Style::new().fg(ink::rule());
+    let room = room.saturating_sub(indent).max(1);
     let line_no = Style::new().fg(ink::faint());
-    if room < MIN_BOX {
-        return body
-            .iter()
-            .flat_map(|(_, runs)| wrap_plain(runs, room.max(1)))
-            .map(|runs| {
-                let mut out = vec![(pad.clone(), Style::new())];
-                out.extend(runs);
-                out
-            })
-            .collect();
-    }
-    // The gutter is as wide as the longest number in it, and three columns wider
-    // for the rule and the spaces either side of it.
+    // The gutter is as wide as the longest number in it, and two columns wider for
+    // the gap after it.
     let digits = body
         .iter()
         .filter_map(|(n, _)| *n)
         .max()
         .map_or(0, |n| n.to_string().len());
-    let gutter = if digits == 0 { 0 } else { digits + 3 };
-    let widest = body
-        .iter()
-        .map(|(_, runs)| runs_width(runs))
-        .max()
-        .unwrap_or(0);
-    let width = (widest + gutter + 4).max(columns(title) + 5).min(room);
-    let inside = width.saturating_sub(4 + gutter);
-    // The title sits on the top edge, so the edge is not one long dash to nowhere.
-    let caption = clip(title, width.saturating_sub(5));
-    // The frame's edge language is the whole page's: rounded corners, with a straight
-    // run of rule between them, so a code block and a panel are one kind of edge. The
-    // title sits on the top edge one cell in from the corner, one space either side of
-    // it, in `faint`: a caption is meta, and the edge is broken only where it is.
-    let mut out = vec![vec![
-        (format!("{pad}\u{256d} "), frame),
-        (caption.clone(), Style::new().fg(ink::faint())),
-        (
-            format!(
-                " {}\u{256e}",
-                "\u{2500}".repeat(width.saturating_sub(columns(&caption) + 4))
-            ),
-            frame,
-        ),
-    ]];
+    let gutter = if digits == 0 { 0 } else { digits + 2 };
+    let mut out = vec![vec![(
+        format!("{pad}{title}"),
+        Style::new().fg(ink::faint()),
+    )]];
     for (number, runs) in body {
-        // Wrapped here rather than left to the row, so every line of the block
-        // keeps its edge and the box stays a box. Only the first part carries the
-        // number: a continuation is the same line of the file, and numbering it
-        // again would say it was another one.
-        let blank = " ".repeat(gutter);
-        for (k, part) in wrap_plain(runs, inside.max(1)).into_iter().enumerate() {
+        // Wrapped here rather than left to the row, so every line of the block keeps
+        // the gutter. Only the first part carries the number: a continuation is the
+        // same line of the file, and numbering it again would say it was another one.
+        for (k, part) in wrap_plain(runs, room.saturating_sub(gutter).max(1))
+            .into_iter()
+            .enumerate()
+        {
             let head = match (number, k) {
-                (Some(n), 0) => format!("{n:>digits$} \u{2502} "),
-                _ => blank.clone(),
+                (Some(n), 0) => format!("{n:>digits$}  "),
+                _ => " ".repeat(gutter),
             };
-            let gap = inside.saturating_sub(runs_width(&part));
-            let mut line = vec![(format!("{pad}\u{2502} "), frame), (head, line_no)];
+            let mut line = vec![(pad.clone(), Style::new()), (head, line_no)];
             line.extend(part);
-            line.push((format!(" {}\u{2502}", " ".repeat(gap)), frame));
             out.push(line);
         }
     }
-    out.push(vec![(
-        format!("{pad}\u{2570}{}\u{256f}", "\u{2500}".repeat(width - 2)),
-        frame,
-    )]);
     out
 }
 
@@ -3078,11 +3178,11 @@ fn body_of(lines: &[String]) -> Vec<Body> {
         .map(|(i, line)| match numbered[i].filter(|_| counts) {
             Some((n, text)) => (
                 n.parse::<usize>().ok(),
-                code_line(&untabbed(text), &mut fence, Style::new()),
+                code_line(&untabbed(text), &mut fence, Style::new().fg(ink::code())),
             ),
             None => (
                 Some(i + 1),
-                code_line(&untabbed(line), &mut fence, Style::new()),
+                code_line(&untabbed(line), &mut fence, Style::new().fg(ink::code())),
             ),
         })
         .collect()
@@ -3117,7 +3217,7 @@ fn diff_block(text: &str, room: usize, indent: usize) -> Vec<Vec<Run>> {
         })
         .collect();
     framed(
-        &format!("diff \u{b7} {}", lines_n(lines.len())),
+        &format!("diff, {}", lines_n(lines.len())),
         &body,
         room,
         indent,
@@ -3202,25 +3302,13 @@ fn cost(round: Round) -> String {
     if round.tokens > 0 {
         out.push_str(&format!("{} tokens", tokens(round.tokens, round.estimated)));
         if round.tps > 0.0 {
-            out.push_str(", ");
+            out.push_str("  ");
         }
     }
     if round.tps > 0.0 {
         out.push_str(&format!("{:.0} tok/s", round.tps));
     }
     out
-}
-
-/// The reasoning row's own readout, as the design draws it: the round's thinking
-/// tokens and rate, quoted from the worker and nowhere else. A round that has not
-/// reported either says just "Reasoning".
-fn reasoning(round: Round) -> String {
-    let said = cost(round);
-    if said.is_empty() {
-        "Reasoning".to_string()
-    } else {
-        format!("Reasoning | {said}")
-    }
 }
 
 /// A call in full, as the worker keeps it: the arguments and the result, past the
@@ -3332,7 +3420,7 @@ fn section(lines: &mut Vec<Line<'static>>, label: &str, body: Vec<Vec<Run>>) {
     }
     lines.push(Line::from(Span::styled(
         format!("{label}:"),
-        Style::new().fg(ink::branch()).bold(),
+        Style::new().fg(ink::quiet()),
     )));
     for line in body {
         lines.push(Line::from(
@@ -3387,14 +3475,20 @@ pub fn ask_body(name: &str, data: &Value) -> Vec<Line<'static>> {
     // is the answer to the question the call raises, so it sits under it.
     let args = data.get("args").cloned().unwrap_or(Value::Null);
     let (verb, hint) = call_name(name, &describe_args(&args), &args);
+    // A short argument reads on the call's own line, the way a row names it. A long
+    // one, or one with lines in it, is the block under it: a `&&` chain wrapped into
+    // a paragraph is the thing nobody can read before saying yes to it.
+    let long = hint
+        .as_deref()
+        .is_some_and(|h| h.contains('\n') || columns(h) > INLINE_ARG);
     let mut call = vec![Span::styled(verb, verb_style())];
-    if let Some(hint) = hint {
-        call.push(Span::styled(
-            format!("({hint})"),
-            Style::new().fg(ink::code()),
-        ));
+    if let Some(hint) = hint.as_deref().filter(|_| !long) {
+        call.push(Span::styled(format!("({hint})"), Style::new().fg(ink::text())));
     }
     lines.push(Line::from(call));
+    if long {
+        lines.extend(command_block(hint.as_deref().unwrap_or_default()));
+    }
     // The reason the gate stopped it, as prose. `why:` over one sentence read as a form
     // field, and the sentence is what is being weighed.
     if let Some(note) = data
@@ -3434,6 +3528,95 @@ pub fn ask_body(name: &str, data: &Value) -> Vec<Line<'static>> {
         }
     }
     lines
+}
+
+/// How long an argument may be before a decision draws it as a block instead of on
+/// the call's own line.
+const INLINE_ARG: usize = 44;
+
+/// A long argument as the block it is: one row per line of it, toned the way a shell
+/// fence is toned, cut at a fixed measure and hung two cells in.
+///
+/// A command is not prose and does not read as one. It arrived as a wrapped
+/// paragraph in a single colour, where a `sed` expression and the flag beside it
+/// looked the same, so the one thing a person is being asked to allow was the one
+/// thing on the panel they had to parse. Here the strings are green and the words
+/// are the row's white, which is what makes a chain of `&&` readable at a glance.
+fn command_block(text: &str) -> Vec<Line<'static>> {
+    // ponytail: one fixed measure. The panel is as wide as its content, so this is
+    // where its width comes from, and it fits an 80-cell pane with the gutter.
+    const MEASURE: usize = 68;
+    let mut fence = Fence::new("sh");
+    let mut out: Vec<Line<'static>> = Vec::new();
+    for line in text.lines() {
+        // A chain breaks where the shell breaks it: at the `&&`, never between a flag
+        // and the thing it takes. A wrapped paragraph cut after `sed -i` reads as a
+        // command nobody would type, and it is exactly what somebody is deciding on.
+        let mut row: Vec<Run> = Vec::new();
+        let mut used = 0usize;
+        for part in chain(line) {
+            let runs = code_line(&home_in(&part), &mut fence, Style::new().fg(ink::text()));
+            let wide = runs_width(&runs);
+            if used > 0 && used + 1 + wide > MEASURE {
+                out.extend(cut_row(std::mem::take(&mut row), MEASURE));
+                used = 0;
+            }
+            if used > 0 {
+                row.push((" ".to_string(), Style::new()));
+                used += 1;
+            }
+            row.extend(runs);
+            used += wide;
+        }
+        out.extend(cut_row(row, MEASURE));
+    }
+    out
+}
+
+/// One row of a command at the block's own indent, and what does not fit hangs two
+/// cells further in: a continuation that starts on the same column as the chain
+/// under it reads as another command.
+fn cut_row(runs: Vec<Run>, measure: usize) -> Vec<Line<'static>> {
+    wrap_plain(&runs, measure)
+        .into_iter()
+        .enumerate()
+        .map(|(k, part)| {
+            let lead = if k == 0 { "  " } else { "    " };
+            let mut spans = vec![Span::styled(lead.to_string(), Style::new())];
+            spans.extend(part.into_iter().map(|(text, style)| Span::styled(text, style)));
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// A shell line cut at the operators that join one command to the next, each one
+/// keeping the `&&` it ends on. A line with no operator is itself.
+fn chain(line: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = line.trim();
+    while !rest.is_empty() {
+        match rest.find(" && ").or_else(|| rest.find(" || ")) {
+            Some(at) => {
+                out.push(rest[..at + 3].to_string());
+                rest = rest[at + 4..].trim_start();
+            }
+            None => break,
+        }
+    }
+    if !rest.is_empty() {
+        out.push(rest.to_string());
+    }
+    out
+}
+
+/// The home directory as `~`, which is the only shortening that is not a lie: thirty
+/// cells of `/Users/someone` in front of every path on the panel say nothing about
+/// what is being allowed.
+fn home_in(line: &str) -> String {
+    match cuacode::home_dir() {
+        Some(home) => line.replace(&home.display().to_string(), "~"),
+        None => line.to_string(),
+    }
 }
 
 /// The keys, on request. `/help` is the one door to them.
@@ -3535,43 +3718,6 @@ fn failed(result: &str) -> bool {
     result.starts_with("error") || (result.starts_with("exit ") && !result.starts_with("exit 0"))
 }
 
-/// The turn's mark and readout: what the round has cost, and how long it has been
-/// going.
-///
-/// Drawn at the right end of the field line rather than on a line of its own: a
-/// round in flight is the one thing on the screen that changes by itself, and a
-/// lone dim line above the rules reads as one more row of the transcript.
-///
-/// The wire carries no clock, so the elapsed figure is this frontend's own
-/// stopwatch and says tenths rather than pretending to precision. The token count
-/// is the worker's last report, with its `~` while it is an estimate. A round that
-/// has not reported tokens says only the time: an absence is not a zero.
-///
-/// `ms` is this screen's own age, so the spinner turns at the same rate however
-/// often the loop happens to come round.
-pub fn turn(t: &Turn, ms: u128) -> Line<'static> {
-    let mut said = Vec::new();
-    if let Some(n) = t.tokens {
-        said.push(format!("{} tok", tokens(n, t.estimated)));
-    }
-    said.push(format!("{:.1}s", t.secs()));
-    // Spinning while it works, a dot once it is done: one slot either way, so
-    // nothing on the line moves when the round ends.
-    let mark = if t.ended.is_none() {
-        Span::styled(
-            SPINNER[ms as usize / 80 % SPINNER.len()],
-            Style::new().fg(ink::text()),
-        )
-    } else {
-        Span::styled(DOT, Style::new().fg(ink::done()))
-    };
-    Line::from(vec![
-        mark,
-        Span::raw(" "),
-        Span::styled(said.join(" \u{b7} "), Style::new().fg(ink::text())),
-    ])
-}
-
 /// A token count: `~2.2k`, `1.5k`, `845`. One decimal, because a round's count is
 /// worth knowing to a tenth of a thousand and a truncated one says 1k for 1500,
 /// which is off by half.
@@ -3604,6 +3750,9 @@ mod tests {
     }
 
     /// Every thought unfolded too, which is the reader who opened the lot.
+    fn all_folded() -> impl Fn(usize) -> bool {
+        |_| false
+    }
     fn all_unfolded() -> impl Fn(usize) -> bool {
         |_| true
     }
@@ -3649,14 +3798,18 @@ mod tests {
     }
 
     #[test]
-    fn the_dot_says_what_happened() {
+    fn the_mark_says_what_happened() {
+        // A step that is one call is that call's own row: a cross, the call, and
+        // the failure's own words, without opening anything.
         let call = rows(&[
             r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"shell","args":{"command":"adb devices"}}]}}"#,
             r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"shell","result":{"result":{"exit_code":127,"stderr":"zsh:1: command not found: adb\n"}}}}"#,
         ]);
         let after = pieces_at(&call, &all_open(), &no_figures(), None, true);
+        assert_eq!(after.len(), 1, "one row: the call itself");
         assert_eq!(after[0].lead_style.fg, Some(ink::failed()));
-        assert!(after[1].text().contains("command not found"), "{after:?}");
+        assert!(after[0].lead.starts_with('\u{2717}'), "{:?}", after[0].lead);
+        assert!(after[0].text().contains("command not found"), "{after:?}");
 
         // A call with no result yet: white while it is the row being written,
         // dim on the other half of the blink.
@@ -4129,12 +4282,15 @@ mod tests {
             r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"file","result":{"result":{"created":true,"path":"/tmp/x","written":7977}}}}"#,
         ]);
         let after = pieces_at(&call, &all_open(), &no_figures(), None, true);
-        assert_eq!(after[0].lead, "\u{25cf} ");
-        assert_eq!(after[0].text(), "write(~/…/notebook/SESSION_BREAKDOWN.md)");
+        assert_eq!(after[0].lead, "\u{2713} ");
+        assert_eq!(
+            after[0].text(),
+            "write(~/…/notebook/SESSION_BREAKDOWN.md)  created · written 7977"
+        );
         // The way there is fainter than the file, and the file is the row's own
         // colour: what a person is looking for in a list of files is the file.
         assert_eq!(
-            after[0].lines[0],
+            after[0].lines[0][..5],
             vec![
                 ("write".to_string(), verb_style()),
                 ("(".to_string(), Style::new().fg(ink::text())),
@@ -4149,9 +4305,9 @@ mod tests {
                 (")".to_string(), Style::new().fg(ink::text())),
             ]
         );
-        // The path is said once. The head has it; the summary under the head does
-        // not repeat it, and keeps everything else it was told.
-        assert_eq!(after[1].text(), "created \u{b7} written 7977");
+        // The path is said once. The head has it; the summary after it does not
+        // repeat it, and keeps everything else it was told.
+        assert!(after[0].text().contains("created \u{b7} written 7977"), "{:?}", after[0].text());
     }
 
     /// The verb is what says a row is something that ran, so it is the one word on
@@ -4216,11 +4372,11 @@ mod tests {
         let folded = pieces(&stream, &all_open(), &|_| false, &no_figures(), None, true, ROOM, None);
         let words = folded
             .iter()
-            .find(|p| p.text().starts_with("\u{25b8} Look at the loader"))
+            .find(|p| p.lead == "  \u{2502} \u{2514} \u{25b8} " && p.text().starts_with("Look at the loader"))
             .expect("the folded thought's own words");
-        assert_eq!(words.lines[0][1].1, thought_style(), "the reasoning's own voice");
+        assert_eq!(words.lines[0][0].1, thought_style(), "the reasoning's own voice");
         assert!(
-            !words.lines[0][0].1.add_modifier.contains(Modifier::ITALIC),
+            !words.lead_style.add_modifier.contains(Modifier::ITALIC),
             "the triangle is a mark, not a quote"
         );
 
@@ -4236,10 +4392,10 @@ mod tests {
         let cost = pieces(&stream, &all_open(), &|_| false, &mine, None, true, ROOM, None);
         let figure = cost
             .iter()
-            .find(|p| p.text().starts_with("\u{25b8} 820 tokens"))
+            .find(|p| p.lead == "  \u{2502} \u{2514} \u{25b8} " && p.text().starts_with("820 tokens"))
             .expect("the figure");
-        assert_eq!(figure.lines[0][1].1.fg, Some(ink::faint()));
-        assert_eq!(figure.lines[0][1].1.add_modifier, Modifier::empty());
+        assert_eq!(figure.lines[0][0].1.fg, Some(ink::faint()));
+        assert_eq!(figure.lines[0][0].1.add_modifier, Modifier::empty());
 
         // A thought that is not the step's name keeps its words and carries its own
         // figures beside them: what that round cost, not what the step did.
@@ -4253,13 +4409,13 @@ mod tests {
         let mixed = pieces(&stream, &all_open(), &|_| false, &both, None, true, ROOM, None);
         let line = mixed
             .iter()
-            .find(|p| p.text().starts_with("\u{25b8} Look at the loader"))
+            .find(|p| p.lead == "  \u{2502} \u{2514} \u{25b8} " && p.text().starts_with("Look at the loader"))
             .expect("the thought's words and its figures");
         assert_eq!(
             line.text(),
-            "\u{25b8} Look at the loader first  \u{b7}  400 tokens, 62 tok/s"
+            "Look at the loader first  400 tokens  62 tok/s"
         );
-        assert_eq!(line.lines[0][1].1, thought_style(), "the words keep the thought's voice");
+        assert_eq!(line.lines[0][0].1, thought_style(), "the words keep the thought's voice");
         assert_eq!(
             line.lines[0].last().unwrap().1.fg,
             Some(ink::faint()),
@@ -4378,13 +4534,12 @@ mod tests {
         let open = pieces_at(&write, &all_open(), &no_figures(), None, true);
         assert_eq!(
             open.len(),
-            2,
-            "the head and the result: {:?}",
+            1,
+            "one call is one row: {:?}",
             open.iter().map(|p| p.text()).collect::<Vec<_>>()
         );
-        assert_eq!(open[0].text(), "write(a.py)");
-        assert_eq!(open[1].lead, BODY_LEAD);
-        assert_eq!(open[1].text(), "created \u{b7} written 268");
+        assert_eq!(open[0].lead, "\u{2713} ", "a tick, because it finished");
+        assert_eq!(open[0].text(), "write(a.py)  created \u{b7} written 268");
         // The input is nowhere on the row: no code block, no `content`.
         let all: String = open.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n");
         assert!(
@@ -4413,16 +4568,15 @@ mod tests {
         ]);
         let folded = |_: usize, _: &Row| false;
         let shut = pieces_at(&call, &folded, &no_figures(), None, true);
-        assert_eq!(shut.len(), 2);
-        assert_eq!(shut[0].text(), "shell(date)");
-        assert_eq!(shut[1].text(), "stdout:7B \u{b7} +1");
+        assert_eq!(shut.len(), 1);
+        assert_eq!(shut[0].text(), "shell(date)  stdout:7B \u{b7} +1");
     }
 
     /// The block is a real one: the title on its edge, the code inside it with an
     /// edge on every line, and a line too long for the box wrapped inside it and
     /// keeping its edge rather than running off or being cut short.
     #[test]
-    fn a_code_block_is_a_box_that_keeps_its_edges() {
+    fn a_code_block_is_a_block_without_a_frame() {
         let long = "x".repeat(40);
         let call = serde_json::json!({
             "action": "write",
@@ -4431,47 +4585,35 @@ mod tests {
         });
         let panel = call_from_row("file", "path=a.py", &call, None, 44);
         let lines: Vec<String> = panel.lines.iter().map(Line::to_string).collect();
-        let boxed: Vec<&String> = {
-            // The block runs from the line that opens it to the line that closes it.
-            // Found by its corners rather than by index: the `args` lines above it are
-            // keyed by serde_json's map order, which is sorted on its own and insertion
-            // order once another crate in the workspace asks for `preserve_order`, so a
-            // fixed index here passes under `-p` and fails under `--workspace`.
-            let start = lines
-                .iter()
-                .position(|l| l.starts_with('\u{256d}'))
-                .expect("no box opens");
-            let end = lines
-                .iter()
-                .position(|l| l.ends_with('\u{256f}'))
-                .expect("no box closes");
-            lines[start..=end].iter().collect()
-        };
+        // `CONTRACT.md` section 4: no frame, no corner, no vertical mark. The block
+        // is its title row, then the code, and the code's own indent is its edge.
+        let text = lines.join("\n");
         assert!(
-            boxed[0].starts_with("\u{256d} content \u{b7} 2 lines ")
-                && boxed[0].ends_with('\u{256e}'),
-            "{lines:?}"
+            !text.contains('\u{256d}')
+                && !text.contains('\u{256e}')
+                && !text.contains('\u{256f}')
+                && !text.contains('\u{2502}'),
+            "a block drew a frame: {text}"
         );
-        assert!(boxed.len() >= 3, "a box holds something: {lines:?}");
-        let widths: Vec<usize> = boxed.iter().map(|l| l.chars().count()).collect();
-        assert!(
-            widths.windows(2).all(|w| w[0] == w[1]),
-            "{widths:?}\n{lines:?}"
-        );
-        // The wrapped parts of the long line keep the box's left edge, so the
-        // block still reads as one block.
-        assert!(
-            boxed[1..boxed.len() - 1]
-                .iter()
-                .all(|l| l.starts_with('\u{2502}')),
-            "{lines:?}"
-        );
-        // All of it is there: wrapping is not clipping.
+        // Its title says what it is and how much of it there is, in the row above.
+        let open = lines
+            .iter()
+            .position(|l| l.starts_with("content, 2 lines"))
+            .expect("no title row");
+        assert!(lines[open + 1].starts_with("1  short"), "{lines:?}");
+        // A line too long for the room wraps, and every part of it is still there:
+        // wrapping is not clipping.
+        for line in &lines {
+            assert!(
+                line.chars().count() <= 44,
+                "a block line ran past the room: {line:?}"
+            );
+        }
         let xs: usize = lines.iter().map(|l| l.matches('x').count()).sum();
         assert_eq!(xs, 40, "{lines:?}");
 
-        // No room for a box: plain lines, because a frame narrower than its own
-        // contents is worse than no frame.
+        // A block narrower than its own gutter is drawn as the lines it is, not as
+        // a title over nothing.
         let tight = call_from_row("file", "path=a.py", &call, None, 10);
         let text: String = tight
             .lines
@@ -4484,6 +4626,23 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("short") && text.contains("xxx"), "{text}");
+    }
+
+    /// The dot inside a call's result is between two like facts, so the worker's
+    /// own duration takes the row's two-space slot instead of a third dot, and a
+    /// duration that is the whole result gets no slot with nothing after it.
+    #[test]
+    fn a_result_dots_only_the_like_facts() {
+        let said = |text: &str| -> String {
+            result_runs(text, ink::quiet())
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect()
+        };
+        assert_eq!(said("0.3s \u{b7} stdout:29B \u{b7} +1"), "0.3s  stdout:29B \u{b7} +1");
+        assert_eq!(said("0.3s"), "0.3s");
+        // A segment that only ends in an `s` is not a duration.
+        assert_eq!(said("status \u{b7} +1"), "status \u{b7} +1");
     }
 
     /// A call in full, from the worker's record: the arguments and the result as
@@ -4507,11 +4666,14 @@ mod tests {
             .join("\n");
         // The head says the path, so the panel does not say it again.
         assert!(!text.contains("path"), "{text}");
-        assert!(text.contains("\u{256d} content \u{b7} 2 lines "), "{text}");
+        // A block is its title row and its lines: no frame, no edge, no border
+        // (`CONTRACT.md` section 4).
+        assert!(text.contains("content, 2 lines"), "{text}");
         assert!(
-            text.contains("\u{2502} one") && text.contains("\u{2502} two"),
-            "{text}"
+            !text.contains('\u{256d}') && !text.contains('\u{256e}') && !text.contains('\u{2502}'),
+            "no frame: {text}"
         );
+        assert!(text.contains("1  one") && text.contains("2  two"), "{text}");
         assert!(text.contains("result:"), "{text}");
         assert!(
             text.contains("created  true") && text.contains("written  7"),
@@ -4586,16 +4748,14 @@ mod tests {
             .iter()
             .map(|r| r.iter().map(|(t, _)| t.as_str()).collect())
             .collect();
-        assert!(boxed[1].contains("1 \u{2502} def f():"), "{boxed:?}");
-        assert!(boxed[2].contains("2 \u{2502}     return 1"), "{boxed:?}");
+        assert_eq!(boxed[0], "content", "the title is the first row: {boxed:?}");
+        assert_eq!(boxed[1], "1  def f():", "{boxed:?}");
+        assert_eq!(boxed[2], "2      return 1", "{boxed:?}");
         // The number is not code: it is drawn in the gutter's tone, and the line
         // after it is highlighted as code.
         let runs = framed("content", &body, 40, 0);
         let gutter = runs[1][1].0.as_str();
-        assert!(
-            gutter.contains('1'),
-            "the gutter comes before the text: {gutter:?}"
-        );
+        assert_eq!(gutter, "1  ", "the gutter comes before the text: {gutter:?}");
         assert!(
             runs[1][1].1.fg == Some(ink::faint()),
             "the number is the gutter's tone"
@@ -4604,7 +4764,7 @@ mod tests {
         let diff = diff_block("@@ -1 +1 @@\n-a\n+b", 40, 0);
         assert!(
             diff.iter()
-                .all(|r| !r.iter().any(|(t, _)| t.contains("\u{2502} 1"))),
+                .all(|r| !r.iter().any(|(t, _)| t.starts_with("1  "))),
             "{diff:?}"
         );
     }
@@ -4626,9 +4786,9 @@ mod tests {
             .map(Line::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("\u{2502} def f():"), "{text}");
-        assert!(text.contains("\u{2502}     if x:"), "{text}");
-        assert!(text.contains("\u{2502}         return 1"), "{text}");
+        assert!(text.contains("1  def f():"), "{text}");
+        assert!(text.contains("2      if x:"), "{text}");
+        assert!(text.contains("3          return 1"), "{text}");
     }
 
     /// The wrap always finishes, whatever the width: a split that cut nothing would
@@ -4697,21 +4857,21 @@ mod tests {
             );
         }
 
-        // A box around a wide body is a box, not a frame its text pokes through,
-        // and a tab in a code line keeps the indent it stands for instead of being
-        // dropped by the terminal and taking the indent with it.
+        // A block around a wide body draws inside the room it is given, and a tab
+        // in a code line keeps the indent it stands for instead of being dropped by
+        // the terminal and taking the indent with it.
         let body: Vec<Body> = ["\u{8868}\u{8868}", "\treturn 1"]
             .into_iter()
             .map(|l| (None, vec![(untabbed(l), Style::new())]))
             .collect();
-        let edges: Vec<usize> = framed("t", &body, 40, 0)
+        let widths: Vec<usize> = framed("t", &body, 40, 0)
             .iter()
             .map(|r| runs_width(r))
             .collect();
-        assert!(edges.len() > 2, "a box around two lines: {edges:?}");
+        assert_eq!(widths.len(), 3, "a title and two lines: {widths:?}");
         assert!(
-            edges.windows(2).all(|w| w[0] == w[1]),
-            "the box was not square: {edges:?}"
+            widths.iter().all(|w| *w <= 40),
+            "a block line ran past the room: {widths:?}"
         );
         let code: String = framed("t", &body, 40, 0)
             .iter()
@@ -4759,18 +4919,23 @@ mod tests {
                 estimated: true,
             })
         };
-        // The head is the thought's own name; the figures hang under it, on the
-        // one line this screen gives a step.
+        // The name is the head and the figures are the one child line under it: a
+        // count and a rate, two spaces and no label, on the quietest tone the palette
+        // has.
         let live = pieces_at(&thought, &all_open(), &mine, Some(0), true);
-        assert_eq!(live[0].text(), "hm");
-        assert_eq!(live[1].text(), "Reasoning | ~2.0k tokens, 351 tok/s");
-        assert_eq!(live[0].lead_style.fg, Some(ink::text()));
-        // The round is over. The dot stops being live and the figures stay: they
-        // are what that round cost, not what is happening now.
+        assert_eq!(live.len(), 2, "the head and the line under it");
+        assert_eq!(live[0].text(), "hm", "the head is the name alone");
+        assert_eq!(live[1].text(), "Reasoning \u{2502} ~2.0k tokens  351 tok/s");
+        // The step's mark says what the step was, not how loud it is: quiet at rest
+        // and quiet while it runs, and the band over the name is the motion.
+        assert_eq!(live[0].lead_style.fg, Some(ink::quiet()));
+        // The round is over. The figures stay: they are what that round cost, not
+        // what is happening now.
         let after = pieces_at(&thought, &all_open(), &mine, None, true);
-        assert_eq!(after[1].text(), "Reasoning | ~2.0k tokens, 351 tok/s");
-        assert_eq!(after[0].lead_style.fg, Some(ink::done()));
-        // A thought with nothing filed is its name and no second line at all.
+        assert_eq!(after[0].text(), "hm");
+        assert_eq!(after[1].text(), "Reasoning \u{2502} ~2.0k tokens  351 tok/s");
+        assert_eq!(after[0].lead_style.fg, Some(ink::quiet()));
+        // A thought with nothing filed is its name alone, and no empty line under it.
         let bare = pieces_at(&thought, &all_open(), &no_figures(), Some(0), true);
         assert_eq!(bare.len(), 1);
         assert_eq!(bare[0].text(), "hm");
@@ -4795,7 +4960,13 @@ mod tests {
             _ => None,
         };
         let ps = pieces_at(&stream, &|_: usize, _: &Row| false, &mine, None, true);
-        assert_eq!(ps[1].text(), "Reasoning | 400 tokens, 100 tok/s  \u{b7}  Ran shell \u{d7}2");
+        assert_eq!(ps[0].text(), "second", "the head is the name alone");
+        assert_eq!(ps.len(), 2, "a tally on the head's line is not said again as a fold row");
+        assert_eq!(
+            ps[1].text(),
+            "Reasoning \u{2502} 400 tokens  100 tok/s   \u{b7}   ran shell \u{d7}2",
+            "the step's figures and what it ran, on the one line under it"
+        );
     }
 
     /// While a round runs, the count is still the whole step's -- it climbs past the
@@ -4816,8 +4987,9 @@ mod tests {
             _ => None,
         };
         let ps = pieces_at(&stream, &|_: usize, _: &Row| false, &mine, Some(2), true);
+        assert_eq!(ps[0].text(), "first", "the head is the name alone");
         assert!(
-            ps[1].text().starts_with("Reasoning | 4.5k tokens, 80 tok/s"),
+            ps[1].text().starts_with("Reasoning \u{2502} 4.5k tokens  80 tok/s"),
             "the step's count with the live round's rate: {:?}",
             ps[1].text()
         );
@@ -4865,11 +5037,16 @@ mod tests {
         let folded = pieces(&stream, &all_open(), &|_| false, &no_figures(), None, true, ROOM, None);
         let said: Vec<String> = folded.iter().map(|p| p.text()).collect();
         assert!(said[0].starts_with("Now the loader is clear"), "{said:?}");
-        assert_eq!(folded[2].text(), "\u{25b8} Look at the loader first", "{said:?}");
-        // The step is named for the second thought, so the line under it cannot say
-        // the same words again: with nothing filed about that round it says what it
-        // is and lets the triangle say the rest.
-        assert_eq!(folded[4].text(), "\u{25b8} thinking", "{said:?}");
+        assert_eq!(folded[1].lead, "  \u{2514} ", "the line under the head");
+        assert_eq!(folded[2].text(), "Look at the loader first", "{said:?}");
+        assert_eq!(
+            folded[2].lead, "  \u{2502} \u{2514} \u{25b8} ",
+            "a thought hangs off the call above it"
+        );
+        // The step is named for the second thought, so that one has already been
+        // said by the head: with nothing filed about its round it draws nothing at
+        // all rather than a line saying `thinking`.
+        assert!(!said.iter().any(|t| t == "thinking"), "{said:?}");
         // This is a column to scroll rather than a page to read: one line each,
         // whatever the thought's length, and the calls still a line each.
         for piece in &folded[1..] {
@@ -4887,7 +5064,8 @@ mod tests {
         };
         let cost = pieces(&stream, &all_open(), &|_| false, &mine, None, true, ROOM, None);
         let said: Vec<String> = cost.iter().map(|p| p.text()).collect();
-        assert!(said.iter().any(|t| t == "\u{25b8} 820 tokens"), "{said:?}");
+        assert!(said[1].contains("820 tokens"), "the figures under the head: {said:?}");
+        assert!(said.iter().any(|t| t == "820 tokens"), "the thought's own: {said:?}");
 
         // Opened on the reader's own fold, the text is there again.
         let open = pieces_at(&stream, &all_open(), &no_figures(), None, true);
@@ -4896,10 +5074,11 @@ mod tests {
         assert!(!all.contains('\u{25b8}'), "an opened thought is not a triangle: {all}");
     }
 
-    /// The count is of tools. A run of one kind says its own count instead, where
-    /// "Ran 2 tools" in front of "read ×2" would say two twice.
+    /// A run of tools is counted once, in the count, and named once, in the verbs:
+    /// `▸ 2 tools  shell, read`. The count is the fold row's own fact, so a verb
+    /// does not carry a `×1` beside it.
     #[test]
-    fn a_run_of_tools_is_counted_as_tools() {
+    fn a_run_of_tools_is_counted_as_calls() {
         let stream = rows(&[
             r#"{"type":"token","id":"a","data":{"state":"thinking","token":"Look, then read."}}"#,
             r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"shell","args":{"command":"ls"}}]}}"#,
@@ -4907,8 +5086,16 @@ mod tests {
             r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"file","args":{"action":"read","path":"a.py"}}]}}"#,
             r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"file","result":{"result":{"content":"x"}}}}"#,
         ]);
-        assert_eq!(ran(&[1, 2], &stream), "Ran 2 tools · read ×1, shell ×1");
-        assert_eq!(ran(&[1, 1], &stream), "Ran shell ×2");
+        assert_eq!(verb_list(&[1, 2], &stream), "shell, read");
+        assert_eq!(verb_list(&[1, 1], &stream), "shell");
+        // And on the screen: the fold row under the step's name.
+        let shut = pieces_at(&stream, &|_, _| false, &no_figures(), None, true);
+        assert_eq!(shut[1].lead, "  \u{2514} ", "the line under the head");
+        assert_eq!(
+            shut[1].text(),
+            "ran shell, read",
+            "what it ran, on the head's own line"
+        );
     }
 
     /// The sweep over a step's name runs in one of two ramps: warm while the model
@@ -4940,9 +5127,9 @@ mod tests {
         // the call, and the row it was writing is not closed until the answer starts.
         let cold = pieces(&tool, &all_open(), &|_| false, &no_figures(), Some(0), true, ROOM, Some(0));
         assert_eq!(cold[0].lines[0][0].1.fg, Some(ink::running_dim()), "the name cools with the band");
-        // And that the step is live at all: the dot blinks, which a step the
-        // frontend could not see being written was not doing.
-        assert_eq!(cold[0].lead_style.fg, Some(blink(true)));
+        // The mark in front says what the step is, not how loud it is: a step at rest
+        // is quiet whatever the band is doing, and only a failure turns it red.
+        assert_eq!(cold[0].lead_style.fg, Some(ink::quiet()));
 
         // The band itself is the blue one, and only the band: a quarter of a cycle in,
         // the highlight is centred on the first character of the name.
@@ -5380,8 +5567,73 @@ mod tests {
         // it wrapped to: a paragraph that stops looking quoted halfway down is a
         // paragraph you read as prose.
         for line in &drawn.lines[1..] {
-            assert_eq!(line.spans[0].content.as_ref(), "  \u{2502} ", "{:?}", drawn.lines);
+            assert_eq!(line.spans[0].content.as_ref(), "  \u{2502}     ", "{:?}", drawn.lines);
         }
+    }
+
+    /// A step of three rounds as the screen draws it, opened. The dump is the
+    /// artifact this shape is judged on.
+    ///   cargo test -p cuacode-quik -- --ignored --nocapture show_the_rounds
+    #[test]
+    #[ignore]
+    fn show_the_rounds() {
+        let stream = rows(&[
+            r#"{"type":"token","id":"a","data":{"state":"user","token":"fix the wrap"}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"thinking","token":"Look at the loader first. Then read the file."}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"shell","args":{"command":"sed -n 1,40p view.rs"}}]}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"shell","result":{"result":{"exit_code":0,"stdout":"a\n"}}}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"thinking","token":"The rail starts at two. Move it to four."}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"edit","args":{"path":"view.rs"}}]}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"edit","result":{"result":{"result":"edited","diff_bytes":1667,"edits":1}}}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"thinking","token":"Now the head. One line for the name."}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"shell","args":{"command":"cargo test"}}]}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"shell","result":{"result":{"exit_code":0,"stdout":"ok"}}}}"#,
+        ]);
+        let mine = |i: usize| match i {
+            1 => Some(Round { tokens: 1100, tps: 342.0, estimated: true }),
+            3 => Some(Round { tokens: 2500, tps: 303.0, estimated: true }),
+            5 => Some(Round { tokens: 900, tps: 250.0, estimated: true }),
+            _ => None,
+        };
+        for open in [false, true] {
+            let opened = move |_: usize, _: &Row| open;
+            let drawn = draw(&pieces(&stream, &opened, &all_folded(), &mine, None, true, 80, None), 80);
+            println!("----- {}", if open { "opened" } else { "shut" });
+            for line in &drawn.lines {
+                println!("|{}", line.to_string().trim_end());
+            }
+        }
+    }
+
+    /// A permission over a command that does not fit one row: the verb on its own,
+    /// the command as a block under it, its strings in the green and its own words
+    /// in the white, and the reason the gate stopped it under that. A short command
+    /// still reads on the call's own line, the way a row names it.
+    #[test]
+    fn a_long_command_is_a_block_and_its_strings_are_green() {
+        let long = serde_json::json!({
+            "args": {"command": "cd /tmp/notebook && sed -i '' 's/a/b/' shot.py && python3 shot.py"},
+            "note": "the command overwrites shot.py",
+        });
+        let body = ask_body("shell", &long);
+        let said: Vec<String> = body.iter().map(|l| l.to_string()).collect();
+        assert_eq!(said[0], "shell", "the verb alone, the command under it");
+        assert!(said[1].starts_with("  cd /tmp/notebook &&"), "{said:?}");
+        assert!(said.iter().any(|l| l.contains("'s/a/b/'")), "{said:?}");
+        let ink_of = |text: &str| {
+            body.iter()
+                .flat_map(|l| l.spans.iter())
+                .find(|s| s.content.contains(text))
+                .map(|s| s.style.fg)
+                .unwrap_or_else(|| panic!("no {text} on the panel: {said:?}"))
+        };
+        assert_eq!(ink_of("'s/a/b/'"), Some(ink::done()), "the string is the green");
+        assert_eq!(ink_of("sed -i"), Some(ink::text()), "the words are the white");
+        assert_eq!(ink_of("overwrites"), Some(ink::text()), "the reason is not the command");
+
+        // Short enough to name on the call's own line, where a row names it.
+        let short = serde_json::json!({"args": {"command": "rm -rf build"}});
+        assert_eq!(ask_body("shell", &short)[0].to_string(), "shell(rm -rf build)");
     }
 
     /// A row showing its detail is spaced from what comes next and not from
@@ -5400,9 +5652,10 @@ mod tests {
         let screen: Vec<String> = drawn.lines.iter().map(Line::to_string).collect();
         assert_eq!(
             screen,
-            // One call, still running: nothing to say under the head yet, and
-            // the call itself is the line under it.
-            vec!["\u{25cf} one two", "  \u{25cf} shell(date)"]
+            // The head, the line under it saying what it ran, and the call at the
+            // child column with the dot that says it is inside this step rather than
+            // a step of its own.
+            vec!["\u{25cf} one two", "  \u{2514} ran shell", "  \u{25cc} shell(date)"]
         );
     }
 
@@ -5429,9 +5682,13 @@ mod tests {
             panel.title
         );
         assert_eq!(
-            text.matches('\u{256d}').count(),
+            text.matches("content, 2 lines").count(),
             1,
-            "one document, one box: {text}"
+            "one document, one block: {text}"
+        );
+        assert!(
+            !text.contains('\u{256d}') && !text.contains('\u{2502}'),
+            "no frame: {text}"
         );
         assert!(
             !text.contains("path"),
@@ -5451,11 +5708,46 @@ mod tests {
         );
     }
 
-    /// The answer is what the run was for rather than a step through it, so it is
-    /// given a blank line on both sides -- calls above and below it, each with its
-    /// own short result, which would otherwise read as one column of steps.
+    /// One blank row between voices: your line stands alone with whatever rode in on
+    /// it, then a blank, then the reply. The step's own rows stay tight under the
+    /// sentence that led to them, so the air belongs to the change of speaker and not
+    /// to every round of work.
     #[test]
-    fn the_answer_stands_off_the_calls_around_it() {
+    fn your_line_stands_alone_and_the_reply_takes_the_air() {
+        let stream = rows(&[
+            r#"{"type":"token","id":"a","data":{"state":"user","token":"hi"}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"notice","token":"recall: 1 memory may bear on this scope"}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"content","token":"Checking"}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"read","args":{"path":"a.py"}}]}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"read","result":{"result":{"path":"a.py","content":"x"}}}}"#,
+        ]);
+        let nothing_open = |_: usize, _: &Row| false;
+        let drawn = draw(
+            &pieces_at(&stream, &nothing_open, &no_figures(), None, true),
+            60,
+        );
+        // Trimmed at the end: the plate under the prompt is padding, and this test
+        // is about where the blank rows are.
+        let screen: Vec<String> = drawn
+            .lines
+            .iter()
+            .map(|l| l.to_string().trim_end().to_string())
+            .collect();
+        assert_eq!(
+            screen,
+            vec![
+                "\u{276f} hi",
+                "  recall: 1 memory may bear on this scope",
+                "",
+                "\u{25cf} Checking",
+                "\u{2713} read(a.py)  content:1B",
+            ]
+        );
+    }
+
+    /// The answer opens and the work under it hangs tight.
+    #[test]
+    fn the_answer_opens_and_the_work_hangs_under_it() {
         let stream = rows(&[
             r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"shell","args":{"command":"date"}}]}}"#,
             r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"shell","result":{"result":{"exit_code":0,"stdout":"Friday\n"}}}}"#,
@@ -5472,13 +5764,10 @@ mod tests {
         assert_eq!(
             screen,
             vec![
-                "\u{25cf} shell(date)",
-                "  \u{2514} stdout:7B \u{b7} +1",
+                "\u{2713} shell(date)  stdout:7B \u{b7} +1",
                 "",
                 "\u{25cf} it is Friday",
-                "",
-                "\u{25cf} shell(ls)",
-                "  \u{2514} stdout:10B \u{b7} +1",
+                "\u{2713} shell(ls)  stdout:10B \u{b7} +1",
             ]
         );
 
@@ -5495,7 +5784,7 @@ mod tests {
             40,
         );
         let screen: Vec<String> = drawn.lines.iter().map(Line::to_string).collect();
-        assert_eq!(screen, vec!["\u{25cf} shell \u{d7}2"]);
+        assert_eq!(screen, vec!["\u{25b8} 2 tools  shell"]);
     }
 
     #[test]
@@ -5567,8 +5856,8 @@ mod tests {
             screen,
             vec![
                 "\u{25cf} porting the composer",
-                "  \u{2514} 1/2 done \u{b7} port the composer",
-                "  \u{2514} lines 1",
+                "  1/2 done  port the composer",
+                "  \u{2514} ran read",
             ]
         );
         // The plan's own summary is the tone the eye lands on, and the step it is on
@@ -5604,7 +5893,7 @@ mod tests {
             screen,
             vec![
                 "\u{25cf} porting the composer",
-                "  \u{2514} 1/2 done \u{b7} port the composer",
+                "  1/2 done  port the composer",
             ]
         );
     }
@@ -5621,7 +5910,7 @@ mod tests {
             screen,
             vec![
                 "\u{25cf} porting the composer",
-                "  \u{2514} 2/5 done \u{b7} port the composer",
+                "  2/5 done  port the composer",
                 "  \u{2713}  1  read the tool",
                 "  \u{2713}  2  check the wrap",
                 "  \u{25b8}  3  port the composer",

@@ -1,9 +1,12 @@
-//! quik: CuaCode's terminal frontend, built to the Figma page 2 design.
+//! quik: CuaCode's terminal frontend, drawn to `CONTRACT.md` in this session's
+//! notebook.
 //!
-//! One screen: three lines of header, the conversation, and the composer -- one
-//! card with the message in it -- under a row of counts. The conversation is the same
-//! `cuacode::session` and `cuacode::transcript` the app reads, so there is one
-//! model of what a conversation is and two drawings of it.
+//! One screen: one header row, the conversation, one rule, the composer, and the
+//! status row on the last line. Space separates and boxes do not, so the rule over
+//! the composer is the only rule on the screen and the rail down the message is the
+//! only vertical mark. The conversation is the same `cuacode::session` and
+//! `cuacode::transcript` the app reads, so there is one model of what a
+//! conversation is and two drawings of it.
 //!
 //!   quik                       talk to the worker
 //!   quik <message>             open the conversation with it, sent the
@@ -16,11 +19,12 @@
 //!                                instead (--continue and -r are the same flag)
 //!   quik --fixture f.jsonl     replay a recorded stream, no worker at all
 //!   quik --print --fixture f   fold a stream and print it, no terminal
+//!   quik --frame [w x h]       one frame of that stream as characters
 //!   quik --version             the build id alone: <commits>.<short sha>
 //!
-//! The header carries that id, and one line under it in yellow when the remote
-//! has commits this tree does not. `cuacode doctor` is where the whole answer
-//! lives, including the upgrade.
+//! The header carries that id and the directory a message would run in, on one row.
+//! One line under the header, in yellow, when the remote has commits this tree does
+//! not; `cuacode doctor` is where the whole answer lives, including the upgrade.
 //!
 //! The terminal's own background is set to the design's page, so the screen is
 //! the design's colour rather than whatever the profile happens to use.
@@ -52,7 +56,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 use ratatui::{Frame, Terminal};
 
 use cuacode::attach;
@@ -96,8 +100,9 @@ fn answered() -> &'static str {
     "\u{1b}]9;cua-code-needs-you-answer\u{7}"
 }
 
-/// The box's own line: two cells, a light vertical rule and the cell the text
-/// starts in. The same weight the box's two rules are drawn in.
+/// The composer's own line: two cells, a light vertical rule and the cell the text
+/// starts in. It is the only vertical mark on the screen, and the accent's one use in
+/// chrome.
 const RAIL: &str = "\u{2502} ";
 
 /// The tallest the box grows. A message of twenty lines is a document, and the
@@ -105,9 +110,10 @@ const RAIL: &str = "\u{2502} ";
 /// to the caret instead of taking the pane.
 const FIELD_MAX: usize = 8;
 
-/// The width the composer opens at on a screen with nothing said in it yet: opencode's
-/// own 75, wide enough for a sentence and narrow enough to read as a place to type.
-const HOME_WIDTH: usize = 75;
+/// The width the composer is, on either screen: opencode's own 75, wide enough for a
+/// sentence and narrow enough to read as a place to type, and never wider than the
+/// pane less the cell of air it keeps on either side.
+const COMPOSER_W: usize = 75;
 /// The cells a row of the message owes before its text: the prompt glyph and the
 /// space after it. The wrap, the caret and a click all count from the same two.
 const LEAD: usize = 2;
@@ -163,8 +169,8 @@ fn main() -> io::Result<()> {
     }
 
     // One whole frame, drawn into a buffer and written out: the screen as text,
-    // with the header, the card, the field and the colours' shapes. The only way
-    // to see the layout without a terminal, and the way a design is checked.
+    // with the header, the conversation, the composer and the colours' shapes. The
+    // only way to see the layout without a terminal, and the way a design is checked.
     if args.iter().any(|a| a == "--frame") {
         let path = fixture.ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "--frame needs --fixture <path>")
@@ -526,7 +532,7 @@ struct Ask {
 /// the keys out of their hands in the middle of a word is what makes a prompt feel
 /// thrown at them. The worker is blocked on the answer either way, so the wait costs
 /// nothing but the wait.
-const ASK_AFTER: Duration = Duration::from_millis(3500);
+const ASK_AFTER: Duration = Duration::from_secs(3);
 
 impl Ask {
     /// Whether this is a question the model asked rather than a permission.
@@ -543,16 +549,6 @@ impl Ask {
     fn rows(&self) -> usize { self.options.len() + 1 }
 
     fn on_custom(&self) -> bool { self.picked >= self.options.len() }
-
-    /// What the panel is called. A person asked a question is looking at a
-    /// question, not at a tool: naming the box `ask_user` put our word for the
-    /// mechanism where their word for what is happening belongs. The count is
-    /// there because "am I nearly done" is the first thing anyone wants to know.
-    fn title(&self) -> String {
-        if !self.is_question() { return format!(" allow {}? ", self.name); }
-        if self.of > 1 { format!(" question {} of {} ", self.n, self.of) }
-        else { " question ".to_string() }
-    }
 
     /// Whether there is a list to move around in. With no options there is only
     /// the text row, and up/down have nothing to do -- so they must not eat the
@@ -595,8 +591,8 @@ struct App {
     /// `field_rows` and read by the same click.
     field_top: u16,
     /// Where the field's first column is on screen, put there by the same frame. It is
-    /// zero when the frame was too small for the card and the message was drawn straight
-    /// onto the pane, and the card's edge when it was not: a click counts the prompt
+    /// the box's own left edge: the composer is centred on the opening screen and
+    /// starts at the pane's left edge in a conversation, and a click counts the prompt
     /// and the text from the column the frame actually drew them at.
     field_left: u16,
     /// Where the caret sits, in characters from the start of the message. The
@@ -852,9 +848,9 @@ impl App {
         }
     }
 
-    /// Put a held prompt up, and say whether it went up. A permission waits for the
-    /// keyboard to be still for `ASK_AFTER`, which is what makes it arrive at a pause
-    /// rather than over a sentence; a question does not wait at all.
+    /// Put a held prompt up, and say whether it went up. Every prompt, question or
+    /// permission, waits for the keyboard to be still for `ASK_AFTER`, which is what
+    /// makes it arrive at a pause rather than over a sentence.
     fn raise_ask(&mut self) -> bool {
         if self.prompt.is_some() {
             return false;
@@ -862,11 +858,7 @@ impl App {
         let Some(ask) = self.pending.take() else {
             return false;
         };
-        // A permission is an interruption and waits for the keyboard to be still.
-        // A question is what the person is waiting on: holding it leaves the screen
-        // silent while the worker sits blocked on them, and every keypress pushes it
-        // further away. It goes up at once, over whatever is half typed.
-        if !ask.is_question() && self.since_key.elapsed() < ASK_AFTER {
+        if self.since_key.elapsed() < ASK_AFTER {
             self.pending = Some(ask);
             return false;
         }
@@ -979,11 +971,10 @@ impl App {
                     ..asked
                 }
             };
-            // A permission is held rather than shown: the worker is blocked either
-            // way, and a panel that takes the keyboard out of someone's hands
-            // mid-sentence is worse than a question that arrives a second later.
-            // `raise_ask` puts it up once the keyboard has been still for
-            // `ASK_AFTER`. A question is not held: it goes up over the sentence.
+            // Held rather than shown: the worker is blocked either way, and a panel
+            // that takes the keyboard out of someone's hands mid-sentence is worse
+            // than one that arrives a few seconds later. `raise_ask` puts it up once
+            // the keyboard has been still for `ASK_AFTER`.
             self.pending = Some(asked);
             // The question has the keyboard, so a menu open under it would be a
             // list of things that cannot be chosen.
@@ -1011,6 +1002,7 @@ impl App {
             // borrowed: the picker's own row says it, because on a box that is the one
             // fact a person needs before choosing it.
             let where_new = self.new_session_where();
+            let now = self.now();
             if let Some(open) = self.menu.as_mut().filter(|open| open.kind == reply.kind) {
                 // Which provider a catalog belongs to travels with it, rather
                 // than being guessed from what the frontend last heard.
@@ -1023,7 +1015,7 @@ impl App {
                 // second fill must carry this frontend's own verbs too, or the
                 // row being filtered for goes out from under the keystrokes.
                 open.fill(match reply.kind {
-                    Kind::Commands => menu::with_local(reply.items.clone()),
+                    Kind::Commands => menu::with_local(reply.items.clone(), &now),
                     // The list is that machine's own conversations, and the row above
                     // them is the one that is not on it yet.
                     Kind::Sessions => menu::sessions(&where_new, reply.items.clone()),
@@ -1163,21 +1155,28 @@ impl App {
         self.log.rows.is_empty() && self.prompt.is_none() && self.opened.is_none()
     }
 
-    /// The top row of the frame: what this is, and where it is running. The build
-    /// id is the one fact a screen cannot show by being used, and the directory is
-    /// the conversation's own -- on a box that is a path on that machine, and this
-    /// process's cwd is a path on this one.
-    fn header(&self) -> Vec<Line<'static>> {
-        let mut out = vec![Line::from(vec![
-            Span::styled(" Cuacode-RS", Style::new().fg(ink::text()).add_modifier(Modifier::BOLD)),
-            Span::raw("  "),
-            Span::styled(format!("v{}", version::ID), Style::new().fg(ink::faint())),
-        ])];
+    /// The top of the frame: what this is and where it is running, on one dim row,
+    /// and one blank row under it.
+    ///
+    /// Chrome is one row where it can be, and this is two facts on one row rather
+    /// than a nameplate over a directory. The blank is what keeps the first turn
+    /// from reading as a third line of the header; it is drawn here rather than
+    /// left to the conversation, which does not know the header exists.
+    ///
+    /// The build id is the one fact a screen cannot show by being used, and the
+    /// directory is the conversation's own -- on a box that is a path on that
+    /// machine, and this process's cwd is a path on this one. `width` is the pane,
+    /// because a directory longer than the row keeps its tail and loses its head.
+    fn header(&self, width: usize) -> Vec<Line<'static>> {
+        let id = format!("quik v{}", version::ID);
+        let mut spans = vec![Span::styled(id.clone(), Style::new().fg(ink::faint()))];
         let dir = self.working_dir();
-        if !dir.is_empty() {
-            out.push(Line::from(Span::styled(format!(" {dir}"), Style::new().fg(ink::dim()))));
+        let room = width.saturating_sub(id.chars().count() + 2);
+        if !dir.is_empty() && room > 8 {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(tail(&dir, room), Style::new().fg(ink::dim())));
         }
-        out
+        vec![Line::from(spans), Line::from("")]
     }
 
     /// Where a message typed into this screen would run: the conversation's own
@@ -1193,40 +1192,82 @@ impl App {
             .unwrap_or_else(session::working_dir)
     }
 
-    /// The line under the card, as three zones on one row: what the round is doing,
-    /// how much of the window the conversation has filled, and the counts the worker
-    /// reported.
+    /// What the `/` menu's rows are set to: the snapshot, and the directory the next
+    /// message would run in, which only this screen knows because on a box it is a path
+    /// on that machine.
+    fn now(&self) -> menu::Now {
+        menu::Now::of(self.sess.as_ref().map(|s| &s.snap)).at(self.working_dir())
+    }
+
+    /// The frame's last row: what the round is doing, the model answering it, the
+    /// window it has filled and the one key that is live, two spaces apart.
     ///
     /// `None` is a replay: no worker, so no session, so no row. A session always has
-    /// one, even before it has reported anything, because a row that appears the
-    /// moment the first number arrives moves the card under the person typing in it.
-    /// What is empty stays empty: an absence is not a zero, and the zones say nothing
-    /// the wire did not send.
+    /// one, even before it has reported anything, because a row that appeared the
+    /// moment the first number arrived would move the composer under the person typing
+    /// in it. What is empty stays empty: an absence is not a zero.
     ///
-    /// `width` is the pane, which the right zone is pushed against.
+    /// `width` is the pane, which the row is drawn across.
     fn status_text(&self, width: usize) -> Option<Line<'static>> {
         let sess = self.sess.as_ref()?;
-        Some(status_line(&sess.snap, width, self.ms()))
+        Some(status_line(&sess.snap, width, self.ms(), self.step()))
+    }
+
+    /// What the round is doing, in words, for the status row.
+    ///
+    /// A prompt the worker is blocked on is the first thing a person needs to know,
+    /// and then the round's own work: the call in flight, named the way the
+    /// transcript names it, because it is one fact and this screen owns one
+    /// vocabulary for it. A fold is the one pause where the worker waits on a model
+    /// nobody can see, so it says so instead of sitting still for a minute.
+    ///
+    /// `None` is at rest: nothing runs, so the row says nothing about it.
+    fn step(&self) -> Option<String> {
+        let sess = self.sess.as_ref()?;
+        // An error is the row itself; a step beside it would be a second thing to
+        // read on the one row that has one thing to say.
+        if !sess.snap.error.trim().is_empty() {
+            return None;
+        }
+        if self.prompt.is_some() || self.pending.is_some() {
+            return Some("waiting for you".to_string());
+        }
+        if !sess.snap.state.busy() {
+            return None;
+        }
+        if let Some(name) = &sess.snap.peer_waiting {
+            return Some(waiting_words(name));
+        }
+        if !sess.snap.compacting.is_empty() && sess.snap.compacting != "done" {
+            return Some("compacting".to_string());
+        }
+        if sess.snap.state == State::Tools
+            && let Some(words) = in_flight(&self.log.rows)
+        {
+            return Some(words);
+        }
+        Some(match sess.snap.phase.as_str() {
+            "" => "thinking".to_string(),
+            phase => phase.to_string(),
+        })
     }
 
     /// The message inside the composer: the rows it wraps to, with the caret in it. The
-    /// only place the keyboard types; what the round is doing lives on the model row under
-    /// it, not on the line being typed.
+    /// only place the keyboard types; what the round is doing lives on the status row at
+    /// the bottom of the frame, not on the line being typed.
     ///
-    /// `height` is what the card's interior gave the box, which is one row per row the
-    /// message wraps to, up to `FIELD_MAX`. Past that the window follows the caret
-    /// rather than the end of the message: the caret is where the next character
-    /// lands, so it is what has to be on screen.
+    /// `height` is what the frame gave the message, which is one row per row it wraps
+    /// to, up to `FIELD_MAX`. Past that the window follows the caret rather than the end
+    /// of the message: the caret is where the next character lands, so it is what has to
+    /// be on screen.
     ///
     /// `top` is the field's first row on screen, which is only needed by a chip:
     /// it is the row comparison that says whether the pointer is on this one.
     fn field_lines(&self, width: usize, height: usize, top: u16) -> Vec<Line<'static>> {
-        if self.prompt.is_some() {
-            // A prompt is drawn as its own panel, not as a line in this box: it has a
-            // list in it, and the field is not where it is answered. This line is only
-            // what remains of the box while one is up.
-            return vec![Line::from("")];
-        }
+        // A prompt has the keyboard, but it does not take the message: the text is
+        // still here and still what will be sent, so the box keeps drawing it, quieter
+        // and with no caret. A blank box under a panel read as the message being lost.
+        let asking = self.prompt.is_some();
         // The prompt's two cells are the box's, not the text's: a row wraps where the
         // text stops fitting beside them, which is what `field_height` counts too.
         let inner = width.saturating_sub(LEAD).max(1);
@@ -1237,10 +1278,10 @@ impl App {
         let mut out = Vec::new();
         for li in first_shown..first_shown + shown {
             let first = li == 0;
-            // The box's own line, down every row of the message: one mark in the
-            // accent, the text a cell inside it. `\u{2502}` is the light weight, the same
-            // one the box's two rules are drawn in, so the box is one family at one
-            // weight and the accent is what says it is a line rather than a border.
+            // The composer's own line, down every row of the message: one mark in the
+            // accent, the text a cell inside it. `\u{2502}` is the light weight, so the
+            // rail is one family at one weight and the accent is what says it is a line
+            // rather than a border.
             let lead = RAIL;
             let (line, tags): (Vec<char>, Vec<u8>) = cols[rows[li].0..rows[li].1]
                 .iter()
@@ -1248,7 +1289,9 @@ impl App {
                 .unzip();
             let text: String = line.into_iter().collect();
             let caret_at = caret_col.saturating_sub(rows[li].0);
-            let mine = li == caret_row && (!self.input.is_empty() || !self.shots.is_empty());
+            let mine = !asking
+                && li == caret_row
+                && (!self.input.is_empty() || !self.shots.is_empty());
             // Which chip the pointer is on, if the pointer is on this row: the
             // column it is over is a column of the row, since a row is now as wide
             // as the box and never wider.
@@ -1257,17 +1300,29 @@ impl App {
                 let text = self.field_left + LEAD as u16;
                 (row && x >= text).then(|| x.saturating_sub(text) as usize)
             });
-            let mut spans = vec![Span::styled(lead, Style::new().fg(ink::call()))];
+            let mut spans = vec![Span::styled(
+                lead,
+                Style::new().fg(if asking { ink::rule() } else { ink::call() }),
+            )];
             let cs: Vec<char> = text.chars().collect();
             // Which chip the pointer is over, if it is over one of them at all.
             let under_pointer = pointer.and_then(|p| tags.get(p).copied()).filter(|t| *t != 0);
             let mut run = String::new();
             let mut run_tag = 0u8;
+            // While a prompt is up the message is not the thing being edited, and the
+            // tones say so: one grey, the pointer's highlight aside.
+            let tone = |tag: u8| {
+                if asking {
+                    Style::new().fg(ink::quiet())
+                } else {
+                    chip_style(tag, under_pointer)
+                }
+            };
             let flush = |spans: &mut Vec<Span<'static>>, run: &mut String, tag: u8| {
                 if run.is_empty() {
                     return;
                 }
-                spans.push(Span::styled(std::mem::take(run), chip_style(tag, under_pointer)));
+                spans.push(Span::styled(std::mem::take(run), tone(tag)));
             };
             for (k, (c, tag)) in cs.iter().zip(tags.iter()).enumerate() {
                 let tag = *tag;
@@ -1868,6 +1923,37 @@ impl App {
                 }
                 return;
             }
+            // The three commands whose answer is a list this screen draws. Typed
+            // whole they open it, because the worker's own answer to a bare
+            // `/provider` is one line of prose and the list beside it was filled and
+            // never shown. With an argument they go down the pipe unchanged:
+            // `/provider fr` is the worker's syntax, so the guard is `==`.
+            // `/cwd` keeps its word on the line: choosing a directory writes
+            // `/cwd <path>` after the anchor, and a picker opened on an empty line
+            // would write a bare path the worker reads as prose.
+            // `/effort` is deliberately not here: its five rungs are the worker's
+            // own table and nothing on the wire carries them.
+            match text.as_str() {
+                "/provider" => {
+                    self.input.clear();
+                    self.caret = 0;
+                    self.pick(Kind::Providers);
+                    return;
+                }
+                "/model" => {
+                    self.input.clear();
+                    self.caret = 0;
+                    self.pick(Kind::Models);
+                    return;
+                }
+                "/cwd" => {
+                    self.input = "/cwd ".to_string();
+                    self.caret = self.chars();
+                    self.open_cwd_picker();
+                    return;
+                }
+                _ => {}
+            }
         }
         let images: Vec<attach::Image> = self.shots.iter().map(|s| s.image.clone()).collect();
         // Drawn here and not sent to the worker: a live turn is never echoed
@@ -2076,6 +2162,12 @@ impl App {
     /// column belongs to. A column `LEAD` in from the field's own first column is the
     /// prompt, so the tag comes off that much.
     fn chip_at(&self, column: u16, row: u16) -> Option<usize> {
+        // A prompt has the keyboard, so nothing in the box is clickable: removing a
+        // picture from a message nobody is editing would be the click doing something
+        // the panel in front of it is not.
+        if self.prompt.is_some() {
+            return None;
+        }
         let (_, _, styles) = self
             .field_rows
             .iter()
@@ -2121,7 +2213,7 @@ impl App {
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let cmd = k.modifiers.contains(KeyModifiers::SUPER);
         // Any key at all is someone at the keyboard, and the clock a held prompt
-        // waits on is this one: 3.5 seconds after the last of them, not before.
+        // waits on is this one: 3 seconds after the last of them, not before.
         self.since_key = Instant::now();
 
         // What this key is, if it is one of the screen's own. A character AltGr
@@ -2533,7 +2625,7 @@ impl App {
         let mut open = Menu::open(kind, anchor);
         let held = match kind {
             Kind::Commands => {
-                open.fill(menu::with_local(self.commands.clone()));
+                open.fill(menu::with_local(self.commands.clone(), &self.now()));
                 !self.commands.is_empty()
             }
             Kind::Skills => {
@@ -3075,34 +3167,12 @@ fn waiting_words(name: &str) -> String {
     }
 }
 
-/// How many cells the context gauge is. Six: a figure wide enough to be read as a
-/// gauge at a glance, narrow enough that the row still holds the state and the
-/// counts beside it.
-const GAUGE_CELLS: usize = 6;
-/// The gauge's two cells: filled and empty. Two shapes of the same width, so a
-/// gauge that fills never moves the row around it.
-const GAUGE_FULL: &str = "\u{2588}";
-const GAUGE_EMPTY: &str = "\u{2591}";
+/// The rows the status row owns: the row itself. It sits on the frame's last
+/// line, and the composer's own row above it is what separates the two.
+const STATUS_ROWS: usize = 1;
 
-/// Why a fold is on: the one pause where the worker is blocked on a model the
-/// person cannot see, so the words say the word, the size, and what it frees.
-fn compacting_words(snap: &Snapshot) -> String {
-    let freed = snap.compact_freed;
-    match (freed, snap.compact_folded) {
-        (f, n) if f > 0 && n > 0 =>
-            format!("\u{25c6} compacting: {n} records into a summary, {}k chars freed", f / 1000),
-        (f, _) if f > 0 => format!("\u{25c6} compacting: {}k chars freed", f / 1000),
-        _ => "\u{25c6} compacting the conversation into a summary".to_string(),
-    }
-}
-
-/// Two spaces between two facts on the status row: enough that a count and a mode
-/// are two things rather than one word.
-fn spaced(zone: &mut Vec<Span<'static>>) {
-    if !zone.is_empty() {
-        zone.push(Span::raw("  "));
-    }
-}
+/// The rows the update notice owns: the sentence and the gap under it.
+const NOTICE_ROWS: usize = 2;
 
 /// The width of a zone in cells, which is what the right one is pushed against.
 fn zone_width(zone: &[Span<'static>]) -> usize {
@@ -3122,168 +3192,157 @@ fn switch_refusal(snap: Option<&Snapshot>) -> Option<&'static str> {
 }
 
 
-/// The context gauge: how much of the window the conversation fills, as a bar and a
-/// percentage. Both numbers are the wire's; with no window reported there is no
-/// percentage to take, so it says what it does know instead of a fraction of a number
-/// nobody sent.
-fn context_gauge(snap: &Snapshot) -> Vec<Span<'static>> {
-    let mut out: Vec<Span<'static>> = Vec::new();
-    if snap.context_max > 0 {
-        let percent = (snap.context_used * 100 / snap.context_max).clamp(0, 100) as usize;
-        let filled = (percent * GAUGE_CELLS / 100).min(GAUGE_CELLS);
-        // A gauge filling up is a state, not decoration: quiet, then warning, then
-        // the tone this screen fails in.
-        let tone = if percent >= 90 {
-            ink::failed()
-        } else if percent >= 70 {
-            ink::warn()
+/// The window the conversation has filled, as `12k of 200k`, in the wire's own
+/// numbers. A window the worker never reported leaves the count alone rather than
+/// inventing a denominator for it, and a conversation that has used nothing says
+/// nothing.
+fn context_words(snap: &Snapshot) -> Option<String> {
+    if snap.context_used <= 0 {
+        return None;
+    }
+    match snap.context_max > 0 {
+        true => Some(format!(
+            "{} of {}",
+            plenty(snap.context_used),
+            plenty(snap.context_max)
+        )),
+        false => Some(plenty(snap.context_used)),
+    }
+}
+
+/// The frame's last row: what the round is doing, then the model, the window it has
+/// filled, and the one key that is live -- two spaces apart, left to right.
+///
+/// Every figure is one the worker sent or a word about what it is doing. A fact with
+/// nothing to say says nothing: an absence is not a zero, and the space it would
+/// have taken stays empty. The whole row is `quiet` except the state's own words,
+/// because the conversation above it is the only bright thing on the screen.
+///
+/// `step` is what the round is doing, already in words: `App::step` is what knows
+/// the transcript and the prompt, and this is the row that draws it. At rest there
+/// is no step and no dot at all.
+///
+/// A pane too narrow for the whole row gives up the key first, then the window,
+/// then the model. What is running, and a gate that is standing open, never go.
+fn status_line(snap: &Snapshot, width: usize, ms: u128, step: Option<String>) -> Line<'static> {
+    let quiet = Style::new().fg(ink::quiet());
+    // An error is the row: what happened is the only thing worth saying, and the
+    // model beside it is not worth the cells.
+    let trouble = snap.error.lines().next().unwrap_or("").trim();
+    if !trouble.is_empty() {
+        return Line::from(Span::styled(
+            ellipsize(trouble, width),
+            Style::new().fg(ink::failed()),
+        ));
+    }
+    // The facts, left to right, each with the rank that decides when it is given up:
+    // 1 the key, 2 the window, 3 the model, 4 the mode, 5 the state.
+    let mut facts: Vec<(u8, Vec<Span<'static>>)> = Vec::new();
+    if let Some(step) = step {
+        let mut zone = if snap.state.busy() {
+            scan::dots(&snap.state, ms)
         } else {
-            ink::faint()
+            Vec::new()
         };
-        out.push(Span::styled(GAUGE_FULL.repeat(filled), Style::new().fg(tone)));
-        // The empty rungs are the hairline this screen draws an edge in, so a gauge at
-        // a fifth reads as one lit cell and five cells of track rather than as six of
-        // the same thing.
-        out.push(Span::styled(
-            GAUGE_EMPTY.repeat(GAUGE_CELLS - filled),
-            Style::new().fg(ink::rule()),
-        ));
-        out.push(Span::styled(format!(" {percent}%"), Style::new().fg(ink::faint())));
-    } else if snap.context_used > 0 {
-        out.push(Span::styled(
-            format!("ctx {} (window unknown)", plenty(snap.context_used)),
-            Style::new().fg(ink::faint()),
-        ));
+        if !zone.is_empty() {
+            zone.push(Span::raw(" "));
+        }
+        zone.push(Span::styled(step, Style::new().fg(ink::text())));
+        facts.push((5, zone));
     }
-    out
-}
-
-/// The rate the worker reported, when it reported one: a round that has said nothing
-/// about how fast it is going says nothing about it.
-fn token_rate(snap: &Snapshot) -> Vec<Span<'static>> {
-    let mut out: Vec<Span<'static>> = Vec::new();
-    if snap.tps > 0.0 {
-        let est = if snap.tps_est { " est" } else { "" };
-        out.push(Span::styled(format!("{:.0} tok/s{est}", snap.tps), Style::new().fg(ink::quiet())));
+    if !snap.model.is_empty() {
+        facts.push((3, vec![Span::styled(snap.model.clone(), quiet)]));
     }
-    out
-}
-
-/// A hint as this screen writes one: the key in the tone you read by and its words
-/// after it, quieter. A key map is read as pairs -- the key is what you are looking
-/// for and the words are what you check it against -- so the two are told apart
-/// rather than set as one grey line.
-fn hint(key: &str, words: &str) -> Vec<Span<'static>> {
-    vec![
-        Span::styled(key.to_string(), Style::new().fg(ink::text())),
-        Span::styled(format!(" {words}"), Style::new().fg(ink::quiet())),
-    ]
-}
-
-/// Two hints, two cells of air between them: opencode's own spacing for a pair of
-/// keys at the end of a bar.
-fn hint_pair(first: (&str, &str), second: (&str, &str)) -> Vec<Span<'static>> {
-    let mut spans = hint(first.0, first.1);
-    spans.push(Span::raw("  "));
-    spans.extend(hint(second.0, second.1));
-    spans
-}
-
-/// The row under the card, as three zones: the dots and what is happening at its left,
-/// the conversation's figures in the middle, and the counts, the permission mode and
-/// the keys at its right, against the pane's own edge.
-///
-/// Every figure is one the worker sent, or the one clock this frontend owns -- the
-/// round's elapsed seconds, which `view::turn` also draws and which is why it is
-/// written to the same tenth. A zone with nothing to say says nothing: an absence is
-/// not a zero, and the space it would have taken stays empty.
-///
-/// A free function over the snapshot, rather than only a method on `App`, so the row
-/// can be read in a test without a worker behind it.
-fn status_line(snap: &Snapshot, width: usize, ms: u128) -> Line<'static> {
-    // The dots and the key that is live beside them are never given up: they are what
-    // says a round is running, and how to get out of it.
-    let mut lead: Vec<Span<'static>> = scan::dots(&snap.state, ms);
-    lead.push(Span::raw(" "));
-    let mut head: Vec<Span<'static>> = Vec::new();
+    if let Some(window) = context_words(snap) {
+        facts.push((2, vec![Span::styled(window, quiet)]));
+    }
+    // A gate that is standing open is a fact you must not have to go looking for, so
+    // it is said in the mode's own words. The gate's default says nothing: it is
+    // what everyone has, and it is a `/` row's value.
+    if !snap.mode.is_empty() && snap.mode != "ask" {
+        facts.push((4, vec![Span::styled(snap.mode.clone(), quiet)]));
+    }
     if snap.state.busy() {
-        head.extend(hint("esc", "interrupt"));
+        facts.push((1, vec![Span::styled("esc interrupt", quiet)]));
     }
-
-    // Another agent's message is in the mailbox and the round in flight has not carried
-    // it into the model yet. It is not the message and nothing about the conversation
-    // changes here; the row says the wait, with the name the worker put on the knock,
-    // and a knock from nobody in particular still says a peer is waiting rather than
-    // inventing a name for it.
-    //
-    // A fold is the one pause where the worker is blocked on a model the person cannot
-    // see, so the row says what it is doing rather than sitting still for a minute.
-    let mut note: Vec<Span<'static>> = Vec::new();
-    if let Some(name) = &snap.peer_waiting {
-        note.push(Span::styled(waiting_words(name), Style::new().fg(ink::quiet())));
-    }
-    if !snap.compacting.is_empty() && snap.compacting != "done" {
-        if !note.is_empty() {
-            spaced(&mut note);
-        }
-        note.push(Span::styled(compacting_words(snap), Style::new().fg(ink::warn())));
-    }
-    let mut perms: Vec<Span<'static>> = Vec::new();
-    if !snap.mode.is_empty() {
-        perms.push(Span::styled("perms ", Style::new().fg(ink::faint())));
-        perms.push(Span::styled(snap.mode.clone(), Style::new().fg(ink::text())));
-    }
-    // The two keys that are true either way, at the end of the line: a round in flight
-    // has no enter to send, so its pair is the calls a run can be watched through, and
-    // a row of twenty bindings is a key map on the screen rather than an answer to
-    // "what do I press now". `/help` is the door to the rest.
-    let keys = hint_pair(
-        match snap.state.busy() {
-            true => ("ctrl+o", "calls"),
-            false => ("enter", "send"),
-        },
-        ("/help", "keys"),
-    );
-
-    // A pane too narrow for the whole row gives up the asides before it gives up the
-    // keys: the rate, then the gauge, then the note, then the permission mode. The
-    // dots, the key beside them and the two at the right end stay, because what to
-    // press is what this row is for.
-    let mut keep = [true; 2];
+    let mut keep = vec![true; facts.len()];
     loop {
-        let left = joined(&lead, &[head.as_slice()]);
-        let right = joined(&[], &[
-            if keep[0] { note.as_slice() } else { &[] },
-            if keep[1] { perms.as_slice() } else { &[] },
-            keys.as_slice(),
-        ]);
-        if zone_width(&left) + zone_width(&right) + 1 <= width || !keep.iter().any(|k| *k) {
-            return row(left, right, width);
+        let spans = fact_row(&facts, &keep);
+        if zone_width(&spans) <= width || !keep.iter().any(|k| *k) {
+            return Line::from(spans);
         }
-        match keep.iter().position(|k| *k) {
-            Some(at) => keep[at] = false,
-            None => return row(left, right, width),
+        // The lowest rank still standing goes, and the state never does.
+        let next = (0..facts.len())
+            .filter(|i| keep[*i] && facts[*i].0 < 5)
+            .min_by_key(|i| facts[*i].0);
+        match next {
+            Some(i) => keep[i] = false,
+            None => return Line::from(spans),
         }
     }
 }
 
-/// A zone out of its parts, two cells of air between them and the empty ones skipped:
-/// a run of facts about one line, in the order they are read in.
-fn joined(lead: &[Span<'static>], parts: &[&[Span<'static>]]) -> Vec<Span<'static>> {
-    let mut out: Vec<Span<'static>> = lead.to_vec();
-    for part in parts {
-        if part.is_empty() {
+/// The status row's facts as one line: two spaces between them, and the ones that
+/// were given up left out.
+fn fact_row(facts: &[(u8, Vec<Span<'static>>)], keep: &[bool]) -> Vec<Span<'static>> {
+    let mut out: Vec<Span<'static>> = Vec::new();
+    for (i, (_, zone)) in facts.iter().enumerate() {
+        if !keep.get(i).copied().unwrap_or(true) {
             continue;
         }
-        spaced(&mut out);
-        out.extend(part.iter().cloned());
+        if !out.is_empty() {
+            out.push(Span::raw("  "));
+        }
+        out.extend(zone.iter().cloned());
     }
     out
 }
 
-/// The two zones of one row: the left against the pane's left edge and the right against
-/// its right, with at least one cell between them however narrow the pane gets. A row
-/// that ran the two together read as one broken figure (`8 tok/sperms auto`).
+/// The call in flight, as the transcript names it: `read src/main.rs`.
+///
+/// The last row is the newest thing on the screen, and a tool row with no result is
+/// one that has not come back. Nothing is inferred beyond that: if the newest row is
+/// anything else, no call is in flight.
+fn in_flight(rows: &[Row]) -> Option<String> {
+    let Row::Tool { name, args, call, result: None, .. } = rows.last()? else {
+        return None;
+    };
+    let (verb, hint) = view::call_name(name, args, call);
+    Some(match hint {
+        Some(hint) => format!("{verb} {hint}"),
+        None => verb,
+    })
+}
+
+/// `text` cut to `width` cells with an ellipsis: a row with more to say than it has
+/// room for says so, rather than stopping mid-word as if that were all of it.
+fn ellipsize(text: &str, width: usize) -> String {
+    let len = text.chars().count();
+    if len <= width {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
+    out.push('\u{2026}');
+    out
+}
+
+/// A path cut to `room` cells from its head, because the leaf is the part that names
+/// a directory and a path that runs off the edge names nothing.
+fn tail(text: &str, room: usize) -> String {
+    let len = text.chars().count();
+    if len <= room {
+        return text.to_string();
+    }
+    let keep: String = text
+        .chars()
+        .skip(len.saturating_sub(room.saturating_sub(1)))
+        .collect();
+    format!("\u{2026}{keep}")
+}
+
+/// The two zones of one row: the left against the pane's left edge and the right
+/// against its right, with at least one cell between them however narrow the pane
+/// gets. A row that ran the two together read as one broken figure.
 fn row(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
     let mut spans = left;
     let gap = width.saturating_sub(zone_width(&spans) + zone_width(&right)).max(1);
@@ -3497,7 +3556,7 @@ const ANSWER_ROWS: usize = 4;
 /// The hint under a typed answer. Here rather than inline in `ask_panel` because the
 /// panel is sized to its content, and this is content: a hint wrapped to three rows
 /// in a box drawn for a two-word question is the box being the wrong size.
-const ANSWER_HINT: &str = "enter sends it \u{b7} shift-enter a new line \u{b7} esc clears";
+const ANSWER_HINT: &str = "enter sends it, shift-enter breaks the line, esc clears it";
 
 /// `text` wrapped to `inner` columns and cut to `room` rows, the last one
 /// ellipsized when there was more of it than the room. A box that just stopped
@@ -3541,51 +3600,71 @@ fn head_lines(text: &str, inner: usize, room: usize, style: Style) -> Vec<Line<'
 /// growing a scrollbar. It is a question, not a document; give the panel an
 /// offset of its own if one ever needs more room than the pane has.
 fn ask_panel(asked: &Ask, inner: usize, room: usize) -> Vec<Line<'static>> {
-    let bright = Style::new().fg(ink::code());
+    // The panel's inks are chrome's: the question and the row under the cursor are the
+    // text, the rows it is not on are a label's grey, and the detail is quieter again.
+    // Amber is the transcript's code tone and `CONTRACT.md` §1 keeps it out of chrome.
+    let bright = Style::new().fg(ink::text());
     let dim = Style::new().fg(ink::quiet());
-    let on_mark = bright.add_modifier(Modifier::BOLD);
-    let off_mark = Style::new().fg(ink::rule());
-    let indent = inner.saturating_sub(5).max(1);
+    // The panel's rows are a menu's shape (§4): nothing in the gutter, the label at
+    // cell 2, the keys in the second column, and the row under the cursor on the one
+    // plate a frame is allowed. No ordinals and no `❯`: the band is the cursor.
+    let lead = 2usize;
+    // One painted row: the ink, the plate when the cursor is on it, and the bold that
+    // marks the one row being decided.
+    let paint = |fg: Color, band: bool, bold: bool| {
+        let mut style = Style::new().fg(fg);
+        if band {
+            style = style.bg(ink::bar());
+        }
+        if bold {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        style
+    };
 
     let typing = asked.on_custom() && !asked.typed.is_empty();
-    // The answer and its hint sit two columns in, so two columns less is the room
-    // they have -- the same measure the row is drawn on, not the options'.
-    let field = inner.saturating_sub(2).max(1);
+    // The answer sits in the same gutter the options do, so the panel has one left
+    // edge and two columns less is the room it has.
+    let field = inner.saturating_sub(lead).max(1);
     let mut fixed: Vec<Line> = vec![Line::from("")];
     for (i, option) in asked.options.iter().enumerate() {
         let on = i == asked.picked;
-        let style = if on { on_mark } else { off_mark };
-        // A permission's rows carry their own keys -- `enter, y` beside allow and `n`
-        // beside refuse. A hint under the pair is a row nobody needs and makes the
-        // reader match two keys to two answers themselves; this way the key is on the
-        // line it sends.
-        let option = match (asked.is_question(), i) {
-            (false, 0) => format!("{option} \u{b7} enter, y"),
-            (false, _) => format!("{option} \u{b7} n, esc"),
-            _ => option.clone(),
+        let label = if on { ink::text() } else { ink::quiet() };
+        // A permission's rows carry the keys that send them, at the row's right end:
+        // a hint under the pair is a row nobody needs, and it makes the reader match
+        // two keys to two answers themselves.
+        let keys = match (asked.is_question(), i) {
+            (false, 0) => "y",
+            (false, _) => "n esc",
+            _ => "",
         };
-        // Wrapped, with the lead repeating on every row the option needs: a
-        // choice is often a whole sentence, and one that ran off the border read
-        // as the list cutting it off rather than as a long choice.
-        for (n, text) in wrap_text(&option, indent).into_iter().enumerate() {
-            fixed.push(Line::from(vec![
-                Span::styled(
-                    if n == 0 {
-                        format!("{} {}. ", if on { "\u{276f}" } else { " " }, i + 1)
-                    } else {
-                        " ".repeat(5)
-                    },
-                    if n == 0 { style } else { dim },
-                ),
-                Span::styled(text, style),
-            ]));
+        let room_for = inner
+            .saturating_sub(lead + keys.chars().count() + 2)
+            .max(1);
+        // Wrapped, with the label column repeating on every row the option needs: a
+        // choice is often a whole sentence, and one that ran off the panel read as the
+        // list cutting it off rather than as a long choice.
+        for (n, text) in wrap_text(option, room_for).into_iter().enumerate() {
+            let owed = if n == 0 { keys.chars().count() } else { 0 };
+            let pad = inner
+                .saturating_sub(lead + text.chars().count() + owed)
+                .max(if n == 0 && !keys.is_empty() { 2 } else { 0 });
+            let mut spans = vec![Span::styled(
+                " ".repeat(lead),
+                paint(ink::quiet(), on, false),
+            )];
+            spans.push(Span::styled(text, paint(label, on, on)));
+            spans.push(Span::styled(" ".repeat(pad), paint(ink::quiet(), on, false)));
+            if n == 0 && !keys.is_empty() {
+                spans.push(Span::styled(keys, paint(ink::quiet(), on, false)));
+            }
+            fixed.push(Line::from(spans));
         }
     }
     // A question has an answer row; a permission does not. Its two rows are the whole
-    // of what can be said to it, and every key it takes is named on the row it sends,
-    // so a row of keys under them would be the same thing said twice.
+    // of what can be said to it.
     if asked.is_question() {
-        // The answer row. Three states, each visibly different or the box reads as
+        // The answer row. Three states, each visibly different or the panel reads as
         // broken: the cursor is here and nothing is typed (a block caret), the cursor
         // is here and something is typed (the text, wrapped, with the caret at its
         // end), or the cursor is up in the list (a quiet row saying this one exists).
@@ -3599,24 +3678,25 @@ fn ask_panel(asked: &Ask, inner: usize, room: usize) -> Vec<Line<'static>> {
             vec![String::new()]
         };
         let from = answer.len().saturating_sub(ANSWER_ROWS);
-        for (n, text) in answer[from..].iter().enumerate() {
+        let here = asked.on_custom();
+        for text in answer[from..].iter() {
+            let pad = inner.saturating_sub(lead + text.chars().count());
+            let tone = if here { ink::text() } else { ink::quiet() };
             fixed.push(Line::from(vec![
-                Span::styled(
-                    if n == 0 && asked.on_custom() { "\u{276f} " } else { "  " },
-                    Style::new().fg(if asked.on_custom() { ink::code() } else { ink::rule() }),
-                ),
-                Span::styled(
-                    text.clone(),
-                    Style::new().fg(if asked.on_custom() { ink::code() } else { ink::quiet() }),
-                ),
+                Span::styled(" ".repeat(lead), paint(ink::quiet(), here, false)),
+                Span::styled(text.clone(), paint(tone, here, false)),
+                Span::styled(" ".repeat(pad), paint(ink::quiet(), here, false)),
             ]));
         }
         if typing {
-            // Enter is what sends it, and the one thing a typed answer needs said:
-            // the answer takes new lines, so the key that sends has to be told apart
-            // from the one that breaks the line.
+            // Enter is what sends it, and the one thing a typed answer needs said: the
+            // answer takes new lines, so the key that sends has to be told apart from
+            // the one that breaks the line. One sentence, so it wraps as prose.
             for text in wrap_text(ANSWER_HINT, field) {
-                fixed.push(Line::from(Span::styled(format!("  {text}"), dim)));
+                fixed.push(Line::from(Span::styled(
+                    format!("{}{text}", " ".repeat(lead)),
+                    dim,
+                )));
             }
         }
     }
@@ -3626,31 +3706,44 @@ fn ask_panel(asked: &Ask, inner: usize, room: usize) -> Vec<Line<'static>> {
     // gets cut.
     let head_room = room.saturating_sub(fixed.len());
     let mut lines = if asked.is_question() {
-        let mut head = head_lines(
+        // A question that is one of several says which one it is, in the same quiet
+        // tone as the detail: the count is a fact about the list, not a heading over
+        // the sentence under it.
+        let counted = asked.of > 1;
+        let mut head = Vec::new();
+        if counted {
+            head.push(Line::from(Span::styled(
+                format!("{} of {}", asked.n, asked.of),
+                dim,
+            )));
+        }
+        let room = head_room.saturating_sub(usize::from(counted));
+        head.extend(head_lines(
             &asked.question,
             inner,
-            head_room.max(usize::from(room > 0)),
+            room.max(usize::from(head_room > 0)),
             bright.add_modifier(Modifier::BOLD),
-        );
-        let left = room.saturating_sub(head.len());
+        ));
+        let left = head_room.saturating_sub(head.len());
         if !asked.detail.is_empty() && left > 1 {
             head.push(Line::from(""));
             head.extend(head_lines(&asked.detail, inner, left - 1, dim));
         }
         head
     } else {
-        // The permission's document, in the tones it was built with: why the gate
-        // stopped the call, the call itself, what it would do, and the change. Cut at
+        // The permission's document, in the tones it was built with: the call as the
+        // transcript names it, why the gate stopped it, what it would do and the change
+        // it would make -- and the call's own row above already says most of it. Cut at
         // the pane, with the last row saying there is more rather than stopping the
-        // text mid-sentence -- the decision under it is what has to be whole.
+        // text mid-sentence: the decision under it is what has to be whole.
         //
-        // ponytail: the question's own head (question and detail) still loses its tail
-        // when it is taller than the pane, where a permission's document scrolls. A
-        // question that long is a paragraph, and the answer is what has to fit.
+        // ponytail: the document scrolls, the question's own head still loses its tail
+        // when it is taller than the pane. A question that long is a paragraph, and the
+        // answer is what has to fit.
         let mut doc: Vec<Line> = view::wrap_lines(&asked.body, inner);
         // The document's own trailing blank is not a gap: the rows under it already
-        // stand apart from it, and two blank lines made the decision look detached
-        // from what it was deciding.
+        // stand apart from it, and two blank lines made the decision look detached from
+        // what it was deciding.
         while doc.last().is_some_and(|line| line.to_string().trim().is_empty()) {
             doc.pop();
         }
@@ -3668,11 +3761,49 @@ fn ask_panel(asked: &Ask, inner: usize, room: usize) -> Vec<Line<'static>> {
         head
     };
     lines.extend(fixed);
-    // A pane with less room than the question and its list need: the tail goes,
-    // which is the hint and then the last of the options. Nothing is ever drawn
-    // past its own box, where the row after it would cut it in half.
+    // A pane with less room than the question and its list need: the tail goes, which
+    // is the hint and then the last of the options. Nothing is ever drawn past its own
+    // panel, where the row after it would cut it in half.
     lines.truncate(room.max(1));
     lines
+}
+
+/// The room a prompt's band takes: its width, its rows, and the height the
+/// conversation above it gives up.
+///
+/// The width is the widest thing it holds, up to a cap, because a two-line decision
+/// in a panel as wide as the pane reads as a wall with a sentence in the corner of
+/// it. The height is the rows the wrapping produced after `ask_panel` fitted them to
+/// the pane, never more than the pane can give while keeping a row of conversation
+/// and the blank row on each side of the band.
+fn prompt_band(asked: &Ask, pane: Rect) -> (u16, Vec<Line<'static>>, u16) {
+    let widest = |text: &str| text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
+    let mut want = 0;
+    for line in &asked.body {
+        want = want.max(line.to_string().chars().count());
+    }
+    for option in &asked.options {
+        // The lead a row draws before the text, and the keys at its right end.
+        want = want.max(option.chars().count() + 12);
+    }
+    want = want.max(widest(&asked.question)).max(widest(&asked.detail));
+    // The hint under a typed answer is drawn only while there is one, and it is the
+    // widest thing in the panel when it is: three wrapped rows of keys under a
+    // two-word question reads as a layout bug rather than as a long hint.
+    if asked.is_question() && asked.on_custom() && !asked.typed.is_empty() {
+        want = want.max(ANSWER_HINT.chars().count());
+    }
+    let width = (want as u16)
+        .clamp(24, 72)
+        .min(pane.width.saturating_sub(2).max(1))
+        .max(1);
+    // Three rows are not the panel's: one of the conversation, and the blank row on
+    // each side of the band. A panel taller than the rest loses its tail rather than
+    // eating the last of the transcript.
+    let room = pane.height.saturating_sub(3) as usize;
+    let lines = ask_panel(asked, width as usize, room);
+    let height = (lines.len() as u16).min(pane.height.saturating_sub(2)).max(1);
+    (width, lines, height)
 }
 
 fn draw(f: &mut Frame, app: &mut App) {
@@ -3684,100 +3815,140 @@ fn draw(f: &mut Frame, app: &mut App) {
         draw_home(f, app, column);
         return;
     }
-    let head = app.header();
-    let status = app.status_text(column.width as usize);
-    let meta = composer_meta(app, column.width as usize, true);
+    let head = app.header(column.width as usize);
+    // Measured at the width it is drawn in, not at the pane's: the row is drawn inside
+    // the composer's column, and one measured wider keeps a fact that the rect then
+    // clips instead of dropping it in the contract's order.
+    // The facts sit on the composer's rail, so they have its two cells less.
+    let status = app.status_text(column.width.saturating_sub(2) as usize);
     let news = app.news.as_ref().and_then(|n| n.behind());
     // Read once and used twice: the row's highlight and the status line's are the same
     // sweep off the same clock, which is what keeps the two moving at one speed.
     let shimmer = app.shimmer();
 
-    // The frame is the header, the update notice, the conversation, the box -- a rule,
-    // the message, its own row and a rule -- and the status row under it. A pane that
-    // cannot hold all of it gives up the status row first, then the notice, then the
-    // header, then the box's own row, then the box's rules: the conversation and one row
-    // of the message are never given up.
+    // The frame is the header, the update notice, the conversation, one rule, the
+    // message, and the status row. The rule above the message is the only rule on the
+    // screen, and the row under the message is what the band stands on.
+    //
+    // A pane that cannot hold all of it gives up the status row first, then the
+    // notice, then the header. The conversation and one row of the message are never
+    // given up.
     let mut head_on = true;
     let mut notice_on = news.is_some();
-    let mut meta_on = meta.is_some();
     let mut status_on = status.is_some();
-    let need = |with_head: bool, notice: bool, meta: bool, status: bool| {
+    let need = |with_head: bool, notice: bool, status: bool| {
         (if with_head { head.len() } else { 0 })
-            + usize::from(notice)
-            + usize::from(meta)
-            + usize::from(status)
+            + if notice { NOTICE_ROWS } else { 0 }
+            + if status { STATUS_ROWS } else { 0 }
             + 4
     };
-    while need(head_on, notice_on, meta_on, status_on) > usize::from(area.height) {
+    while need(head_on, notice_on, status_on) > usize::from(area.height) {
         if status_on {
             status_on = false;
         } else if notice_on {
             notice_on = false;
         } else if head_on {
             head_on = false;
-        } else if meta_on {
-            meta_on = false;
         } else {
             break;
         }
     }
     let framed = usize::from(area.height) >= 4;
     let chunks = if framed {
-        let chrome = 3 + usize::from(meta_on);
-        let spare = usize::from(area.height)
-            - (if head_on { head.len() } else { 0 })
-            - usize::from(notice_on)
-            - chrome
-            - usize::from(status_on);
-        let field_h = (app.field_height(column.width as usize) as usize)
-            .min(spare.max(1))
-            .max(1) as u16;
-        let mut rows = Vec::with_capacity(5 + head.len() + 2);
+        let fixed = (if head_on { head.len() } else { 0 })
+            + if notice_on { NOTICE_ROWS } else { 0 }
+            + 3
+            + if status_on { STATUS_ROWS } else { 0 };
+        // One row of the conversation is not negotiable, so the message gets what is
+        // left of the pane after it, and never more than it asked for.
+        let spare = usize::from(area.height).saturating_sub(fixed + 1).max(1);
+        let field_h = (app.field_height(column.width as usize) as usize).clamp(1, spare) as u16;
+        let mut rows = Vec::with_capacity(6);
         if head_on {
             rows.push(Constraint::Length(head.len() as u16));
         }
         if notice_on {
-            rows.push(Constraint::Length(1));
+            rows.push(Constraint::Length(NOTICE_ROWS as u16));
         }
-        rows.extend([
-            Constraint::Min(1),
-            Constraint::Length(1),
-            Constraint::Length(field_h),
-        ]);
-        if meta_on {
-            rows.push(Constraint::Length(1));
+        rows.push(Constraint::Min(1));
+        rows.push(Constraint::Length(1));
+        // One row of air under the rule: the message is not a form pressed against
+        // its own border, and this is the padding the design gives the field.
+        rows.push(Constraint::Length(1));
+        rows.push(Constraint::Length(field_h));
+        // No row of its own under the message: the facts ride the message's last
+        // row, on its rail. A bare rail with nothing after it, and the facts outside
+        // the rail under that, was two rows where the composer is one thing.
+        if status_on {
+            rows.push(Constraint::Length(STATUS_ROWS as u16));
         }
-        rows.extend([
-            Constraint::Length(1),
-            Constraint::Length(u16::from(status_on)),
-        ]);
         Layout::vertical(rows).split(column)
     } else {
         Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(column)
     };
-    let (head_at, notice_at, body, rules, field_at, meta_at, status_at) = if framed {
-        let head_slot = usize::from(head_on);
-        let meta_slot = usize::from(meta_on);
-        let at = head_slot + usize::from(notice_on);
-        (
-            head_on.then(|| chunks[0]),
-            notice_on.then(|| chunks[head_slot]),
-            chunks[at],
-            Some((chunks[at + 1], chunks[at + 3 + meta_slot])),
-            chunks[at + 2],
-            meta_on.then(|| chunks[at + 3]),
-            status_on.then(|| chunks[at + 4 + meta_slot]),
-        )
+    if !framed {
+        // A pane too short for the frame is the conversation and one row of the
+        // message: the status row, the rule and the header all come off first.
+        let field = app.field_lines(
+            chunks[1].width.max(1) as usize,
+            chunks[1].height.max(1) as usize,
+            chunks[1].y,
+        );
+        app.field_rows = field_windows(app, chunks[1].width.max(1) as usize);
+        app.field_top = chunks[1].y;
+        app.field_left = chunks[1].x;
+        f.render_widget(Paragraph::new(field), chunks[1]);
+        return;
+    }
+    let mut i = 0;
+    let head_at = if head_on {
+        let row = chunks[i];
+        i += 1;
+        Some(row)
     } else {
-        (None, None, chunks[0], None, chunks[1], None, None)
+        None
     };
+    let notice_at = if notice_on {
+        let row = chunks[i];
+        i += 1;
+        Some(row)
+    } else {
+        None
+    };
+    let body = chunks[i];
+    i += 1;
+    let rule_at = chunks[i];
+    i += 1;
+    // One row of air under the rule, drawn by nobody: the frame's buffer is cleared
+    // every pass, so the gap is what the layout took and not what a widget drew.
+    i += 1;
+    let field_at = chunks[i];
+    i += 1;
+    let status_at = status_on.then(|| chunks[i]);
     if let Some(at) = head_at {
         f.render_widget(Paragraph::new(head), at);
     }
     if let (Some(at), Some(behind)) = (notice_at, news) {
         f.render_widget(Paragraph::new(notice_line(behind)), at);
     }
-
+    // The last row of the conversation is left empty: one blank row between the
+    // composer's rule and the last row above it, and the row an open menu sits in.
+    //
+    // A prompt takes a band of its own under the conversation rather than being laid
+    // over it. An overlay that cleared only its own width left the ends of every line
+    // it crossed showing on both sides of the panel -- one wrapped sentence in two
+    // pieces, a word cut in half at each edge -- which reads as the screen having lost
+    // a column, not as a decision. Measured before the paragraph is placed, so the
+    // transcript's own scroll counts the room the panel took and its newest row stays
+    // above it. The blank row on either side of the band is what keeps the panel off
+    // the conversation and off the composer's rule.
+    let prompt = app.prompt.as_ref().map(|asked| prompt_band(asked, body));
+    let band = prompt.as_ref().map_or(0, |(_, _, height)| *height);
+    let air = if band > 0 { 2 } else { 1 };
+    let text = Rect {
+        height: body.height.saturating_sub(air + band).max(1),
+        ..body
+    };
     let pieces = view::pieces(
         &app.log.rows,
         &|i, row| app.shows(i, row),
@@ -3785,17 +3956,17 @@ fn draw(f: &mut Frame, app: &mut App) {
         &|i| app.figures(i),
         app.writing(),
         app.flash(),
-        body.width.max(1) as usize,
+        text.width.max(1) as usize,
         shimmer,
     );
-    let Drawn { lines, spans, anchors, links } = view::draw(&pieces, body.width.max(1) as usize);
+    let Drawn { lines, spans, anchors, links } = view::draw(&pieces, text.width.max(1) as usize);
     app.spans = spans;
     app.anchors = anchors;
-    app.body_top = body.y;
-    app.body_width = body.width;
+    app.body_top = text.y;
+    app.body_width = text.width;
 
     let total = lines.len() as u16;
-    let height = body.height.max(1);
+    let height = text.height.max(1);
     let end = total.saturating_sub(height);
     if app.follow {
         app.scroll = end;
@@ -3805,23 +3976,23 @@ fn draw(f: &mut Frame, app: &mut App) {
         app.scroll = end;
         app.follow = true;
     }
-    f.render_widget(Paragraph::new(lines).scroll((app.scroll, 0)), body);
+    f.render_widget(Paragraph::new(lines).scroll((app.scroll, 0)), text);
     // The paragraph has laid the rows out; now the links on them become links. It
     // has to be after the draw, because the column a label starts at is not known
     // until the line has been wrapped and scrolled into the pane.
-    view::hyperlinks(f.buffer_mut(), body, app.scroll as usize, &links);
+    view::hyperlinks(f.buffer_mut(), text, app.scroll as usize, &links);
 
-    // The box: a rule over the message, the message on its own line, the box's own
-    // row under that, and a rule closing it. Three marks and the rail: the foot and the
-    // half-block pedestal that used to fence the same input were two more.
-    if let Some((top, bottom)) = rules {
-        let rule = Line::from(Span::styled(
-            "\u{2500}".repeat(column.width as usize),
-            Style::new().fg(ink::rule()),
-        ));
-        f.render_widget(Paragraph::new(rule.clone()), top);
-        f.render_widget(Paragraph::new(rule), bottom);
-    }
+    // The composer: one rule over it, the message on its own rows, and the row the
+    // band stands on. One rule is the whole of the screen's furniture, and the rail
+    // down the message is the one accent in chrome.
+    let width = column.width;
+    let here = |y: u16, height: u16| Rect { x: column.x, y, width, height };
+    let rule = Line::from(Span::styled(
+        "\u{2500}".repeat(width as usize),
+        Style::new().fg(ink::rule()),
+    ));
+    f.render_widget(Paragraph::new(rule), here(rule_at.y, 1));
+    let field_at = here(field_at.y, field_at.height);
     let field = app.field_lines(
         field_at.width.max(1) as usize,
         field_at.height.max(1) as usize,
@@ -3833,119 +4004,72 @@ fn draw(f: &mut Frame, app: &mut App) {
     app.field_top = field_at.y;
     app.field_left = field_at.x;
     f.render_widget(Paragraph::new(field), field_at);
-    // The box's own row, under the message: what would answer it, and the round's clock
-    // pushed against the right end. Inside the box, between the message and the rule
-    // under it, which is where it is read without leaving the line being typed.
-    if let (Some(at), Some(line)) = (meta_at, meta) {
-        f.render_widget(Paragraph::new(line), at);
-    }
 
     if let (Some(at), Some(line)) = (status_at, status) {
-        f.render_widget(Paragraph::new(line), at);
+        f.render_widget(Paragraph::new(on_rail(line)), here(at.y, 1));
     }
 
-    // A menu, over the tail of the conversation and just above the field: it is
-    // what the line being typed is for, and covering the answer it is about to
+    // A menu, over the tail of the conversation and one blank row above the rule: it
+    // is what the line being typed is for, and covering the answer it is about to
     // become part of would be the wrong thing to hide.
-    draw_menu(f, app, body);
+    draw_menu(f, app, text);
 
     // A prompt is its own panel, above the field and below the conversation: it is a
     // decision, so it gets the room a decision needs rather than one line in a box
     // built for typing. Drawn here rather than through `opened` because the keyboard
     // is answering it while it is up, and a panel that shared the scroll keys with
     // the answer would be fighting itself.
-    if let Some(asked) = app.prompt.as_ref() {
-        // As wide as what is in it, up to a cap: a two-line decision in a box that
-        // spans the pane reads as a wall with a sentence in the corner of it. The
-        // widest thing it holds is measured before the wrap, so the wrap inside can
-        // only make a row shorter and never push the border out. Never wider than the
-        // pane it sits in, or the panel runs off the edge of the screen.
-        let widest = |text: &str| text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
-        let mut want = 0;
-        for line in &asked.body {
-            want = want.max(line.to_string().chars().count());
-        }
-        for option in &asked.options {
-            // The lead a row draws before the text: `\u{276f} 1. `.
-            want = want.max(option.chars().count() + 5);
-        }
-        want = want.max(widest(&asked.question)).max(widest(&asked.detail));
-        // The hint under a typed answer is drawn only while there is one, and it is the
-        // widest thing in the box when it is: three wrapped rows of keys under a
-        // two-word question reads as a layout bug rather than as a long hint.
-        if asked.is_question() && asked.on_custom() && !asked.typed.is_empty() {
-            want = want.max(ANSWER_HINT.chars().count());
-        }
-        let width = (want.min(72) as u16 + 4)
-            .clamp(24, 72)
-            .min(body.width.saturating_sub(4).max(1))
-            .max(1);
-        let inner = width.saturating_sub(2).max(1) as usize;
-        // The height is the rows the wrapping actually produced, not an estimate
-        // off the option count: that estimate is what let a question of four
-        // wrapped lines push the answer row out of the bottom of its own box.
-        let lines = ask_panel(asked, inner, body.height.saturating_sub(2) as usize);
-        let height = (lines.len() as u16 + 2).min(body.height).max(2);
+    if let Some((width, lines, height)) = prompt {
+        // The band the layout took for it, under the conversation and above the rule.
+        // Nothing was drawn behind it, so its rows are its own: the panel is as wide as
+        // what is in it, and the cells beside it are blank rather than the cut ends of
+        // lines it crossed. No frame and no title: what separates it from the
+        // conversation is the blank row, and the first row of the document already says
+        // what is being decided.
         let popup = Rect {
-            x: body.x + (body.width.saturating_sub(width)) / 2,
-            y: body.y + body.height.saturating_sub(height),
+            x: body.x + body.width.saturating_sub(width) / 2,
+            y: text.y + text.height + 1,
             width,
             height,
         };
-        f.render_widget(Clear, popup);
-        f.render_widget(
-            Paragraph::new(lines).block(
-                Block::bordered()
-                    .border_type(BorderType::Rounded)
-                    .title(asked.title())
-                    .border_style(Style::new().fg(ink::code())),
-            ),
-            popup,
-        );
+        f.render_widget(Paragraph::new(lines), popup);
     }
 
-    // An open panel, over the conversation and not over the field: a question is
-    // answered on that line, and a panel that covered the answer would be asking for
-    // one it hid.
+    // An open panel takes the whole conversation pane: it is a page, and a page inset
+    // inside the transcript leaves a column of it showing down its own edge. Its first
+    // row is what it is, and where in it the screen is when there is more of it than
+    // the pane -- a page that stops at ctrl-b reads as a page whose list ends there.
     if let Some(open) = &mut app.opened {
-        let popup = centred(body, body.width.saturating_sub(2), body.height);
-        // Clear the whole pane, not just the box: a box inset inside it would
-        // leave a column of the conversation showing down its edge, which reads
-        // as a broken frame rather than as a margin.
-        f.render_widget(Clear, body);
-        // Wrapped here, not by the widget, so the scroll offset counts what is on
-        // the screen: a panel of long lines would otherwise scroll to the wrong
-        // place, and nothing would stop it scrolling past the end.
-        let inner = popup.width.saturating_sub(2).max(1) as usize;
+        f.render_widget(Clear, text);
+        let inner = text.width.max(1) as usize;
         let wrapped = view::wrap_lines(&open.lines, inner);
-        let most = (wrapped.len() as u16).saturating_sub(popup.height.saturating_sub(2));
+        let body_at = Rect { y: text.y + 2, height: text.height.saturating_sub(2), ..text };
+        let most = (wrapped.len() as u16).saturating_sub(body_at.height.max(1));
         open.scroll = open.scroll.min(most);
-        // A list taller than the pane has to say that it is: a page that stops at
-        // ctrl-b reads as a page whose list ends there, and the keys that scroll it
-        // are the ones nobody guesses. The range is counted in the lines drawn,
-        // because that is what the scroll is counted in.
-        let shown = popup.height.saturating_sub(2);
-        let title = if most == 0 {
-            format!(" {} ", open.title)
+        let range = if most == 0 {
+            Vec::new()
         } else {
-            format!(
-                " {} \u{b7} {}-{} of {} ",
-                open.title,
-                open.scroll + 1,
-                (open.scroll + shown).min(wrapped.len() as u16),
-                wrapped.len()
-            )
+            vec![Span::styled(
+                format!(
+                    "{}-{} of {}",
+                    open.scroll + 1,
+                    (open.scroll + body_at.height).min(wrapped.len() as u16),
+                    wrapped.len()
+                ),
+                Style::new().fg(ink::quiet()),
+            )]
         };
+        let title = Line::from(vec![Span::styled(
+            open.title.clone(),
+            Style::new().fg(ink::dim()),
+        )]);
         f.render_widget(
-            Paragraph::new(wrapped)
-                .block(
-                    Block::bordered()
-                        .border_type(BorderType::Rounded)
-                        .title(title)
-                        .border_style(Style::new().fg(ink::rule())),
-                )
-                .scroll((open.scroll, 0)),
-            popup,
+            Paragraph::new(row(title.spans, range, text.width as usize)),
+            Rect { height: 1, ..text },
+        );
+        f.render_widget(
+            Paragraph::new(wrapped).scroll((open.scroll, 0)),
+            body_at,
         );
     }
 }
@@ -4067,13 +4191,18 @@ fn expand_tilde(path: &str) -> String {
 /// and a reversal while the pointer is on that chip, which is how it says that a click
 /// would take it off.
 ///
-/// The background is not decided here: the card's own surface is under every cell of
-/// this row, and a span that set one would be a second material for "your words".
+/// The chip that stands for a picture in the message, and the words around it.
+///
+/// A chip is quieter than the text it stands in for: it is the label of a picture,
+/// not the sentence, and the brackets are what say so. Amber is the transcript's
+/// code tone and a chip is not code. The background is not decided here: the card's
+/// own surface is under every cell of this row, and a span that set one would be a
+/// second material for "your words".
 fn chip_style(tag: u8, under_pointer: Option<u8>) -> Style {
     if tag == 0 {
         return Style::new().fg(ink::text());
     }
-    let style = Style::new().fg(ink::code());
+    let style = Style::new().fg(ink::quiet());
     if under_pointer == Some(tag) {
         style.add_modifier(Modifier::REVERSED)
     } else {
@@ -4118,329 +4247,212 @@ fn field_windows(app: &App, width: usize) -> Vec<(u16, usize, Vec<u8>)> {
     out
 }
 
-/// The column of a pane the text is laid out in: the pane itself. opencode's session
-/// content is `width="100%"`, and a page with a margin down each side is not a page it
-/// draws -- the space beside the text was an invention of the first pass at this screen,
-/// and it read as the window being the wrong size.
+/// The column of a pane the text is laid out in: the pane, inset by two cells on
+/// each side.
+///
+/// opencode's session route is `flexGrow={1}` with two cells of padding either side
+/// (`packages/tui/src/routes/session/index.tsx`), so a session is the whole width of
+/// the terminal and only the opening screen's box is capped. A centred 75-cell strip
+/// in a wide window is a strip in nothing, which is what the first pass got wrong.
 fn column_of(area: Rect) -> Rect {
-    area
+    Rect {
+        x: area.x.saturating_add(2),
+        width: area.width.saturating_sub(4).max(1),
+        ..area
+    }
 }
 
 /// The one line that may sit above the conversation, and only on the day origin has a
-/// commit this tree does not: what is missing, and the two commands that answer it. A
+/// commit this tree does not: what is missing, and the command that answers it. A
 /// check that could not be made says nothing rather than guessing.
-fn notice_line(behind: usize) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(
-            format!(" you are behind {behind} {}", if behind == 1 { "update" } else { "updates" }),
-            Style::new().fg(ink::warn()),
-        ),
-        Span::styled(
-            "  \u{b7}  cuacode doctor, or cuacode doctor --upgrade",
-            Style::new().fg(ink::dim()),
-        ),
-    ])
-}
-
-/// The mark, in opencode's own font as `pantheon-org/opencode-font` defines it: a glyph
-/// is a seven-row grid of four columns, `#` is an ink cell and a space is not, and the
-/// font is cut in two tones by row: the top band bright, the rows under it a step down.
-/// Those are the letter shapes the font published, not ones drawn to match them.
-const MARK_GLYPHS: [(char, [&str; 7]); 6] = [
-    ('c', ["    ", "####", "#   ", "#   ", "#   ", "####", "    "]),
-    ('u', ["    ", "#  #", "#  #", "#  #", "#  #", "####", "    "]),
-    ('a', ["    ", "####", "   #", "####", "#  #", "####", "    "]),
-    ('o', ["    ", "####", "#  #", "#  #", "#  #", "####", "    "]),
-    ('d', ["   #", "####", "#  #", "#  #", "#  #", "####", "    "]),
-    ('e', ["    ", "####", "#  #", "####", "#   ", "####", "    "]),
-];
-/// The word the mark spells, and the column where its accent half ends: `cua` is the
-/// muted half and `code` the bright one, the way opencode's own lockup is split.
-const MARK_WORD: &str = "cuacode";
-/// The cells between two letters: one, which is what the font itself draws between two
-/// glyphs, and what the mark was when it was last looked at and liked.
-const MARK_GAP: usize = 1;
-/// Where the accent half ends: three letters and the gaps after them.
-const MARK_SPLIT: usize = 3 * 4 + 2 * MARK_GAP;
-/// The rows the font colours its top band over: above this the mark takes the half's
-/// bright tone, under it the same half one rung down.
-const MARK_BAND: usize = 2;
-
-/// One row of the mark as spans: the muted half and the bright half, each cut in the
-/// font's two tones, with the gaps between letters left as page.
-fn mark_line(cells: &[char], row: usize) -> Line<'static> {
-    let bright = row <= MARK_BAND;
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut run = String::new();
-    let mut tone: Option<Color> = None;
-    for (n, cell) in cells.iter().enumerate() {
-        let ink = match cell {
-            '#' if n < MARK_SPLIT => Some(if bright { ink::dim() } else { ink::quiet() }),
-            '#' => Some(if bright { ink::text() } else { ink::dim() }),
-            _ => None,
-        };
-        if ink != tone {
-            if !run.is_empty() {
-                spans.push(Span::styled(
-                    std::mem::take(&mut run),
-                    Style::new().fg(tone.unwrap_or(ink::text())),
-                ));
-            }
-            tone = ink;
-        }
-        // A filled cell is a block on the screen; the grid's own `#` is how the font
-        // publishes the shape and never something this screen prints.
-        run.push(if *cell == '#' { '\u{2588}' } else { ' ' });
-    }
-    if !run.is_empty() {
-        spans.push(Span::styled(run, Style::new().fg(tone.unwrap_or(ink::text()))));
-    }
-    Line::from(spans)
-}
-
-/// The narrowest pane that still carries the mark: under it the plain word is drawn
-/// instead, because a wordmark wider than the screen is a wordmark cut in half.
-const MARK_MIN: usize = 40;
-
-/// The screen with nothing said in it yet: the mark, who would answer, the box, and the
-/// two facts that belong on its own floor. A message typed here is the first row of a
-/// conversation, and the moment one exists the session layout takes over.
 ///
-/// What the title bar used to hold is here, and spread out: the model above the box
-/// because it is who the sent message goes to, and the directory with the permission
-/// mode and the build along the bottom edge, where a fact about the screen rather than
-/// about the round belongs.
+/// It is two rows, the sentence and the gap under it, the same way the header is: the
+/// first turn of the conversation must not read as the third line of a notice.
+fn notice_line(behind: usize) -> Vec<Line<'static>> {
+    vec![
+        Line::from(vec![
+            Span::styled(
+                format!(
+                    "behind {behind} {}: ",
+                    if behind == 1 { "update" } else { "updates" }
+                ),
+                Style::new().fg(ink::warn()),
+            ),
+            Span::styled("cuacode doctor --upgrade", Style::new().fg(ink::quiet())),
+        ]),
+        Line::from(""),
+    ]
+}
+
+/// The screen with nothing said in it yet: the mark, who would answer, and the box.
+///
+/// A message typed here is the first row of a conversation, and the moment one
+/// exists the session layout takes over. The header is drawn here too, because it is
+/// the same row it is in a conversation: what this is and where it would run. The
+/// opening screen is a door, not a different program.
+///
+/// The box is the one thing on the screen that is capped: opencode's home route is
+/// `maxWidth={75}` and its session route is not, so an opening screen is a card and a
+/// conversation is the width of the terminal. The mark and the line of who are
+/// centred over the box, and the menu sits on the box's edge.
+///
+/// One rule, the one above the composer. No floor, no frame, no second rule: the
+/// bottom of the screen is the bottom of the box.
 fn draw_home(f: &mut Frame, app: &mut App, column: Rect) {
-    let width = (column.width as usize).min(HOME_WIDTH).max(12) as u16;
+    if column.height >= 3 {
+        f.render_widget(
+            Paragraph::new(app.header(column.width as usize)),
+            Rect { height: 2, ..column },
+        );
+    }
+    let room = Rect {
+        y: column.y + 2,
+        height: column.height.saturating_sub(2),
+        ..column
+    };
+    let width = column.width.min(COMPOSER_W as u16);
     let x = column.x + column.width.saturating_sub(width) / 2;
-    let meta = composer_meta(app, width as usize, false);
     let name = who(app);
     let message_rows = app.field_height(width as usize).max(1) as u16;
-    // The mark, who would answer, then the box: a blank between each of them. The box
-    // is a rule, the message, its own row (the figures) and a rule -- the name is what
-    // this screen says at the top, and the figures are what belongs beside the typing.
-    let mut block = if column.width as usize >= MARK_MIN { 7 } else { 1 };
-    if !name.is_empty() {
-        block += 2;
-    }
-    block += 1 + 1 + message_rows + u16::from(meta.is_some()) + 1;
-    let top = column.y + column.height.saturating_sub(block) / 2;
+    // The name, once, on one centred line. An opening screen wants a subject, not a
+    // splash: the wordmark that stood here was three rows of half-blocks.
+    let logo_h = 1u16;
+    // The mark, a blank, who would answer, then the box: a rule, a row of air, the
+    // message, and the row the band stands on. Counted with the lockup always, so
+    // the box does not jump when a menu opens over it.
+    let block = logo_h + 1 + u16::from(!name.is_empty()) + 1 + 1 + message_rows + 1;
+    let top = room.y + room.height.saturating_sub(block) / 2;
     let rule = || {
         Line::from(Span::styled(
             "\u{2500}".repeat(width as usize),
             Style::new().fg(ink::rule()),
         ))
     };
+    let at = |y: u16, height: u16| Rect { x, y, width, height };
 
-    // opencode's lockup: the muted half, a cell, the bright half, and each of them two
-    // tones deep, the top of every letter brighter than the rows under it.
-    let art = if column.width as usize >= MARK_MIN { 7 } else { 1 };
-    if art == 1 {
+    // The word the program is, once, and it steps aside for a menu: the menu
+    // bottoms out on the rows just above the rule, and a wordmark cut in half by a
+    // list reads as a bug.
+    if app.menu.is_none() {
         f.render_widget(
             Paragraph::new(centre_in(
-                Line::from(Span::styled(
-                    "cuacode",
-                    Style::new().fg(ink::text()).add_modifier(Modifier::BOLD),
-                )),
+                Line::from(Span::styled("cuacode", Style::new().fg(ink::text()))),
                 width as usize,
             )),
-            Rect { x, y: top, width, height: 1 },
+            at(top, 1),
         );
-    } else {
-        for row in 0..7u16 {
-            let mut cells: Vec<char> = Vec::new();
-            for (n, ch) in MARK_WORD.chars().enumerate() {
-                if n > 0 {
-                    cells.extend(std::iter::repeat_n(' ', MARK_GAP));
-                }
-                let glyph = MARK_GLYPHS.iter().find(|(c, _)| *c == ch).map(|(_, g)| g);
-                cells.extend(glyph.map(|g| g[row as usize]).unwrap_or("    ").chars());
-            }
-            f.render_widget(
-                Paragraph::new(centre_in(mark_line(&cells, row as usize), width as usize)),
-                Rect { x, y: top + row, width, height: 1 },
-            );
-        }
     }
-    let mut y = top + art;
+    let mut y = top + logo_h + 1;
     if !name.is_empty() {
-        y += 2;
         f.render_widget(
             Paragraph::new(centre_in(Line::from(name), width as usize)),
-            Rect { x, y, width, height: 1 },
+            at(y, 1),
         );
         y += 1;
     }
-    y += 1;
-    let box_top = y;
-    f.render_widget(Paragraph::new(rule()), Rect { x, y, width, height: 1 });
-    y += 1;
-    let field = app.field_lines(width as usize, message_rows as usize, y);
+    let rule_at = y;
+    f.render_widget(Paragraph::new(rule()), at(y, 1));
+    // One row of air under the rule, the same one the conversation's composer keeps:
+    // the message is not pressed against the line above it.
+    let field_at = y + 2;
+    let field = app.field_lines(width as usize, message_rows as usize, field_at);
     app.field_rows = field_windows(app, width as usize);
-    app.field_top = y;
+    app.field_top = field_at;
     app.field_left = x;
-    f.render_widget(Paragraph::new(field), Rect { x, y, width, height: message_rows });
-    y += message_rows;
-    // The box's own row: what would answer the message, and the round's clock, inside
-    // the two rules. The opening screen has one whenever there is anything to say --
-    // a session has a model from its first status, so it is there from the start.
-    if let Some(line) = meta {
-        f.render_widget(Paragraph::new(line), Rect { x, y, width, height: 1 });
-        y += 1;
-    }
-    f.render_widget(Paragraph::new(rule()), Rect { x, y, width, height: 1 });
-
-    // The floor: where a message typed into this box would run, and what it would run
-    // under. Pinned to the bottom edge, because it is a fact about the screen and not
-    // the next thing to read.
-    if column.height > block + 1 {
-        f.render_widget(
-            Paragraph::new(home_floor(app, column.width as usize)),
-            Rect { y: column.y + column.height - 1, height: 1, ..column },
-        );
-    }
+    f.render_widget(Paragraph::new(field), at(field_at, message_rows));
+    y = field_at + message_rows;
+    f.render_widget(Paragraph::new(composer_row(app)), at(y, 1));
 
     // The `/`, `$` and `@` menus belong to the box, not to a conversation, so the one
-    // typed here opens over the page above it, as wide as the box.
-    draw_menu(f, app, Rect { x, y: 0, width, height: box_top.saturating_sub(column.y) });
+    // typed here opens over the page above it, one row above the rule. It sits in the
+    // box's own column, not at the pane's left edge.
+    draw_menu(f, app, Rect {
+        x,
+        y: room.y,
+        width: column.width,
+        height: rule_at.saturating_sub(1).saturating_sub(room.y),
+    });
 }
 
-/// Who would answer a message: the model, the provider that serves it, and the
-/// effort it thinks at, as the wire last said them. The left half of the box's own
-/// row, on either screen.
+/// Who would answer a message: the model, the provider that serves it and the effort
+/// it thinks at, as the wire last said them.
+///
+/// Two spaces between the three, never a middot: a value set off by a dot is a
+/// micro-label, and chrome has none. The model is the one fact on the line that
+/// names a thing rather than its address, so it is a rung above the other two.
 fn who(app: &App) -> Vec<Span<'static>> {
-    let Some(snap) = app.sess.as_ref().map(|sess| &sess.snap) else { return Vec::new() };
-    let sep = Span::styled("  \u{b7}  ", Style::new().fg(ink::faint()));
+    let Some(snap) = app.sess.as_ref().map(|sess| &sess.snap) else {
+        return Vec::new();
+    };
     let mut spans: Vec<Span<'static>> = Vec::new();
-    if !snap.model.is_empty() {
-        spans.push(Span::styled(snap.model.clone(), Style::new().fg(ink::text())));
-    }
-    if !snap.provider.is_empty() {
-        if !spans.is_empty() {
-            spans.push(sep.clone());
+    for (i, said) in [&snap.model, &snap.provider, &snap.effort].into_iter().enumerate() {
+        if said.is_empty() {
+            continue;
         }
-        spans.push(Span::styled(snap.provider.clone(), Style::new().fg(ink::faint())));
-    }
-    if !snap.effort.is_empty() {
         if !spans.is_empty() {
-            spans.push(sep);
+            spans.push(Span::raw("  "));
         }
-        spans.push(Span::styled(
-            capitalize(&snap.effort),
-            Style::new().fg(ink::warn()).add_modifier(Modifier::BOLD),
-        ));
+        let tone = if i == 0 { ink::dim() } else { ink::quiet() };
+        spans.push(Span::styled(said.clone(), Style::new().fg(tone)));
     }
     spans
 }
 
-/// The box's own row, under the message: who would answer it on the left, where a
-/// conversation has nothing else saying it, and the conversation's figures pushed
-/// against the right end -- the context gauge, the rate, and the round's own clock.
+/// The composer's own row, under the message: the rail and, on the opening screen,
+/// who would answer it. Nothing in a conversation, where the status row says it.
 ///
-/// `None` when there is nothing to say: a replay has no session and a round that has
-/// not run has no clock, and a blank row inside the box is a blank row.
-fn composer_meta(app: &App, width: usize, with_who: bool) -> Option<Line<'static>> {
-    let snap = app.sess.as_ref().map(|sess| &sess.snap);
-    let name = if with_who { who(app) } else { Vec::new() };
-    let gauge = snap.map(context_gauge).unwrap_or_default();
-    let rate = snap.map(token_rate).unwrap_or_default();
-    let clock = app.turn.as_ref().map(|t| view::turn(t, app.ms()));
-    if name.is_empty() && gauge.is_empty() && rate.is_empty() && clock.is_none() {
-        return None;
-    }
-    // A pane too narrow for all of it gives up the clock first, then the rate, then the
-    // gauge, then the name: the name is what this row exists to say, and the figures are
-    // on the opening screen's floor as well.
-    let mut keep = [true; 4];
-    loop {
-        let left = joined(&[Span::styled(RAIL, Style::new().fg(ink::call()))], &[
-            if keep[3] { name.as_slice() } else { &[] },
-            if keep[2] { gauge.as_slice() } else { &[] },
-            if keep[1] { rate.as_slice() } else { &[] },
-        ]);
-        let right = match (keep[0], clock.as_ref()) {
-            (true, Some(clock)) => clock.spans.clone(),
-            _ => Vec::new(),
-        };
-        if zone_width(&left) + zone_width(&right) + 1 <= width || !keep.iter().any(|k| *k) {
-            return Some(row(left, right, width));
-        }
-        match keep.iter().position(|k| *k) {
-            Some(at) => keep[at] = false,
-            None => return Some(row(left, right, width)),
-        }
-    }
+/// The row is what the band stands on. Without it the rail would end at the last
+/// row of the message and the status row below would read as its last line.
+fn composer_row(app: &App) -> Line<'static> {
+    on_rail(Line::from(who(app)))
 }
 
-/// The opening screen's floor: the directory a message would run in, and against the
-/// right edge the permission mode it would run under and the build it is running.
-fn home_floor(app: &App, width: usize) -> Line<'static> {
-    let dir = app.working_dir();
-    let mut left = vec![Span::raw(" ")];
-    if !dir.is_empty() {
-        left.push(Span::styled(dir, Style::new().fg(ink::faint())));
-    }
-    let sep = Span::styled(" \u{b7} ", Style::new().fg(ink::rule()));
-    let mut right: Vec<Span<'static>> = Vec::new();
-    if let Some(mode) = app
-        .sess
-        .as_ref()
-        .map(|s| s.snap.mode.as_str())
-        .filter(|m| !m.is_empty())
-    {
-        right.push(Span::styled("perms ", Style::new().fg(ink::faint())));
-        right.push(Span::styled(mode.to_string(), Style::new().fg(ink::quiet())));
-        right.push(sep);
-    }
-    right.push(Span::styled(
-        format!("quik v{}", version::ID),
-        Style::new().fg(ink::faint()),
-    ));
-    let used = zone_width(&left) + zone_width(&right);
-    left.push(Span::raw(" ".repeat(width.saturating_sub(used).saturating_sub(1))));
-    left.extend(right);
-    left.push(Span::raw(" "));
-    Line::from(left)
+/// A line that stands on the composer's rail: the accent mark, then the words a
+/// cell inside it. The rail is the one thing that says a row is the composer's, so a
+/// row under the message that says what the round is doing wears it too.
+fn on_rail(line: Line<'static>) -> Line<'static> {
+    let mut spans = vec![Span::styled(RAIL, Style::new().fg(ink::call()))];
+    spans.extend(line.spans);
+    Line::from(spans)
 }
 
-/// The menu the line being typed opened, over the tail of `area` and just above the
-/// composer: it is what the line is for, and covering what it is about to become the
-/// start of would be the wrong thing to hide.
+/// The menu the line being typed opened, drawn over the last rows the conversation
+/// is not using, bottom-anchored one blank row above the composer's rule.
+///
+/// One fixed width, never the widest row: every row is padded to it because the
+/// selected row is a band, and a band that stopped at its last glyph reads as a bug.
+/// The rows carry their own group names, their own `+N more` and their own empty
+/// state, so there is no title, no footer, no border and no key row here.
 fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
     let Some(menu) = &app.menu else { return };
-    if area.height < 3 {
+    if area.width < 8 || area.height == 0 {
         return;
     }
-    // As wide as the widest row it holds, not as wide as the pane: a menu stretched to the
-    // column's full width is mostly empty and reads as a panel with a list lost in it, and
-    // in a wide pane it puts a row's hint half a screen from the word it explains.
-    let most = (area.width.saturating_sub(4) as usize).min(MENU_W).max(8);
-    let widest = menu
-        .lines(most)
-        .iter()
-        .map(Line::width)
-        .max()
-        .unwrap_or(8)
-        .min(most);
-    // The rows and nothing else: no border, no title, no footer. A rounded box with a
-    // label on its edge and a row of keys under the list is three edges of chrome around
-    // a handful of words, and the conversation behind it is what the box is covering.
-    let width = widest.min(MENU_W).max(8) as u16 + 2;
-    let lines = menu.lines(width.saturating_sub(2) as usize);
-    let height = (lines.len() as u16).min(area.height).min(14);
+    // The popup is the column, edge to edge. A narrower one let the conversation show
+    // through beside every row, and a band that stopped part-way across with blank
+    // cells after it read as a truncated selection. `Menu::lines` pads every row to the
+    // width it is given and the selected row's band spans that width, so the strip the
+    // `Clear` covers and the strip the rows paint are the same rect.
+    let width = area.width as usize;
+    let mut lines = menu.lines(width);
+    let height = (lines.len() as u16).min(area.height);
+    if height == 0 {
+        return;
+    }
+    // A pane shorter than the list keeps the end of it: `lines` windows itself around
+    // the row under the cursor, so the tail is where that row is.
+    if lines.len() > height as usize {
+        lines.drain(..lines.len() - height as usize);
+    }
     let popup = Rect {
         x: area.x,
         y: area.y + area.height - height,
-        width: width.min(area.width),
+        width: area.width,
         height,
     };
     f.render_widget(Clear, popup);
     f.render_widget(Paragraph::new(lines), popup);
 }
-
-/// The widest a menu gets, whatever the pane: wide enough for a command and the longest
-/// hint the worker sends, and no wider.
-const MENU_W: usize = 68;
 
 /// A line of the mark, centred in the width it is drawn in.
 fn centre_in(line: Line<'static>, width: usize) -> Line<'static> {
@@ -4448,27 +4460,6 @@ fn centre_in(line: Line<'static>, width: usize) -> Line<'static> {
     let mut spans = vec![Span::raw(" ".repeat(left))];
     spans.extend(line.spans);
     Line::from(spans)
-}
-
-/// A box centred in `area`, at most this wide and this tall.
-fn centred(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    }
-}
-
-/// The effort ladder's own word, the way the design writes it: High, not high.
-fn capitalize(word: &str) -> String {
-    let mut chars = word.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
-    }
 }
 
 /// A round number of tokens, the way a context window is quoted: 1m, 200k.
@@ -4502,18 +4493,23 @@ mod tests {
         assert_eq!(frame_wait(Duration::MAX, false), STILL_MS);
     }
 
-    /// Let the pause a prompt is held for go by: the screen is what it is 3.5 seconds
+    /// Let the pause a prompt is held for go by: the screen is what it is 3 seconds
     /// after the last key, without the test sleeping for it.
     fn settle(app: &mut App) {
         app.since_key = Instant::now() - ASK_AFTER;
         app.raise_ask();
     }
 
-    /// A drawn row of the composer as the test reads it. The box has no rail and no
-    /// gutter any more, so a row is the prompt glyph and the message and nothing else:
-    /// the helper stays because two dozen tests name it.
+    /// A drawn row of the composer as the test reads it: the row from its rail on.
+    ///
+    /// The box is centred on the opening screen and inset by a cell on a narrow pane,
+    /// so where the rail sits is the frame's business; what a test is about is the row
+    /// it starts. A row with no rail is read as it is, trimmed.
     fn said(line: &str, _width: usize) -> String {
-        line.to_string()
+        match line.find('\u{2502}') {
+            Some(at) => line[at..].to_string(),
+            None => line.trim_start().to_string(),
+        }
     }
 
     /// One frame drawn into a test buffer and read back as text: the layout and
@@ -4526,6 +4522,42 @@ mod tests {
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// A `Now` with every value filled, for the frame dumps.
+    ///
+    /// `App::new(None)` has no session, so the `/` menu a dump draws would be all
+    /// descriptions and the half of it that is the redesign would be missing from the
+    /// one artifact a person reads to judge the menu. This is what a live session puts
+    /// in it, not a second reader of the state.
+    fn a_now() -> menu::Now {
+        let mut snap = Snapshot::default();
+        snap.provider = "ollama".into();
+        snap.model = "deepseek-v4.1-flash".into();
+        snap.effort = "high".into();
+        snap.mode = "ask".into();
+        snap.context_used = 12_000;
+        snap.context_max = 200_000;
+        menu::Now::of(Some(&snap)).at("/Users/me/work/021026-cuacode-rs")
+    }
+
+    /// A step with three calls and a thought before each, which is what a real
+    /// round looks like: the shape a fold has to hold.
+    fn seed_run(app: &mut App) {
+        for line in [
+            r#"{"type":"token","id":"a","data":{"state":"user","token":"fix the wrap"}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"thinking","token":"Look at the loader first. Then read the file.\n\nThe wrap is in view.rs."}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"shell","args":{"command":"sed -n 1,40p view.rs"}}]}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"shell","index":0,"result":{"result":{"exit_code":0,"stdout":"a\n"}}}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"thinking","token":"The rail starts at two. Move it to four."}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"edit","args":{"path":"view.rs"}}]}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"edit","index":0,"result":{"result":{"result":"edited","diff_bytes":1667,"edits":1}}}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"thinking","token":"Now the head. One line for the name."}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"shell","args":{"command":"cargo test"}}]}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"tool_output","token":"shell","index":0,"result":{"result":{"exit_code":0,"stdout":"ok"}}}}"#,
+        ] {
+            app.feed(wire::parse(line).unwrap());
+        }
     }
 
     fn seed(app: &mut App) {
@@ -4624,10 +4656,12 @@ mod tests {
         let open = app.menu.as_ref().expect("the picker is still up");
         let row = open.chosen().expect("the path row is what enter takes");
         assert_eq!(row.value, menu::NEW_IN, "a typed path is not a session id");
-        assert_eq!(row.label, "new session in /home/me/deep");
+        assert_eq!(row.label, "new session here", "the row's own name");
+        assert_eq!(row.hint, "/home/me/deep", "and the directory it would stand in");
 
         let screen = frame_of(&mut app, 100, 30);
-        assert!(screen.contains("new session in /home/me/deep"), "{screen}");
+        assert!(screen.contains("new session here"), "{screen}");
+        assert!(screen.contains("/home/me/deep"), "{screen}");
     }
 
     /// Letting go of a box is not ending its work, and on this machine it is nothing at
@@ -4675,11 +4709,11 @@ mod tests {
         );
     }
 
-    /// The two things this screen says on its own account: which build it is, on the
-    /// opening screen, and what origin has that the tree does not, on the one line above
+    /// The two things this screen says on its own account: which build it is, in the
+    /// one header row, and what origin has that the tree does not, on the one line above
     /// the conversation.
     #[test]
-    fn the_notice_names_what_is_behind_and_home_names_the_build() {
+    fn the_notice_names_what_is_behind_and_the_header_names_the_build() {
         let flat = |lines: Vec<Line<'static>>| -> String {
             lines
                 .iter()
@@ -4687,24 +4721,38 @@ mod tests {
                 .collect()
         };
         let app = App::new(None);
-        let floor = home_floor(&app, 80);
-        let said: String = floor.spans.iter().map(|s| s.content.to_string()).collect();
-        assert!(said.contains(version::ID), "the floor was {said:?}");
-        assert!(!said.contains("behind"), "no news is no line: {said:?}");
+        let head = flat(app.header(80));
+        assert!(head.contains(version::ID), "the header was {head:?}");
+        assert!(head.contains("quik v"), "the header was {head:?}");
+        assert!(!head.contains("behind"), "no news is no line: {head:?}");
+        // One row and the blank under it, whatever is in the two.
+        assert_eq!(app.header(80).len(), 2, "the header is a line and its gap");
+        assert!(app.header(80)[1].to_string().is_empty(), "the gap is empty");
 
         // One update is a word, three are a number with an s on it: a screen that
         // says "1 updates" is the tell that nobody read it.
-        let one = flat(vec![notice_line(1)]);
+        let one = flat(notice_line(1));
         assert!(one.contains("behind 1 update"), "notice was {one:?}");
         assert!(!one.contains("1 updates"), "notice was {one:?}");
-        let loud = flat(vec![notice_line(3)]);
-        assert!(loud.contains("you are behind 3 updates"), "notice was {loud:?}");
+        let loud = flat(notice_line(3));
+        assert!(loud.contains("behind 3 updates"), "notice was {loud:?}");
         assert!(loud.contains("cuacode doctor --upgrade"), "notice was {loud:?}");
+        assert!(!loud.contains("\u{b7}"), "no micro-label on a sentence: {loud:?}");
 
         // A check that could not be made says nothing rather than guessing.
         let mut app = App::new(None);
         app.news = Some(version::News::Unknown("no network".into()));
         assert!(app.news.as_ref().and_then(|n| n.behind()).is_none());
+    }
+
+    /// A directory longer than the header row keeps its tail: the last segments are
+    /// what name it, and a path that ran off the edge names nothing.
+    #[test]
+    fn a_long_directory_keeps_the_end_that_names_it() {
+        assert_eq!(tail("~/work/thing", 40), "~/work/thing");
+        assert_eq!(tail("~/a/b/c", 6), "\u{2026}a/b/c");
+        assert!(tail("~/a/b/c", 4).starts_with('\u{2026}'));
+        assert!(tail("~/a/b/c", 4).chars().count() <= 4);
     }
 
     /// The mark goes up where the question does and comes down on every way out
@@ -4762,14 +4810,14 @@ mod tests {
         let top = frame_of(&mut app, 80, 24);
         assert!(top.contains("+L01"), "the change is not on the panel:\n{top}");
         assert!(!top.contains("+L40"), "the whole diff fits, nothing to scroll");
-        assert!(top.contains("1. allow"), "the rows are not there:\n{top}");
+        assert!(top.contains("allow"), "the rows are not there:\n{top}");
 
         for _ in 0..2 {
             app.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
         }
         let down = frame_of(&mut app, 80, 24);
         assert!(!down.contains("+L01"), "the document did not move:\n{down}");
-        assert!(down.contains("1. allow"), "the rows scrolled with it:\n{down}");
+        assert!(down.contains("allow"), "the rows scrolled with it:\n{down}");
 
         // The end clamps instead of running off, and home comes back.
         for _ in 0..10 {
@@ -4777,7 +4825,7 @@ mod tests {
         }
         let end = frame_of(&mut app, 80, 24);
         assert!(end.contains("+L40"), "the end of the change is unreachable:\n{end}");
-        assert!(end.contains("1. allow"), "the rows scrolled away:\n{end}");
+        assert!(end.contains("allow"), "the rows scrolled away:\n{end}");
         app.key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
         let home = frame_of(&mut app, 80, 24);
         assert!(home.contains("+L01"), "{home}");
@@ -4803,7 +4851,7 @@ mod tests {
         assert_eq!(app.input, "half a sentence");
         let shown = frame_of(&mut app, 80, 24);
         assert!(!shown.contains("allow shell?"), "{shown}");
-        // 3.5 seconds after the last key, not before.
+        // 3 seconds after the last key, not before.
         app.since_key = Instant::now() - (ASK_AFTER - Duration::from_millis(100));
         assert!(!app.raise_ask(), "it came up early");
         assert!(app.prompt.is_none());
@@ -4813,13 +4861,17 @@ mod tests {
         assert_eq!(app.mark, Some(needs_you()));
         assert_eq!(app.input, "half a sentence");
         let shown = frame_of(&mut app, 80, 24);
-        assert!(shown.contains("allow shell?"), "{shown}");
+        // No title on the panel, and the message is still in the box under it: it is
+        // what will be sent the moment this is answered.
+        assert!(!shown.contains("allow shell?"), "{shown}");
+        assert!(shown.contains("shell(rm x)"), "the panel is not up:\n{shown}");
+        assert!(shown.contains("half a sentence"), "the draft left the box:\n{shown}");
     }
 
-    /// A question the model asked is the thing the person is waiting for, not an
-    /// interruption to be waited out: it goes up at once, over a half-typed message.
+    /// A question the model asked is held like any other prompt: it goes up three
+    /// seconds after the last key, not in the middle of a half-typed message.
     #[test]
-    fn a_question_goes_up_over_the_typing() {
+    fn a_question_goes_up_after_the_typing_stops() {
         let mut app = App::new(None);
         typed(&mut app, "half a sentence");
         app.feed(
@@ -4828,8 +4880,13 @@ mod tests {
             )
             .unwrap(),
         );
-        assert!(app.raise_ask(), "the question waited for the keyboard to stop");
-        assert!(app.prompt.is_some(), "the question was held");
+        assert!(app.prompt.is_none(), "the question came up over a sentence");
+        assert!(app.pending.is_some(), "the question was dropped");
+        app.since_key = Instant::now() - (ASK_AFTER - Duration::from_millis(100));
+        assert!(!app.raise_ask(), "it came up early");
+        assert!(app.prompt.is_none());
+        settle(&mut app);
+        assert!(app.prompt.is_some(), "the question never came up");
         assert_eq!(app.mark, Some(needs_you()));
         assert_eq!(app.input, "half a sentence", "the message was disturbed");
         let shown = frame_of(&mut app, 100, 30);
@@ -5330,13 +5387,13 @@ mod tests {
             (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect()).collect();
         // The header is above the conversation, so the body starts under it; the menu is
         // plain rows, and the box keeps its line wherever the menu draws over it.
-        let body = lines[..h as usize - 2].join("\n");
+        let body = lines[..h as usize - 1].join("\n");
         assert!(body.contains("unslop"), "{body}");
         assert!(body.contains("review"), "{body}");
         assert!(
-            said(&lines[h as usize - 2], w as usize).starts_with('\u{2502}'),
+            said(&lines[h as usize - 1], w as usize).starts_with('\u{2502}'),
             "{:?}",
-            lines[h as usize - 2]
+            lines[h as usize - 1]
         );
 
         // And it draws in a pane with no room for it, rather than panicking.
@@ -5458,7 +5515,7 @@ mod tests {
         typed(&mut app, "a /notacommand");
         // A trigger's menu, with the row list it would have been given.
         let mut open = Menu::open(Kind::Commands, 2);
-        open.fill(menu::with_local(vec![menu::Item::new("model", "which model", "/model")]));
+        open.fill(menu::with_local(vec![menu::Item::new("model", "which model", "/model")], &menu::Now::default()));
         app.menu = Some(open);
         for c in "notacommand".chars() {
             app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
@@ -5572,19 +5629,18 @@ mod tests {
         assert!(kept.ended.is_some());
     }
 
-    /// The status row in each state, and the colour of its dots: the row is drawn in
-    /// a live pane only -- it needs a worker's snapshot -- so this is how it is read
-    /// without one.
+    /// The status row in each state, at the two widths that matter: the row needs a
+    /// worker's snapshot, so this is how it is read without one.
     ///
     ///   cargo test -p cuacode-quik -- --ignored --nocapture show_the_status_row
     #[test]
     #[ignore]
     fn show_the_status_row() {
         let mut snap = Snapshot::default();
-        snap.mode = "auto".into();
+        snap.mode = "ask".into();
         snap.context_used = 8_400;
         snap.context_max = 20_000;
-        snap.tps = 128.0;
+        snap.model = "deepseek-v4.1-flash".into();
         for (state, ms) in [
             (State::Idle, 0u128),
             (State::Running, 360),
@@ -5592,27 +5648,34 @@ mod tests {
             (State::Error, 0),
         ] {
             snap.state = state.clone();
-            for width in [100usize, 76] {
-                let line = status_line(&snap, width, ms);
+            for width in [80usize, 40] {
+                let step = state.busy().then(|| "thinking".to_string());
+                let line = status_line(&snap, width, ms, step);
                 let said: String = line.spans.iter().map(|s| s.content.to_string()).collect();
-                let dots: Vec<String> = line
-                    .spans
-                    .iter()
-                    .take(scan::DOT_CELLS)
-                    .map(|s| format!("{:?} {:?}", s.style.fg, s.content))
-                    .collect();
-                println!("{state:?} @{width}  {said}");
-                println!("  {}", dots.join(" "));
+                println!("{state:?} @{width}  {said}  ({} cells)", line.width());
             }
         }
+        // A gate that is standing open says so; the default says nothing.
+        snap.state = State::Idle;
+        snap.error = "the provider refused the key".into();
+        let line = status_line(&snap, 80, 0, None);
+        println!("error        {}", line.to_string());
+        snap.error.clear();
+        snap.mode = "bypass".into();
+        println!("bypass       {}", status_line(&snap, 80, 0, None));
+        snap.mode = "ask".into();
+        println!("rest, 80     {}", status_line(&snap, 80, 0, None));
+        println!("rest, 40     {}", status_line(&snap, 40, 0, None));
     }
 
-    /// The round's readout has a row of its own: the box's own row, under the message
-    /// and inside the two rules, where the three facts about who is answering live. The
-    /// message stops owing it cells, so it wraps at the box's whole width now.
+    /// The band the composer is: one rule over it, the message, and the row it stands
+    /// on -- and nothing else. No second rule under it, no figures inside it: the
+    /// round's readout is the status row's now, and a row inside the field that says
+    /// the same thing twice is the form this box is not.
     #[test]
-    fn the_readout_rides_the_boxs_own_row() {
+    fn the_composer_is_a_rule_the_message_and_the_row_it_stands_on() {
         let mut app = App::new(None);
+        seed(&mut app);
         typed(&mut app, &"x".repeat(30));
         app.turn = Some(Turn {
             started: Instant::now(),
@@ -5620,23 +5683,43 @@ mod tests {
             tokens: Some(12345),
             estimated: true,
         });
-        let (w, h) = (60u16, 12u16);
+        let (w, h) = (60u16, 14u16);
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| draw(f, &mut app)).unwrap();
         let buf = term.backend().buffer();
         let lines: Vec<String> =
             (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect()).collect();
         let field = lines.iter().position(|l| l.contains("xxx")).expect("no message row");
-        let at = lines
-            .iter()
-            .position(|l| l.contains("~12.3k tok"))
-            .expect("the readout is not on screen");
-        // It is the row under the message, carrying the box's own line, and the message
-        // above it is not drawn under it: the clock has a row of its own now.
-        assert_eq!(at, field + 1, "the box's own row is the row under the message");
-        assert!(lines[at].starts_with('\u{2502}'), "the rail runs through it: {:?}", lines[at]);
-        assert!(lines[at].trim_end().ends_with('s'), "{:?}", lines[at]);
-        assert!(!lines[field].contains("~12.3k tok"), "the clock is back on the message: {:?}", lines[field]);
+        // The rule is two rows over the message, with one row of air between them, and
+        // it is the only rule on screen. The air is the design's padding: a message
+        // pressed against the line above it reads as a form.
+        assert!(
+            lines[field - 2].contains('\u{2500}'),
+            "the rule is not over the message: {:?}",
+            lines[field - 2]
+        );
+        assert!(
+            lines[field - 1].trim().is_empty(),
+            "no air under the rule: {:?}",
+            lines[field - 1]
+        );
+        assert_eq!(
+            lines.iter().filter(|l| l.contains('\u{2500}')).count(),
+            1,
+            "one rule on the whole frame"
+        );
+        // The message is the last row of the composer. The facts, when there are any,
+        // ride that row's rail: a bare rail row under the message, with the facts
+        // outside the rail under that, was two rows where the composer is one thing.
+        if let Some(under) = lines.get(field + 1)
+            && !under.trim().is_empty()
+        {
+            assert!(under.starts_with('\u{2502}'), "the facts stand on the rail: {under:?}");
+        }
+        // The composer's rows carry no figures: the round is the status row's business.
+        for line in &lines[field - 2..] {
+            assert!(!line.contains("tok"), "a figure is back in the box: {line:?}");
+        }
     }
 
     /// The field is an editor, not a line that only grows at its end: the caret
@@ -5794,7 +5877,7 @@ mod tests {
         let rows: Vec<&String> = lines
             .iter()
             .filter(|l| {
-                let l = l.trim_start_matches('\u{2503}');
+                let l = l.trim_start_matches('\u{2503}').trim_start();
                 l.starts_with("\u{2502} ") || l.starts_with('\u{276f}')
             })
             .collect();
@@ -5827,14 +5910,14 @@ mod tests {
         // The caret is drawn, it is inside the composer, and it is on the last of the
         // message's rows: the window followed it and the foot is the row under it.
         let caret = lines.iter().position(|l| l.contains('\u{258f}')).expect("no caret row");
-        // Inside the box, which is two rules: the row under the caret closes it.
+        // The row under the caret is the one the band stands on: the rail and no rule.
         assert!(
-            lines[caret + 1].starts_with('\u{2500}'),
-            "the caret is not on the box's last row: {:?}",
+            lines[caret + 1].trim() == "\u{2502}",
+            "the caret is on the box's last row: {:?}",
             lines[caret + 1]
         );
         assert!(
-            lines[caret].starts_with("\u{2502} "),
+            said(&lines[caret], w as usize).starts_with("\u{2502} "),
             "a continuation row carries the box's own line: {:?}",
             lines[caret]
         );
@@ -5885,6 +5968,51 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    /// `/provider`, `/model` and `/cwd` typed whole open their own list instead of
+    /// going to the worker, whose answer to a bare one is a line of prose. With an
+    /// argument they are the worker's again: the guard is the whole word, not a
+    /// prefix.
+    #[test]
+    fn the_three_pickers_open_on_their_own_word_and_only_that_word() {
+        for (word, kind) in [
+            ("/provider", Kind::Providers),
+            ("/model", Kind::Models),
+        ] {
+            let mut app = App::new(None);
+            typed(&mut app, word);
+            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert_eq!(
+                app.menu.as_ref().map(|m| m.kind),
+                Some(kind),
+                "{word} opened no list"
+            );
+            assert!(app.input.is_empty(), "{word} left something on the line");
+            assert!(app.log.rows.is_empty(), "{word} was said to the conversation");
+        }
+
+        // `/cwd` opens the walker and keeps its own word: the row a person chooses
+        // writes `/cwd <path>` onto the line after the anchor, so a picker opened on
+        // an empty line would write a bare path and the worker would read it as prose.
+        let mut app = App::new(None);
+        typed(&mut app, "/cwd");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.menu.as_ref().map(|m| m.kind), Some(Kind::Dirs));
+        assert_eq!(app.input, "/cwd ", "the command left the line");
+        assert!(app.log.rows.is_empty(), "/cwd was said to the conversation");
+
+        // A word after it is the worker's own syntax and stays on the line to be
+        // sent: `/provider fr` is a filter, not a list this screen can draw.
+        let mut app = App::new(None);
+        typed(&mut app, "/provider fr");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.menu.is_none(), "an argument opened a list");
+        assert!(app.input.is_empty(), "the message is still on the line");
+        assert!(
+            !app.log.rows.is_empty(),
+            "a sent message is drawn by the screen, a replay or not"
+        );
+    }
+
     /// `/permissions` is a command rather than a key: on its own it opens the
     /// four modes with the one in use marked, and a mode after it sets the mode
     /// directly. Neither way says anything to the conversation.
@@ -5897,8 +6025,8 @@ mod tests {
         let modes = menu::modes("ask");
         let rows: Vec<&str> = modes.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(rows, ["ask", "auto", "bypass", "off"]);
-        assert!(modes[0].hint.contains("acting now"), "the mode in use is marked");
-        assert!(modes[1].hint.is_empty(), "the others are not");
+        assert!(modes[0].now, "the mode in use is marked");
+        assert!(!modes[1].now, "the others are not");
         assert!(app.log.rows.is_empty(), "the command was said to the conversation");
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.menu.is_none());
@@ -5938,7 +6066,12 @@ mod tests {
             Item::new("version", "which build of cuacode this worker runs", "/version"),
         ];
         app.open_menu(Kind::Commands);
-        frame_of(&mut app, 100, 30);
+        // The rows the worker would have sent, with the values a live session puts
+        // beside them: the dump is the artifact the menu is judged on.
+        let commands = app.commands.clone();
+        if let Some(menu) = app.menu.as_mut() {
+            menu.fill(menu::with_local(commands, &a_now()));
+        }
         print!("{}", frame_of(&mut app, 100, 30));
     }
 
@@ -5995,8 +6128,17 @@ mod tests {
         let panel = app.opened.as_ref().expect("nothing opened");
         assert_eq!(panel.title, "write(a.py)");
         let text: String = panel.lines.iter().map(Line::to_string).collect::<Vec<_>>().join("\n");
-        assert!(text.contains("\u{256d} content \u{b7} 2 lines "), "{text}");
-        assert!(text.contains("\u{2502} one") && text.contains("\u{2502} two"), "{text}");
+        assert!(text.contains("content"), "no word for what this is: {text}");
+        assert!(
+            text.contains("one") && text.contains("two"),
+            "the document is not in the panel: {text}"
+        );
+        // No frame inside the page: `CONTRACT.md` §4, and a box drawn inside a pane
+        // that is already the document is one edge too many.
+        assert!(
+            !text.contains('\u{256d}') && !text.contains('\u{2502}'),
+            "a frame survived in the panel: {text}"
+        );
 
         // Escape is what closes a panel, however it was opened.
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -6151,14 +6293,16 @@ mod tests {
         assert!(shown.contains("which file?") && shown.contains("main.rs") && shown.contains("lib.rs"), "{shown}");
         assert!(!shown.contains("allow ask_user?"), "question drew the permission line:\n{shown}");
 
-        // 2b. The panel is called a question, not by the tool's name, and says
-        //     which one of how many.
+        // 2b. A question that is one of several says which one, and the panel is
+        //     never called by the tool's name: it has no title to put one on.
         let mut app = App::new(None);
         app.feed(wire::parse(r#"{"type":"permission","id":"q2b","data":{"name":"ask_user","kind":"question","question":"which file?","options":["a","b"],"n":2,"of":3}}"#).unwrap());
         settle(&mut app);
         let shown = frame(&mut app, 80, 24);
-        assert!(shown.contains("question 2 of 3"), "no count in the title:\n{shown}");
+        if std::env::var("SHOW_QUESTION_PANEL").is_ok() { println!("{shown}"); }
+        assert!(shown.contains("2 of 3"), "no count on the panel:\n{shown}");
         assert!(!shown.contains("ask_user"), "the tool name is still on the panel:\n{shown}");
+        assert!(!shown.contains("question 2 of 3"), "the panel still has a title:\n{shown}");
         // With the cursor up in the list, the answer row says it is there.
         assert!(shown.contains("or type your own"), "{shown}");
 
@@ -6190,7 +6334,9 @@ mod tests {
         settle(&mut app);
         let shown = frame(&mut app, 80, 24);
         if std::env::var("SHOW_QUESTION_PANEL").is_ok() { println!("{shown}"); }
-        assert!(shown.contains("allow shell?"), "permission lost its title:\n{shown}");
+        // No title, no border: the first row of the panel is the call itself, so what
+        // is being decided is the first thing read rather than the second.
+        assert!(!shown.contains("allow shell?"), "the panel still has a title:\n{shown}");
         assert!(
             shown.contains("the command is irreversible"),
             "the reason is not on the panel:\n{shown}"
@@ -6199,11 +6345,17 @@ mod tests {
             shown.contains("shell(rm x)"),
             "the call is not readable from it:\n{shown}"
         );
-        // Each row names the keys that send it, so the pair needs no hint under them.
+        // Each row names the keys that send it, at its own right end, so the pair needs
+        // no hint under them and no middot glued to the word. No ordinals and no `\u{276f}`:
+        // the row under the cursor is the plate, the way a menu's is.
         assert!(
-            shown.contains("1. allow \u{b7} enter, y") && shown.contains("2. refuse \u{b7} n, esc"),
-            "the answers are not rows with their keys:\n{shown}"
+            shown.contains("  allow") && shown.contains("  refuse"),
+            "the answers are not rows:\n{shown}"
         );
+        assert!(shown.contains("y") && shown.contains("n esc"), "the keys are not named:\n{shown}");
+        assert!(!shown.contains("1. allow"), "an ordinal on the row:\n{shown}");
+        assert!(!shown.contains('\u{276f}'), "the prompt glyph as a cursor:\n{shown}");
+        assert!(!shown.contains("allow \u{b7}"), "a micro-label on the row:\n{shown}");
         assert!(!shown.contains("y / n") && !shown.contains("allows \u{b7} n refuses"), "{shown}");
         assert!(app.prompt.as_ref().is_some_and(|a| !a.is_question()));
         // The arrows move between them, and enter takes the row under the cursor.
@@ -6306,6 +6458,85 @@ mod tests {
         let lines: Vec<String> = ask_panel(&many, 40, 20).iter().map(Line::to_string).collect();
         assert!(!lines.iter().any(|l| l.contains("one")), "the head of a long answer is drawn: {lines:?}");
         assert!(lines.iter().any(|l| l.contains("six")), "the caret's own row is not drawn: {lines:?}");
+    }
+
+    /// A prompt is a band under the conversation, not a panel laid over it.
+    ///
+    /// The complaint this pins: while a reply streamed under a permission panel,
+    /// the panel cleared its own width and kept the rest of every line, so a
+    /// wrapped sentence showed `So the prompt you saw on t` at one edge and
+    /// `e config file (probably` at the other. A sentence in two pieces is the
+    /// screen having lost a column, not a decision.
+    #[test]
+    fn a_prompt_takes_its_own_band_and_cuts_no_line_in_two() {
+        let mut app = App::new(None);
+        // A paragraph wide enough to reach both edges of the pane, which is what
+        // an overlay on it had words on the far side of its Clear to leave behind.
+        let talk = format!(
+            "{}THE-END",
+            "conversation words that fill the measure so a line crosses the edge. ".repeat(30)
+        );
+        app.feed(
+            wire::parse(
+                &serde_json::json!({
+                    "type": "token",
+                    "id": "a",
+                    "data": { "state": "user", "token": talk },
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        app.feed(
+            wire::parse(
+                &serde_json::json!({
+                    "type": "permission",
+                    "id": "q",
+                    "data": {
+                        "name": "shell",
+                        "args": { "command": "sed -n '110,150p' ~/.cuacode/config.json" },
+                        "note": "The command reads a configuration file in a hidden directory, which could contain credentials.",
+                    },
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        settle(&mut app);
+        let shown = frame_of(&mut app, 80, 24);
+        if std::env::var("SHOW_PROMPT_BAND").is_ok() {
+            println!("{shown}");
+        }
+
+        // The newest row of the conversation is above the band, not under it.
+        assert!(shown.contains("THE-END"), "the last row was covered:\n{shown}");
+        // The decision is whole: the reason and both answers.
+        assert!(shown.contains("credentials"), "the reason was cut:\n{shown}");
+        assert!(
+            shown.contains("allow") && shown.contains("refuse"),
+            "the answers are not whole:\n{shown}"
+        );
+
+        // And every row of the band is blank at both ends of the panel. The panel
+        // is 72 cells in a 76-cell column, so four cells at each edge are what the
+        // overlay filled with the cut ends of the lines it crossed.
+        let rows: Vec<&str> = shown.lines().collect();
+        let top = rows
+            .iter()
+            .position(|line| line.contains("shell"))
+            .expect("the panel's call is not drawn");
+        let bottom = rows
+            .iter()
+            .position(|line| line.contains("refuse"))
+            .expect("the panel's second answer is not drawn");
+        for line in &rows[top..=bottom] {
+            let left: String = line.chars().take(4).collect();
+            let right: String = line.chars().rev().take(4).collect();
+            assert!(
+                left.trim().is_empty() && right.trim().is_empty(),
+                "a cut line shows beside the panel: {line:?}\n{shown}"
+            );
+        }
     }
 
     /// A character typed at a question goes into the answer, not into a dead arm.
@@ -6411,20 +6642,144 @@ mod tests {
         }
     }
 
+    /// The status row gives up its facts in the order the contract names: the key
+    /// first, then the window, then the model. What is running never goes, because
+    /// that is the one fact the row exists for.
     #[test]
-    #[ignore]
-    fn show_the_chrome() {
-        let (w, h) = (90, 24);
-        let mut app = App::new(None);
-        show_frame(&mut app, w, h, "home, nothing typed");
-        let mut app = App::new(None);
-        seed(&mut app);
-        show_frame(&mut app, w, h, "conversation");
+    fn the_status_row_drops_the_key_then_the_window_then_the_model() {
+        let mut snap = Snapshot::default();
+        snap.state = State::Running;
+        snap.model = "deepseek-v4.1-flash".into();
+        snap.context_used = 12_000;
+        snap.context_max = 200_000;
+        let step = || Some("thinking".to_string());
+
+        let wide = status_line(&snap, 80, 0, step()).to_string();
+        assert!(wide.contains("thinking") && wide.contains("esc interrupt"), "{wide:?}");
+        assert!(wide.contains("deepseek-v4.1-flash"), "{wide:?}");
+        assert!(wide.contains("12k of 200k"), "{wide:?}");
+
+        let narrow = status_line(&snap, 40, 0, step()).to_string();
+        assert!(!narrow.contains("esc interrupt"), "the key went last: {narrow:?}");
+        assert!(!narrow.contains("12k"), "the window went after it: {narrow:?}");
+        assert!(narrow.contains("deepseek"), "the model is the third to go: {narrow:?}");
+
+        let tiny = status_line(&snap, 20, 0, step()).to_string();
+        assert!(tiny.contains("thinking"), "the state is never given up: {tiny:?}");
+        assert!(!tiny.contains("deepseek"), "{tiny:?}");
+
+        // At rest there is no dot and no word: the model and the window only.
+        snap.state = State::Idle;
+        let rest = status_line(&snap, 80, 0, None).to_string();
+        assert!(!rest.contains('\u{b7}') && !rest.contains('\u{25a0}'), "{rest:?}");
+        assert_eq!(rest.trim(), "deepseek-v4.1-flash  12k of 200k", "{rest:?}");
+    }
+
+    /// An error is the row, in the tone a failure is drawn in, and nothing else is on
+    /// it: what happened is the only thing worth saying.
+    #[test]
+    fn a_failed_round_says_the_error_instead_of_the_models_name() {
+        let mut snap = Snapshot::default();
+        snap.model = "deepseek-v4.1-flash".into();
+        snap.context_used = 12_000;
+        snap.error = "the provider refused the key\nmore detail nobody reads".into();
+        let line = status_line(&snap, 80, 0, None);
+        let said = line.to_string();
+        assert!(said.starts_with("the provider refused the key"), "{said:?}");
+        assert!(!said.contains("more detail"), "only the first line: {said:?}");
+        assert!(!said.contains("deepseek"), "the model is not on an error row: {said:?}");
+        assert_eq!(line.spans[0].style.fg, Some(ink::failed()), "{said:?}");
+        // A gate that is standing open is said; the gate's default is not.
+        snap.error.clear();
+        snap.mode = "bypass".into();
+        assert!(status_line(&snap, 80, 0, None).to_string().contains("bypass"));
+        snap.mode = "ask".into();
+        assert!(!status_line(&snap, 80, 0, None).to_string().contains("ask"));
+    }
+
+    /// The menu at eighty columns: the column's width, on the column's left edge, and
+    /// one blank row between it and the composer's rule. Every row is padded to the
+    /// width the popup was given, which is what keeps the conversation from showing
+    /// through beside it.
+    #[test]
+    fn the_menu_is_the_columns_width_and_sits_one_row_above_the_rule() {
         let mut app = App::new(None);
         seed(&mut app);
         typed(&mut app, "/");
         let mut menu = Menu::open(Kind::Commands, 0);
-        menu.fill(menu::with_local(Vec::new()));
+        menu.fill(menu::with_local(Vec::new(), &menu::Now::default()));
+        // An item's row comes back exactly as wide as the popup asked for, so its band
+        // spans the strip the `Clear` wiped. A group name is shorter and has no band;
+        // the `Clear` under the paragraph is what keeps the row opaque.
+        let wide = menu.lines(76);
+        assert!(!wide.is_empty(), "an empty menu has no rows to measure");
+        for row in &wide {
+            assert!(
+                row.to_string().chars().count() <= 76,
+                "a menu row is wider than the popup: {:?}",
+                row.to_string()
+            );
+        }
+        let item = wide
+            .iter()
+            .find(|row| row.to_string().contains("permissions"))
+            .expect("no item row to measure");
+        assert_eq!(
+            item.to_string().chars().count(),
+            76,
+            "an item row is not the popup's width: {:?}",
+            item.to_string()
+        );
+        app.menu = Some(menu);
+        let frame = frame_of(&mut app, 80, 24);
+        let lines: Vec<&str> = frame.lines().collect();
+        let rule = lines
+            .iter()
+            .position(|l| l.contains('\u{2500}'))
+            .expect("no composer rule");
+        // The column is the pane inset by two cells, so at eighty columns the rule is
+        // 76 cells from column 2 and the air on either side is the same.
+        assert_eq!(
+            lines[rule].chars().filter(|c| *c == '\u{2500}').count(),
+            76,
+            "the rule is not the column's width: {:?}",
+            lines[rule]
+        );
+        assert_eq!(
+            lines[rule].chars().position(|c| c == '\u{2500}'),
+            Some(2),
+            "the column does not start at cell 2: {:?}",
+            lines[rule]
+        );
+        assert!(lines[rule - 1].trim().is_empty(), "no blank row over the rule: {:?}", lines[rule - 1]);
+        let top = lines
+            .iter()
+            .position(|l| l.contains("permissions"))
+            .expect("the menu is not on screen");
+        assert!(top < rule - 1, "the menu runs into the rule");
+        for line in &lines[top..rule - 1] {
+            assert!(
+                line.trim_end().chars().count() <= 78,
+                "a menu row is wider than the popup: {line:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn show_the_chrome() {
+        let (w, h) = (80, 24);
+        let mut app = App::new(None);
+        show_frame(&mut app, w, h, "home, nothing typed, 80x24");
+        let mut app = App::new(None);
+        seed(&mut app);
+        println!("field_height={} status={:?}", app.field_height(80), app.status_text(80).map(|l| l.to_string()));
+        show_frame(&mut app, w, h, "conversation, 80x24");
+        let mut app = App::new(None);
+        seed(&mut app);
+        typed(&mut app, "/");
+        let mut menu = Menu::open(Kind::Commands, 0);
+        menu.fill(menu::with_local(Vec::new(), &a_now()));
         app.menu = Some(menu);
         show_frame(&mut app, w, h, "the / menu");
         let mut app = App::new(None);
@@ -6436,10 +6791,78 @@ mod tests {
         let mut app = App::new(None);
         typed(&mut app, "/");
         let mut menu = Menu::open(Kind::Commands, 0);
-        menu.fill(menu::with_local(Vec::new()));
+        menu.fill(menu::with_local(Vec::new(), &a_now()));
         app.menu = Some(menu);
         show_frame(&mut app, w, h, "home, the / menu");
-    }
 
+        // A step of three calls and their reasoning, shut and then opened: the two
+        // shapes a long run takes.
+        for open in [false, true] {
+            let mut app = App::new(None);
+            seed_run(&mut app);
+            app.open = open;
+            show_frame(&mut app, w, h, if open { "a run, opened" } else { "a run, shut" });
+        }
+
+        // A permission: the call, the reason, and the two rows that answer it.
+        let mut app = App::new(None);
+        seed(&mut app);
+        typed(&mut app, "half a sentence");
+        app.feed(wire::parse(r#"{"type":"permission","id":"p1","data":{"name":"shell","kind":"permission","args":{"command":"rm -rf build"},"note":"the command is irreversible"}}"#).unwrap());
+        settle(&mut app);
+        show_frame(&mut app, w, h, "a permission, over the draft");
+
+        // A permission over a command too long for one row: the block under the call,
+        // toned as a shell line, and the reason the gate stopped it under that.
+        let mut app = App::new(None);
+        seed(&mut app);
+        typed(&mut app, "fix the wait");
+        let asked = serde_json::json!({
+            "type": "permission", "id": "p2",
+            "data": {
+                "name": "shell", "kind": "permission",
+                "args": {"command": "cd /Users/boaz/.cuacode/sessions/20261121-195903-272e/notebook && sed -i \'\' \'s/pg.wait_for_timeout(4500)/pg.wait_for_timeout(8000)/\' shot.py && sed -i \'\' \"s/tiles: 0,/tiles: 1,/\" shot.py && python3 shot.py"},
+                "note": "The command modifies (overwrites) the 'shot.py' file using sed -i.",
+            }
+        });
+        app.feed(wire::parse(&asked.to_string()).unwrap());
+        settle(&mut app);
+        show_frame(&mut app, w, h, "a long command, a permission");
+
+        // A question with options: the list, then the answer row.
+        let mut app = App::new(None);
+        seed(&mut app);
+        app.feed(wire::parse(r#"{"type":"permission","id":"q1","data":{"name":"ask_user","kind":"question","question":"which file should the change go in?","options":["src/main.rs","src/view.rs"],"n":2,"of":3}}"#).unwrap());
+        settle(&mut app);
+        show_frame(&mut app, w, h, "a question");
+
+        // A call opened in full: the pane is the page.
+        let mut app = App::new(None);
+        seed(&mut app);
+        let long = (0..30)
+            .map(|n| format!("line {n}, long enough that it wraps somewhere in the pane"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let call = serde_json::json!({"action": "read", "path": "a.py", "content": long});
+        app.opened = Some(view::call_from_row("file", "path=a.py", &call, None, 40));
+        show_frame(&mut app, w, h, "an opened call");
+
+        // The update notice, one row under the header.
+        let mut app = App::new(None);
+        seed(&mut app);
+        app.news = Some(version::News::Behind(3));
+        show_frame(&mut app, w, h, "behind origin");
+
+        // A pane too small for the whole frame.
+        let mut app = App::new(None);
+        seed(&mut app);
+        show_frame(&mut app, 40, 10, "40x10");
+
+        // A wide pane: the page keeps its 75 cells in the middle and the air goes on
+        // both sides. This is the frame the left-edge layout got wrong.
+        let mut app = App::new(None);
+        seed(&mut app);
+        show_frame(&mut app, 120, 30, "conversation, 120x30");
+    }
 
 }
