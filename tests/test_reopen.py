@@ -44,6 +44,19 @@ def test_a_turn_ends_with_what_it_cost():
     assert sum(d["state"] == "turn_end" for d in got) == 1
 
 
+def test_a_step_keeps_its_name():
+    sess = Session("named", {"provider": "ollama"}, TURN)
+    sess.name_step("hm", "lost: there is no such chat on disk")
+    assert not sess.dir.exists(), "a name made a chat that was not there"
+    sess.dir.mkdir(parents=True)
+    sess.name_step(" hm\n", "Reading the router")
+    sess.name_step("something else", "Running the suite")
+    out = []
+    commands.replay(SimpleNamespace(sess=sess, ipc=SimpleNamespace(reply=lambda env, kind, data: out.append(data))), None)
+    assert [d.get("name") for d in out if d["state"] == "thinking"] == ["Reading the router"]
+    assert "name" not in next(d for d in replayed(TURN) if d["state"] == "thinking")
+
+
 def test_a_chat_from_before_endings_were_written():
     got = replayed(TURN + [{"t": "user", "ts": at(20), "text": "more"}])
     ends = [d for d in got if d["state"] == "turn_end"]

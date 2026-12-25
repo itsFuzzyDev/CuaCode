@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use crate::chat::{Chat, Press, last_words};
 use crate::composer::{Chip, Draft, Fill, file_chip};
 use crate::copy::{self, Select};
+use crate::draw;
 use crate::keys::{self, Action, Keymap};
 use crate::menu::{self, About, Item, Kind, Menu, Recent};
 use crate::pill::{Pill, Speed};
@@ -45,6 +46,10 @@ pub const REST: Duration = Duration::from_millis(80);
 const THOUGHT_EVERY: Duration = Duration::from_millis(150);
 /// One step of the spinner.
 pub const SPIN_EVERY: Duration = Duration::from_millis(80);
+/// How often the screen is drawn while something on it moves.
+pub const FRAME: Duration = Duration::from_millis(40);
+/// How long there is between two lights over an update that is on offer.
+const CALLS_EVERY: Duration = Duration::from_secs(7);
 
 /// Something on the screen a press does something to. Recorded where it is drawn, so
 /// there is no second idea of the layout for a click to disagree with.
@@ -84,6 +89,7 @@ pub enum Place {
 pub struct After {
     pub pill: Pill,
     pub cost: Vec<String>,
+    pub since: Instant,
     until: Option<Instant>,
 }
 
@@ -400,6 +406,10 @@ impl App {
             self.flash.as_ref().map(|(_, at)| *at),
             self.pending.as_ref().map(|_| self.since_key + ASK_AFTER),
             self.hover.map(|_| self.rested + REST).filter(|at| *at > Instant::now()),
+            matches!(self.update, Some(Step::Offered(_))).then(|| {
+                let into = Duration::from_millis((self.born.elapsed().as_millis() % CALLS_EVERY.as_millis()) as u64);
+                Instant::now() + CALLS_EVERY - into
+            }),
         ]
         .into_iter()
         .flatten()
@@ -475,6 +485,10 @@ impl App {
         }
         let was = self.running();
         self.log.apply(&ev);
+        // A chat that is opened again has its names with the thoughts they were given for.
+        if ev.state() == "thinking" && let Some(name) = ev.env.data["name"].as_str() {
+            self.log.name_thought(name);
+        }
         match ev.state() {
             "rate" => {
                 let tokens = self.log.running().and_then(|s| s.tokens()).map_or(0, |(n, _)| n);
@@ -506,12 +520,12 @@ impl App {
                 let tools = steps::turns_from(&self.log, span.from).first().map_or(0, |t| t.tools);
                 let cost = steps::cost(end.secs, tools, end.tokens);
                 let until = Some(Instant::now() + DONE_FOR);
-                (!cost.is_empty()).then_some(After { pill: Pill::Done, cost, until })
+                (!cost.is_empty()).then_some(After { pill: Pill::Done, cost, since: Instant::now(), until })
             }
             How::Failed => {
                 let said = self.log.rows.iter().rev().find_map(|r| if let Row::Error(e) = r { Some(e.as_str()) } else { None });
                 let why = said.and_then(|e| e.lines().next()).unwrap_or("The turn failed").to_string();
-                Some(After { pill: Pill::Failed(why), cost: Vec::new(), until: None })
+                Some(After { pill: Pill::Failed(why), cost: Vec::new(), since: Instant::now(), until: None })
             }
             _ => None,
         };
@@ -566,6 +580,22 @@ impl App {
     /// Whether anything moves by itself.
     pub fn moving(&self) -> bool {
         matches!(self.pill(), Some(Pill::Working | Pill::Stopping | Pill::Needs(_)))
+            || self.after.as_ref().is_some_and(|a| a.pill == Pill::Done && a.since.elapsed() < Duration::from_secs(3))
+            || self.menu.as_ref().is_some_and(|m| m.dial)
+            || matches!(self.update, Some(Step::Building | Step::Installing))
+            || self.greeting()
+            || self.calling().is_some()
+    }
+
+    /// The name is lit once, when the screen opens.
+    pub fn greeting(&self) -> bool {
+        self.born.elapsed() < draw::crossing(12)
+    }
+
+    /// How long the light over an update on offer has been going, while it is.
+    pub fn calling(&self) -> Option<Duration> {
+        let since = Duration::from_millis((self.born.elapsed().as_millis() % CALLS_EVERY.as_millis()) as u64);
+        (matches!(self.update, Some(Step::Offered(_))) && since < draw::crossing(30)).then_some(since)
     }
 
     /// A line in the chat from this screen rather than the worker.

@@ -94,7 +94,7 @@ mod tests {
     use super::*;
 
     fn line(text: &str, lead: usize, joined: Option<&'static str>) -> Drawn {
-        Drawn { line: Line::from(text.to_string()), row: 0, press: None, lead, joined, ground: None }
+        Drawn { line: Line::from(text.to_string()), row: 0, press: None, lead, joined, ground: None, glow: None }
     }
 
     #[test]

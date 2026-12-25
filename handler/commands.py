@@ -111,6 +111,7 @@ def replay(w, env):
     p = providers.get(w.sess.provider)
     tools_seen = 0
     turn = None
+    named = w.sess.step_names()
 
     def close():
         """What the turn just replayed cost. Its ending is there when a record says it:
@@ -171,7 +172,9 @@ def replay(w, env):
                 turn["out"] += cost.get("out") or 0
             if r.get("thinking"):
                 secs = {"secs": cost["think_secs"]} if cost.get("think_secs") else {}
-                w.ipc.reply(env, "token", {"state": "thinking", "token": r["thinking"], **secs})
+                name = named(r["thinking"])
+                w.ipc.reply(env, "token", {"state": "thinking", "token": r["thinking"], **secs,
+                                           **({"name": name} if name else {})})
             if r.get("content"):
                 w.ipc.reply(env, "token", {"state": "content", "token": r["content"]})
             if r.get("calls"):

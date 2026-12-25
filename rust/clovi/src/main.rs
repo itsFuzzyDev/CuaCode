@@ -27,7 +27,7 @@ use cuacode_term::launch::{Start, flag, frame_size, opening_message, print_colou
 use ratatui::Terminal;
 use ratatui::backend::{CrosstermBackend, TestBackend};
 
-use app::{App, SPIN_EVERY};
+use app::{App, FRAME};
 use chat::{Chat, Look};
 
 /// A reply arriving is drawn this often.
@@ -182,7 +182,7 @@ fn run(mut app: App) -> io::Result<Option<PathBuf>> {
             term.backend_mut().write_all(marks.as_bytes())?;
             term.backend_mut().flush()?;
         }
-        if app.moving() && spun.elapsed() >= SPIN_EVERY {
+        if app.moving() && spun.elapsed() >= FRAME {
             dirty = true;
         }
         if dirty {
@@ -196,7 +196,7 @@ fn run(mut app: App) -> io::Result<Option<PathBuf>> {
         }
         let mut wait = match spoke {
             Some(at) if at.elapsed() < STREAM_HOLD => STREAMING,
-            _ if app.moving() => SPIN_EVERY.saturating_sub(spun.elapsed()),
+            _ if app.moving() => FRAME.saturating_sub(spun.elapsed()),
             _ => STILL,
         };
         let due = app.due();

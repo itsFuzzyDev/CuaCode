@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use cuacode::session::Snapshot;
-use cuacode::steps::{self, cost};
+use cuacode::steps::{self, Kind, cost};
 use cuacode::transcript::{Row, Transcript};
 use cuacode_term::text::{clip, columns};
 use cuacode_term::text::Run;
@@ -37,7 +37,16 @@ pub struct Face {
     pub border: Color,
     tone: Color,
     /// How much of it is the mark and what is being done, which comes before the figures.
-    said: usize,
+    pub said: usize,
+}
+
+/// The colour of what is going on: the work that is running, a thought, or an answer.
+pub fn colour(log: &Transcript) -> Color {
+    match (steps::kind_now(log), log.open_row().map(|row| &log.rows[row])) {
+        (Some(kind), _) => theme::work(kind),
+        (None, Some(Row::Content { .. })) => theme::code(),
+        _ => theme::work(Kind::Think),
+    }
 }
 
 impl Face {

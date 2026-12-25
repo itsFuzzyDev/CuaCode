@@ -1,9 +1,14 @@
-import os
+import hashlib, os
 from pathlib import Path
 
 from handler import gate, usage
 from handler.agent import effort, providers
 from handler.session import blobs, replay, store
+
+
+def _digest(thinking: str) -> str:
+    return hashlib.sha1((thinking or "").strip().encode()).hexdigest()[:16]
+
 
 class Session:
     """One conversation, persisted as canonical records.
@@ -193,6 +198,17 @@ class Session:
         # round. Absent when the provider reported nothing, not the same as zero.
         if usage: rec["u"] = usage
         self._pending.append(rec)
+
+    def name_step(self, thinking: str, name: str):
+        """Keep what a step was called, beside the records and not among them: the name
+        lands from another thread, after its round is on disk, and is for people only."""
+        if self.dir.exists():
+            store.append_jsonl(self.dir / "names.jsonl", [{"of": _digest(thinking), "name": name}])
+
+    def step_names(self):
+        """What to ask for the name of a thought, or "" when it was not given one."""
+        names = {r.get("of"): r.get("name") for r in store.read_jsonl(self.dir / "names.jsonl")}
+        return lambda thinking: names.get(_digest(thinking)) or ""
 
     def add_tool(self, name: str, result: dict):
         self._pending.append({"t": "tool", "ts": store.now_iso(), "name": name, "result": result})

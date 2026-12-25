@@ -173,7 +173,7 @@ def prompt(asked: str, think: str, ran: str) -> str:
             f"What it ran:\n{ran or '(nothing)'}")
 
 
-def _work(send, asked: str, thought: str, ran: str, provider: str, model: str):
+def _work(send, asked: str, thought: str, ran: str, provider: str, model: str, keep=None):
     """One naming, on its own thread. Never raises: a name is a nicety."""
     global _busy
     try:
@@ -188,6 +188,7 @@ def _work(send, asked: str, thought: str, ran: str, provider: str, model: str):
             with _lock:
                 _recent.append(name)
             send("token", {"state": "step_name", "token": name, "of": thought[:HINT]})
+            if keep: keep(name)
     except Exception as e:
         # A step the namer cannot label keeps the blank row it had; named here so a
         # namer that is broken for every step is not mistaken for a quiet one.
@@ -197,11 +198,12 @@ def _work(send, asked: str, thought: str, ran: str, provider: str, model: str):
             _busy = False
 
 
-def maybe_name(send, thinking: str, calls: list, asked: str = ""):
+def maybe_name(send, thinking: str, calls: list, asked: str = "", keep=None):
     """Name a step that just closed, if anything is going to.
 
     `send` is the worker's own send: this module never imports it, so it can be
-    tested without a pipe and cannot accidentally write to one twice.
+    tested without a pipe and cannot accidentally write to one twice. `keep` is handed
+    the name once there is one, for the conversation to hold on to.
     """
     global _busy
     thinking = (thinking or "").strip()
@@ -215,5 +217,5 @@ def maybe_name(send, thinking: str, calls: list, asked: str = ""):
             return False
         _busy = True
     threading.Thread(target=_work, daemon=True,
-                     args=(send, asked, excerpt(thinking), heads(calls), provider, model)).start()
+                     args=(send, asked, excerpt(thinking), heads(calls), provider, model, keep)).start()
     return True

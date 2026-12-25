@@ -399,6 +399,17 @@ impl Transcript {
         }
     }
 
+    /// Give the newest thought its name, for a frontend that was handed the two together.
+    pub fn name_thought(&mut self, called: &str) {
+        let newest = self.rows.iter_mut().rev().find_map(|row| match row {
+            Row::Thinking { name, .. } => Some(name),
+            _ => None,
+        });
+        if let Some(name) = newest {
+            *name = Some(called.to_string());
+        }
+    }
+
     /// The row the worker is writing into right now, for a frontend drawing the
     /// live dot. Not the newest row: a line typed mid-turn sits below it.
     pub fn open_row(&self) -> Option<usize> {

@@ -1,7 +1,7 @@
 //! One frame. From the top: the header, the chat with its rail, a panel or a list, the
 //! pill, and the message.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cuacode::steps;
 use cuacode::transcript::{Row, wrap_text};
@@ -154,7 +154,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         panel.draw(buf, *at, &mut app.hits);
     }
     if let (Some((at, extra)), Some(menu)) = (list, &app.menu) {
-        menu_rows(buf, at, menu, extra, area.width < 60, &mut app.hits);
+        menu_rows(buf, at, menu, extra, area.width < 60, app.born.elapsed(), &mut app.hits);
     }
     if let Some(at) = pill_at {
         pill_row(buf, at, fit, app);
@@ -182,13 +182,59 @@ fn put_runs(buf: &mut Buffer, mut x: u16, y: u16, runs: &[Run]) -> u16 {
     x
 }
 
+/// A soft light going over one row of what is drawn, from left to right and round again.
+/// `at` is how long it has been going. What it does not reach keeps its own colour.
+fn shimmer(buf: &mut Buffer, on: Rect, light: Color, at: Duration) {
+    let travel = f32::from(on.width) + 2.0 * LIGHT;
+    let centre = (at.as_secs_f32() * PACE) % travel - LIGHT;
+    for x in on.left()..on.right() {
+        let away = (f32::from(x - on.x) - centre).abs();
+        if away < LIGHT && let Some(cell) = buf.cell_mut((x, on.y)) {
+            let bright = 0.5 + 0.5 * (std::f32::consts::PI * away / LIGHT).cos();
+            cell.set_fg(theme::mix(cell.fg, light, bright));
+        }
+    }
+}
+
+/// How far the light reaches either side of its middle, and how fast it goes, in columns.
+const LIGHT: f32 = 9.0;
+const PACE: f32 = 34.0;
+
+/// How long it takes to cross this many columns once.
+pub fn crossing(columns: u16) -> Duration {
+    Duration::from_secs_f32((f32::from(columns) + 2.0 * LIGHT) / PACE)
+}
+
+/// Two lights going round a box, opposite each other.
+fn orbit(buf: &mut Buffer, on: Rect, light: Color, at: Duration) {
+    let (w, h) = (on.width.saturating_sub(1), on.height.saturating_sub(1));
+    let around = f32::from(2 * (w + h)).max(1.0);
+    let head = (at.as_secs_f32() * PACE * 0.7) % around;
+    let cells = (0..w).map(|n| (on.x + n, on.y))
+        .chain((0..h).map(|n| (on.x + w, on.y + n)))
+        .chain((0..w).map(|n| (on.x + w - n, on.y + h)))
+        .chain((0..h).map(|n| (on.x, on.y + h - n)));
+    for (n, at) in cells.enumerate() {
+        // Behind the head it fades, in front of it there is nothing.
+        let behind = (head - n as f32).rem_euclid(around / 2.0);
+        let reach = (around / 4.0).min(14.0);
+        if behind < reach && let Some(cell) = buf.cell_mut(at) {
+            cell.set_fg(theme::mix(cell.fg, light, 1.0 - behind / reach));
+        }
+    }
+}
+
 fn bold(colour: Color) -> Style {
     Style::new().fg(colour).add_modifier(Modifier::BOLD)
 }
 
 fn header(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
     let runs = [("Clovi".to_string(), bold(theme::bright())), (format!(" {} ", number()), Style::new().fg(theme::gray()))];
-    let mut end = put_runs(buf, at.x + if fit.narrow { 0 } else { PAD }, at.y, &runs);
+    let x = at.x + if fit.narrow { 0 } else { PAD };
+    let mut end = put_runs(buf, x, at.y, &runs);
+    if app.greeting() {
+        shimmer(buf, Rect { x, y: at.y, width: end.saturating_sub(x), height: 1 }, theme::amber(), app.born.elapsed());
+    }
     let said = match &app.update {
         Some(Step::Offered(_)) if fit.narrow => "(update)".to_string(),
         Some(Step::Offered(to)) => format!("(Click to update: v{to})"),
@@ -203,6 +249,12 @@ fn header(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
     };
     if !said.is_empty() {
         put(buf, end, at.y, &said, theme::amber());
+        let on = Rect { x: end, y: at.y, width: columns(&said) as u16, height: 1 };
+        match &app.update {
+            Some(Step::Building | Step::Installing) => shimmer(buf, on, theme::bright(), app.born.elapsed()),
+            Some(Step::Offered(_)) if let Some(since) = app.calling() => shimmer(buf, on, theme::bright(), since),
+            _ => {}
+        }
         app.hits.push((Rect { x: end, y: at.y, width: columns(&said) as u16, height: 1 }, Hit::Update));
         end += columns(&said) as u16;
     }
@@ -274,6 +326,10 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
             }
         }
         buf.set_line(area.x, y, &drawn.line, area.width);
+        if let Some(light) = drawn.glow {
+            let (from, to) = (drawn.lead as u16, (drawn.line.width() as u16).min(area.width));
+            shimmer(buf, Rect { x: area.x + from, width: to.saturating_sub(from), ..rect }, light, app.born.elapsed());
+        }
         if let Some(press) = drawn.press {
             app.hits.push((rect, Hit::Line(press)));
             // The line a press would open says so by being a step brighter.
@@ -556,7 +612,7 @@ fn dial_plan(menu: &Menu, width: u16, room: usize) -> Option<DialPlan> {
 
 /// A list. Under a word being typed it is only its rows, in line with that word; a picker
 /// also says what it is choosing and which keys do it.
-fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: bool, hits: &mut Vec<(Rect, Hit)>) {
+fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: bool, going: Duration, hits: &mut Vec<(Rect, Hit)>) {
     if at.height == 0 {
         return;
     }
@@ -564,7 +620,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     buf.set_style(at, Style::new().bg(theme::page()));
     hits.push((at, Hit::List));
     if let Some(plan) = dial_plan(menu, at.width, at.height as usize) {
-        dial_rows(buf, at, menu, &plan, hits);
+        dial_rows(buf, at, menu, &plan, going, hits);
         return;
     }
     let picker = menu.anchor.is_none();
@@ -646,7 +702,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
 
 /// The effort picker as a dial. Every section, its bars and its name together, is one
 /// row as far as the pointer is concerned.
-fn dial_rows(buf: &mut Buffer, at: Rect, menu: &Menu, plan: &DialPlan, hits: &mut Vec<(Rect, Hit)>) {
+fn dial_rows(buf: &mut Buffer, at: Rect, menu: &Menu, plan: &DialPlan, going: Duration, hits: &mut Vec<(Rect, Hit)>) {
     let edge = at.x + PAD;
     let room = at.width.saturating_sub(2 * PAD) as usize;
     let hint = menu.chosen().map_or("", |item| item.hint.as_str());
@@ -671,6 +727,12 @@ fn dial_rows(buf: &mut Buffer, at: Rect, menu: &Menu, plan: &DialPlan, hits: &mu
             let Some(level) = level.map(|eighth| eighth.min(8)).filter(|&eighth| eighth > 0) else { continue };
             put(buf, x, bars + r as u16, &EIGHTHS[level - 1].to_string(), colour);
         }
+    }
+    // The light goes over what is lit, faster the harder it thinks.
+    let lit = ((menu.at + 1) * (col + 1) - 1) as u16;
+    for y in bars..bars + 3 {
+        let hurry = 0.5 + 0.3 * menu.at as f32;
+        shimmer(buf, Rect { x: x0, y, width: lit, height: 1 }, theme::bright(), going.mul_f32(hurry));
     }
     let names = bars + 3;
     for k in 0..n {
@@ -718,13 +780,38 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
     let around = if fit.flat { 0 } else { 2 * PAD as usize };
     let face = pill::face(&state, &doing, tick, cost, (at.width as usize).saturating_sub(around));
     let runs = face.runs();
-    if fit.flat {
-        put_runs(buf, at.x + if fit.narrow { 0 } else { PAD }, at.y, &runs);
-        return;
+    // What is going on has the colour of that work, and a light over it for as long as it
+    // goes on. An ending gets one, once.
+    let since = app.after.as_ref().map(|a| a.since.elapsed()).filter(|_| state == Pill::Done);
+    let light = match state {
+        Pill::Working => Some(pill::colour(&app.log)),
+        Pill::Needs(_) => Some(theme::bright()),
+        Pill::Done if since.is_some_and(|s| s < crossing(at.width)) => Some(theme::green()),
+        _ => None,
+    };
+    let time = since.unwrap_or(app.born.elapsed());
+    let wide = columns(&face.text) as u16;
+    let x = if fit.flat { at.x + if fit.narrow { 0 } else { PAD } } else { at.x + PAD };
+    let y = if fit.flat { at.y } else { at.y + 1 };
+    if !fit.flat {
+        let at = Rect { width: wide + 2 * PAD, ..at };
+        boxed(buf, at, face.border);
+        if let Some(light) = light {
+            orbit(buf, at, light, time);
+        }
     }
-    let at = Rect { width: columns(&face.text) as u16 + 2 * PAD, ..at };
-    boxed(buf, at, face.border);
-    put_runs(buf, at.x + PAD, at.y + 1, &runs);
+    put_runs(buf, x, y, &runs);
+    if let Some(light) = light {
+        let said = if state == Pill::Done { wide } else { columns(&face.text[..face.said]) as u16 };
+        let words = Rect { x, y, width: said, height: 1 };
+        if state == Pill::Working {
+            // The spinner is all in the colour, the words are lit by it.
+            buf.set_style(Rect { width: 1.min(said), ..words }, Style::new().fg(light));
+            shimmer(buf, Rect { x: x + 2, width: said.saturating_sub(2), ..words }, light, time);
+        } else {
+            shimmer(buf, words, light, time);
+        }
+    }
 }
 
 // ---- the message
@@ -1080,7 +1167,8 @@ mod tests {
         // The slope is lit from its low end as far as the level in use, and not past it.
         let sections: Vec<Rect> = app.hits.iter().filter(|(_, h)| matches!(h, Hit::Row(_))).map(|(r, _)| *r).collect();
         let foot = |n: usize| screen[sections[n].y as usize + 2][sections[n].x as usize].1;
-        assert_eq!((sections.len(), foot(0), foot(4)), (5, theme::slope(0.0), theme::band()));
+        assert_eq!((sections.len(), foot(4)), (5, theme::band()));
+        assert_ne!(foot(0), theme::band());
         assert_ne!(foot(3), theme::band());
         let before = seen(&mut app, 100, 40);
         app.key(KeyCode::Right.into());
@@ -1220,6 +1308,13 @@ mod tests {
         assert!(row.contains("turbo") && !row.contains('▂') && !row.contains('█'), "{rows:#?}");
     }
 
+    /// The rows of the chat alone: the pill under it goes on moving.
+    fn page(app: &mut App, h: u16) -> Vec<String> {
+        let mut rows = seen(app, 100, h);
+        rows.truncate(app.area.bottom() as usize);
+        rows
+    }
+
     #[test]
     fn every_step_opens_and_closes_wherever_the_chat_is_scrolled() {
         let steps = |app: &mut App| app.key(ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('t'), ratatui::crossterm::event::KeyModifiers::CONTROL));
@@ -1228,31 +1323,31 @@ mod tests {
             app.log.apply(&cuacode::wire::parse(line).unwrap());
         }
         app.all = true;
-        seen(&mut app, 100, 30);
+        page(&mut app, 30);
         for top in (0..app.top).step_by(37) {
             app.scroll(top as isize - app.top as isize);
-            let open = seen(&mut app, 100, 30);
+            let open = page(&mut app, 30);
             let row = app.chat.lines[app.top].row;
             steps(&mut app);
-            assert_ne!(seen(&mut app, 100, 30), open, "{top}");
+            assert_ne!(page(&mut app, 30), open, "{top}");
             // Closed, it is on the line of the run that was being read, not past it.
             assert!(app.top == app.chat.lines.len().saturating_sub(app.area.height as usize) || app.chat.lines[app.top].row <= row, "{top}");
             steps(&mut app);
-            assert_eq!(seen(&mut app, 100, 30), open, "{top}");
+            assert_eq!(page(&mut app, 30), open, "{top}");
         }
         // Two turns of the wheel between frames go twice as far as one.
         let from = app.top;
         app.scroll(-3);
         app.scroll(-3);
-        seen(&mut app, 100, 30);
+        page(&mut app, 30);
         assert_eq!(app.top, from - 6);
         // A button let go outside the window does not hold the chat still.
         let at = app.area;
         mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at.x + 5, at.y + 3);
         mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), at.x + 9, at.y + 4);
-        let held = seen(&mut app, 100, 30);
+        let held = page(&mut app, 30);
         steps(&mut app);
-        assert_ne!(seen(&mut app, 100, 30), held);
+        assert_ne!(page(&mut app, 30), held);
     }
 
     #[test]
@@ -1260,14 +1355,48 @@ mod tests {
         let steps = |app: &mut App| app.key(ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('t'), ratatui::crossterm::event::KeyModifiers::CONTROL));
         let mut app = working();
         steps(&mut app);
-        seen(&mut app, 100, 16);
+        page(&mut app, 16);
         assert!(app.top > 1);
         app.scroll(-(app.top as isize - 1));
-        let open = seen(&mut app, 100, 16);
+        let open = page(&mut app, 16);
         steps(&mut app);
-        seen(&mut app, 100, 16);
+        page(&mut app, 16);
         steps(&mut app);
-        assert_eq!(seen(&mut app, 100, 16), open);
+        assert_eq!(page(&mut app, 16), open);
+    }
+
+    #[test]
+    fn named_work_is_said_by_its_name_and_a_thought_opens_by_itself() {
+        let mut app = working();
+        let named = |app: &mut App, thought: &str, name: &str, n: usize| {
+            token(app, "thinking", json!(thought));
+            for k in 0..n {
+                call(app, json!({ "command": format!("N=/a/b; sed -n 1,140p $N/part-{k}.txt") }), Some(json!({ "exit_code": 0, "output": "x" })));
+            }
+            feed(app, "token", json!({ "state": "step_name", "token": name, "of": thought }));
+        };
+        token(&mut app, "content", json!("Now the articles."));
+        named(&mut app, "The first one is about the talks.", "Reading the JPost article", 2);
+        named(&mut app, "Then the other paper, for what was said.", "Checking the USA Today story", 3);
+        app.born -= Duration::from_millis(500);
+        let row = |rows: &[String], what: &str| rows.iter().position(|r| r.contains(what)).unwrap_or_else(|| panic!("{what} {rows:#?}"));
+        let rows = seen(&mut app, 100, 40);
+        let y = row(&rows, "Checking the USA Today story   5 commands");
+        assert!(!rows.iter().any(|r| r.contains("JPost")), "{rows:#?}");
+        // It is being worked on, so there is a light somewhere on it.
+        let lit = |app: &mut App| painted(app, 100, 40)[y].iter().skip(6).take(28).any(|c| c.1 != theme::text());
+        assert!(lit(&mut app));
+        click(&mut app, 10, y as u16);
+        let rows = seen(&mut app, 100, 40);
+        let first = row(&rows, "▸ Reading the JPost article");
+        assert!(rows[first + 1].contains("Ran sed -n 1,140p $N/part-0.txt"), "{rows:#?}");
+        assert!(!rows.iter().any(|r| r.contains("about the talks")));
+        click(&mut app, 12, first as u16);
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows[first].contains("▾ Reading") && rows[first + 1].contains("│ The first one is about the talks."), "{rows:#?}");
+        click(&mut app, 12, first as u16);
+        app.log.name_thought("Called something else");
+        assert!(seen(&mut app, 100, 40)[y].contains("Called something else"));
     }
 
     #[test]
@@ -1317,7 +1446,7 @@ mod tests {
         let y = rows.iter().position(|r| r.contains("Searched for")).unwrap() as u16;
         click(&mut app, 10, y);
         let open = seen(&mut app, 100, 30);
-        assert_eq!(open[y as usize], rows[y as usize]);
+        assert_eq!(open[y as usize], rows[y as usize].replace('▸', "▾"));
         assert!(open[y as usize + 1].contains("*.sh"), "{open:#?}");
         click(&mut app, 10, y);
         assert_eq!(seen(&mut app, 100, 30), rows);

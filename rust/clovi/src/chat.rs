@@ -38,6 +38,8 @@ pub struct Drawn {
     pub joined: Option<&'static str>,
     /// The ground it stands on, when that is not the page.
     pub ground: Option<Ground>,
+    /// The colour of the light going over it, while it is still being worked on.
+    pub glow: Option<Color>,
 }
 
 /// Which row of a filled stretch a line is. The first and the last are half a row high,
@@ -166,6 +168,7 @@ impl Chat {
             if !work || after_user {
                 self.gap();
             }
+            let at = self.lines.len();
             match block {
                 Block::Text(row) => self.reply(log, *row, width),
                 Block::Said(row) => self.user(log, look, *row, width),
@@ -174,6 +177,10 @@ impl Chat {
                 Block::Edits(steps) => self.edits(log, look, steps, width),
                 Block::Other(row) => self.other(log, look, *row, live, width),
             }
+            // The newest work, for as long as nothing has been said after it.
+            if live && look.thought.is_empty() && n + 1 == turn.blocks.len() && let Block::Steps(steps) = block {
+                self.lines[at].glow = Some(theme::work(steps::mostly(steps)));
+            }
         }
         if live && !look.thought.is_empty() {
             if turn.blocks.is_empty() {
@@ -181,6 +188,7 @@ impl Chat {
             }
             let row = log.open_row().unwrap_or(log.rows.len());
             self.one(row, None, vec![(look.thought.to_string(), fg(theme::faint()))], width);
+            self.lines.last_mut().into_iter().for_each(|l| l.glow = Some(theme::work(Kind::Think)));
         }
         if let Some(said) = steps::end_line(turn).filter(|_| !hold) {
             self.gap();
@@ -281,34 +289,68 @@ impl Chat {
         }
     }
 
+    /// A stretch of work: what it was called and what it took, or what was done when it
+    /// has no name. The mark in front has the colour of the work, and turns when it opens.
     fn steps(&mut self, log: &Transcript, look: &Look, steps: &[Step], width: usize) {
         let row = steps[0].row;
         let gray = fg(theme::gray());
-        self.one(row, Some(Press::Toggle(row)), vec![(steps::summary(steps), gray)], width);
+        let runs = match steps::name(steps) {
+            Some(name) => vec![(name.to_string(), fg(theme::text())), (format!("   {}", steps::tally(steps)), fg(theme::faint()))],
+            None => verb(&steps::summary(steps), theme::work(steps[0].kind), gray),
+        };
+        self.one(row, Some(Press::Toggle(row)), runs, width);
+        self.mark(look.is_open(row), theme::work(steps::mostly(steps)));
         if !look.is_open(row) {
             return;
         }
-        // The column the figures stand in: past the longest step, and never past the edge.
+        // What came of a thought stands under it.
+        let first = steps.iter().position(|s| s.kind == Kind::Think).unwrap_or(steps.len());
         let details: Vec<_> = steps.iter().map(|s| steps::detail(s, log)).collect();
-        let lead = self.margin + 2;
-        let room = width.saturating_sub(lead);
+        let deep = |n: usize| self.margin + if n > first { 4 } else { 2 };
+        // The column the figures stand in: past the longest step, and never past the edge.
+        let room = width.saturating_sub(self.margin + 4);
         let across = details.iter().map(|(said, _)| columns(said) + 3).max().unwrap_or(0).clamp(24, 56.max(room / 2));
-        for (step, (said, found)) in steps.iter().zip(details) {
-            let thought = matches!(log.rows[step.row], Row::Thinking { .. });
-            if thought {
-                self.gap();
+        let deep: Vec<usize> = (0..steps.len()).map(deep).collect();
+        for (n, (step, (said, found))) in steps.iter().zip(details).enumerate() {
+            if let Row::Thinking { text, .. } = &log.rows[step.row] {
+                let lead = self.margin + 2;
+                let key = thought_key(step.row);
+                let open = look.open.is_some_and(|set| set.contains(&key));
+                let colour = theme::work(Kind::Think);
+                let mut runs = vec![("  ".to_string(), gray)];
+                if step.target.is_empty() {
+                    runs.extend(verb(&said, colour, gray));
+                } else {
+                    runs.push((step.target.clone(), fg(theme::soft())));
+                    runs.push((format!("   {}", said.to_lowercase()), fg(theme::faint())));
+                }
+                self.one(step.row, Some(Press::Toggle(key)), runs, width);
+                if let Some(line) = self.lines.last_mut() {
+                    line.line.spans[1] = Span::styled(if open { "▾ " } else { "▸ " }, fg(colour));
+                    line.line.spans[0] = Span::raw(" ".repeat(self.margin));
+                    line.lead = lead;
+                }
+                if open {
+                    // Behind a bar, so that where a thought stops and the work goes on is
+                    // seen without reading either.
+                    let bar = [("│ ".to_string(), fg(theme::mix(theme::page(), colour, 0.45)))];
+                    for line in text.trim().split('\n') {
+                        self.flow(step.row, lead, None, &bar, &[(line.to_string(), gray)], width);
+                    }
+                }
+                continue;
             }
+            let lead = deep[n];
             let found = found.unwrap_or_default();
             let across = across.min(room.saturating_sub(columns(&found)));
             // What was done, and then to what. A command is read as one.
             let at = said.find(' ').map_or(said.len(), |at| at + 1);
-            let mut runs = vec![(" ".repeat(lead), gray), (said[..at].to_string(), gray)];
+            let mut runs = vec![(" ".repeat(lead), gray), (said[..at].to_string(), fg(theme::work(step.kind)))];
             match step.kind {
                 Kind::Run => runs.extend(blocks::command(&said[at..])),
-                Kind::Think => runs.push((said[at..].to_string(), gray)),
                 _ => runs.push((said[at..].to_string(), fg(theme::soft()))),
             }
-            let most = lead + if found.is_empty() { room } else { across.saturating_sub(2) };
+            let most = lead + if found.is_empty() { width.saturating_sub(lead) } else { across.saturating_sub(2) };
             if runs_width(&runs) > most {
                 runs = clip_runs(&runs, most.saturating_sub(2));
                 if let Some((text, _)) = runs.last_mut() {
@@ -319,27 +361,28 @@ impl Chat {
                 runs.push((" ".repeat((lead + across).saturating_sub(runs_width(&runs))), gray));
                 runs.push((found, fg(theme::faint())));
             }
-            self.line(step.row, (!thought).then_some(Press::Call(step.row)), lead, runs);
-            if let Row::Thinking { text, .. } = &log.rows[step.row] {
-                // Behind a bar, so that where a thought stops and the work goes on is seen
-                // without reading either.
-                let bar = [("│ ".to_string(), fg(theme::line()))];
-                for line in text.trim().split('\n') {
-                    self.flow(step.row, lead, None, &bar, &[(line.to_string(), gray)], width);
-                }
-                self.gap();
-            }
+            self.line(step.row, Some(Press::Call(step.row)), lead, runs);
         }
         self.gap();
+    }
+
+    /// The mark in the margin of the line just laid out, which says that it opens.
+    fn mark(&mut self, open: bool, colour: Color) {
+        let hang = " ".repeat(self.margin - 2);
+        if let Some(line) = self.lines.last_mut() {
+            line.line.spans[0] = Span::raw(hang);
+            line.line.spans.insert(1, Span::styled(if open { "▾ " } else { "▸ " }, fg(colour)));
+        }
     }
 
     /// Changes to one file on one line, and each of them under it once it is opened.
     fn edits(&mut self, log: &Transcript, look: &Look, steps: &[Step], width: usize) {
         let row = steps[0].row;
-        self.one(row, Some(Press::Toggle(row)), toned(steps::edits_line(steps, log)), width);
+        self.one(row, Some(Press::Toggle(row)), toned(steps::edits_line(steps, log), theme::work(steps[0].kind)), width);
+        self.mark(look.is_open(row), theme::work(steps[0].kind));
         if look.is_open(row) {
             for step in steps {
-                let mut runs = toned(steps::call_line(step, log.fact(step.row)));
+                let mut runs = toned(steps::call_line(step, log.fact(step.row)), theme::work(step.kind));
                 runs.insert(0, ("  ".into(), Style::new()));
                 self.one(step.row, Some(Press::Call(step.row)), runs, width);
             }
@@ -348,7 +391,9 @@ impl Chat {
 
     fn call(&mut self, log: &Transcript, step: &Step, width: usize) {
         let fact = log.fact(step.row);
-        let runs = toned(steps::call_line(step, fact));
+        // Only what was done has the colour of doing it.
+        let done = fact.is_none_or(|f| f.outcome == Outcome::Ok);
+        let runs = toned(steps::call_line(step, fact), if done { theme::work(step.kind) } else { theme::gray() });
         // A refusal has no result to show: nothing ran.
         let press = (fact.map(|f| &f.outcome) != Some(&Outcome::Refused)).then_some(Press::Call(step.row));
         self.one(step.row, press, runs, width);
@@ -422,7 +467,7 @@ impl Chat {
 
     fn line(&mut self, row: usize, press: Option<Press>, lead: usize, runs: Vec<Run>) {
         let line = Line::from(runs.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>());
-        self.lines.push(Drawn { line, row, press, lead, joined: None, ground: None });
+        self.lines.push(Drawn { line, row, press, lead, joined: None, ground: None, glow: None });
     }
 
     /// Put everything from this line on, which starts and ends with a blank, on a ground.
@@ -506,15 +551,25 @@ fn given(head: &str) -> String {
 }
 
 /// The pieces of a call's line in their colours.
-fn toned(pieces: Vec<(String, Tone)>) -> Vec<Run> {
+/// A sentence that starts with what was done, that word in its colour.
+fn verb(said: &str, colour: Color, rest: Style) -> Vec<Run> {
+    let at = said.find([' ', ',']).unwrap_or(said.len());
+    vec![(said[..at].to_string(), fg(colour)), (said[at..].to_string(), rest)]
+}
+
+/// What stands for a thought among the rows that are open. Its row is taken by the line
+/// of the work it begins.
+fn thought_key(row: usize) -> usize {
+    usize::MAX - row
+}
+
+fn toned(pieces: Vec<(String, Tone)>, done: Color) -> Vec<Run> {
     let mut runs = Vec::new();
     for (text, tone) in pieces {
         match tone {
             // What was done, and then to what, which is the part looked for.
             Tone::Plain => {
-                let at = text.find(' ').unwrap_or(text.len());
-                runs.push((text[..at].to_string(), fg(theme::gray())));
-                runs.push((text[at..].to_string(), fg(theme::soft())));
+                runs.extend(verb(&text, done, fg(theme::soft())));
             }
             Tone::Added => runs.push((text, fg(theme::green()))),
             Tone::Removed | Tone::Failed => runs.push((text, fg(theme::red()))),

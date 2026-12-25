@@ -1,9 +1,10 @@
 //! Clovi's colours, all of them. Greys carry the screen, and white is kept for what
 //! matters most on it. Amber means "yours to act on", green and red are what changed and
-//! what broke. No blue but a provider's own.
+//! what broke. Each kind of work has a colour of its own, the same one everywhere.
 
 use std::sync::OnceLock;
 
+use cuacode::steps::Kind;
 use cuacode_term::ink;
 use ratatui::style::Color;
 
@@ -87,6 +88,27 @@ pub fn red() -> Color {
 }
 pub fn code() -> Color {
     tone((0xe3, 0xc9, 0x9a))
+}
+
+/// The colour of a kind of work: its mark and its verb in the chat, the spinner while it
+/// runs, and the light that goes over its words.
+pub fn work(kind: Kind) -> Color {
+    match kind {
+        Kind::Think => tone((0xb9, 0xa3, 0xf7)),
+        Kind::Read | Kind::Grep | Kind::Glob | Kind::List => tone((0x6f, 0xcf, 0xcb)),
+        Kind::Web | Kind::Fetch => tone((0x7f, 0xb2, 0xff)),
+        Kind::Run => tone((0xf0, 0xa0, 0x6c)),
+        Kind::Edit | Kind::Write | Kind::Move | Kind::Undo | Kind::Mkdir => green(),
+        Kind::Delete => red(),
+        Kind::Agent | Kind::Look | Kind::Ask | Kind::Other => tone((0xf2, 0x9a, 0xc9)),
+    }
+}
+
+/// Part of the way from one colour to another. Of the 256 there is nothing in between.
+pub fn mix(from: Color, to: Color, along: f32) -> Color {
+    let (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) = (from, to) else { return if along > 0.5 { to } else { from } };
+    let part = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * along.clamp(0.0, 1.0)).round() as u8;
+    Color::Rgb(part(r, x), part(g, y), part(b, z))
 }
 
 /// The dot that stands for a provider where its own mark cannot be drawn. One this does

@@ -11,13 +11,19 @@ The mockups are written out in `docs/clovi-plan.md`.
 
 1. **The chat is the past and the pill is the present.** Anything still going on is
    said in the pill and nowhere else. When it is over it is a line in the chat.
-2. **Work is one gray line.** `Searched for files, thought for 3s, read 6 files`. A
-   click opens it. `cuacode::steps` groups the rows and owns every word for a call, so
-   a word is changed there and never here.
-3. **Grays carry it.** White is for what matters most. Amber means it is yours to act
-   on. Green and red are what changed and what broke. The only blue is a provider's own
-   mark. Every colour is in `theme.rs`.
-4. **Only the pill's spinner moves.** No fading, no shimmer, no animated text.
+2. **Work is one line, called what it was for.** `Reading the news articles   10
+   commands, thought for 7s`. The name is from the worker's small model and comes a moment
+   late; without one the line says what was done. A click opens it, and a thought in it
+   opens by itself. `cuacode::steps` groups the rows and owns every word for a call, so a
+   word is changed there and never here.
+3. **Grays carry the words, colour says what kind.** Each kind of work has one colour,
+   `theme::work`, for its mark, its verb and its light. White is for what matters most.
+   Amber means it is yours to act on. Green and red are what changed and what broke. Every
+   colour is in `theme.rs`.
+4. **Light goes over what is alive.** `shimmer` for words and `orbit` for the pill's
+   border, over what is being worked on, waits for you, or just ended. It changes colours
+   and never characters or places, and what is over is still. Anything new that moves is
+   in `App::moving`, or it stops halfway.
 5. **Borders are for the message, the pill, a panel that needs an answer and the
    preview beside the rail.** Lists, help and settings have none.
 6. **Nothing is made up.** A time, a count or an ending the worker did not send is left

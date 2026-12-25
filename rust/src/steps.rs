@@ -40,7 +40,8 @@ pub enum Kind {
 pub struct Step {
     pub row: usize,
     pub kind: Kind,
-    /// What it was done to, whole: a path, a command, a pattern.
+    /// What it was done to, whole: a path, a command, a pattern. For a thought, the name
+    /// the worker's small model gave the work that came of it, or nothing.
     pub target: String,
     pub secs: Option<f64>,
 }
@@ -132,10 +133,10 @@ fn turn(log: &Transcript, from: usize, until: usize, user: Option<usize>, end: O
                 close(&mut blocks, &mut open);
                 blocks.push(Block::Text(row));
             }
-            Row::Thinking { text, .. } => {
+            Row::Thinking { text, name, .. } => {
                 if Some(row) != writing && !text.trim().is_empty() {
                     let secs = log.thought_secs(row);
-                    open.push(Step { row, kind: Kind::Think, target: String::new(), secs });
+                    open.push(Step { row, kind: Kind::Think, target: name.clone().unwrap_or_default(), secs });
                 }
             }
             Row::Tool { result: None, .. } => {}
@@ -365,6 +366,63 @@ fn thought(secs: Option<f64>) -> String {
         Some(s) => format!("thought for {}", clock(s)),
         None => "thought".into(),
     }
+}
+
+/// What a stretch of work is called: the newest name in it that something was done under,
+/// or else the newest there is.
+pub fn name(steps: &[Step]) -> Option<&str> {
+    let named = |s: &&Step| s.kind == Kind::Think && !s.target.is_empty();
+    let done = steps.iter().rposition(|s| s.kind != Kind::Think).unwrap_or(0);
+    steps[..done].iter().rev().find(named).or_else(|| steps.iter().rev().find(named)).map(|s| s.target.as_str())
+}
+
+/// What was mostly done in it.
+pub fn mostly(steps: &[Step]) -> Kind {
+    let many = |kind: Kind| steps.iter().filter(|s| s.kind == kind).count();
+    steps.iter().map(|s| s.kind).filter(|&k| k != Kind::Think).rev().max_by_key(|&k| many(k)).unwrap_or(Kind::Think)
+}
+
+/// The figures that go after a name: `6 files, 2 searches, thought for 3s`.
+pub fn tally(steps: &[Step]) -> String {
+    let mut parts: Vec<(String, String, usize)> = Vec::new();
+    let mut seen: Vec<(Kind, &str)> = Vec::new();
+    for step in steps {
+        if matches!(step.kind, Kind::Read | Kind::List | Kind::Fetch) {
+            if seen.contains(&(step.kind, step.target.as_str())) {
+                continue;
+            }
+            seen.push((step.kind, &step.target));
+        }
+        let (one, many) = match step.kind {
+            Kind::Think => continue,
+            Kind::Read => ("file", "files"),
+            Kind::Grep | Kind::Glob => ("search", "searches"),
+            Kind::Web => ("web search", "web searches"),
+            Kind::Fetch => ("page", "pages"),
+            Kind::List => ("folder", "folders"),
+            Kind::Run => ("command", "commands"),
+            Kind::Agent => ("agent", "agents"),
+            Kind::Look => ("look at the screen", "looks at the screen"),
+            Kind::Ask => ("question", "questions"),
+            _ => (step.target.as_str(), step.target.as_str()),
+        };
+        match parts.iter_mut().find(|p| p.0 == one) {
+            Some(part) => part.2 += 1,
+            None => parts.push((one.into(), many.into(), 1)),
+        }
+    }
+    let mut out: Vec<String> = parts.into_iter().map(|(one, many, n)| format!("{n} {}", if n == 1 { one } else { many })).collect();
+    let thoughts: Vec<&Step> = steps.iter().filter(|s| s.kind == Kind::Think && s.secs.is_some()).collect();
+    if !thoughts.is_empty() {
+        out.push(group(&thoughts, steps));
+    }
+    out.join(", ")
+}
+
+/// What kind of thing is running.
+pub fn kind_now(log: &Transcript) -> Option<Kind> {
+    let Row::Tool { name, call, .. } = &log.rows[log.calling()?.0] else { return None };
+    Some(read_call(name, call).0)
 }
 
 /// What is running, for the pill: `Reading hello.sh (2 of 3)`.
@@ -683,6 +741,19 @@ mod tests {
         c.did("shell", shell("ls"), json!({"result": {"exit_code": 0}}));
         c.end("done");
         assert_eq!(c.lines(), [["> go", "Read a.sh", "Edited a.sh +2 -1", "Read b.sh", "Ran npm test, exit 1", "Ran ls"]]);
+    }
+
+    #[test]
+    fn a_stretch_is_called_after_the_newest_work_in_it() {
+        let step = |kind, target: &str| Step { row: 0, kind, target: target.into(), secs: (kind == Kind::Think).then_some(2.0) };
+        let mut steps = vec![step(Kind::Think, "Reading the router"), step(Kind::Read, "a.rs"), step(Kind::Read, "a.rs"), step(Kind::Think, "Running the suite"), step(Kind::Run, "x"), step(Kind::Run, "y")];
+        assert_eq!((name(&steps), mostly(&steps)), (Some("Running the suite"), Kind::Read));
+        assert_eq!(tally(&steps), "1 file, 2 commands, thought for 4s");
+        // A thought nothing came of here names what came after, not this.
+        steps.push(step(Kind::Think, "Patching the router"));
+        assert_eq!(name(&steps), Some("Running the suite"));
+        assert_eq!(name(&steps[6..]), Some("Patching the router"));
+        assert_eq!(name(&steps[1..3]), None);
     }
 
     #[test]

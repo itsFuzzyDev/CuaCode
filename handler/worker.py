@@ -14,6 +14,7 @@ conversation a function was talking about therefore depended on which branch had
 run last, and nothing said so.
 """
 import os, time
+from functools import partial
 
 from handler import config, context, environment, faults, gate, peers, usage, version
 from handler.agent import compact, inline, stepname
@@ -779,7 +780,8 @@ class Worker:
                     # whole input a small model needs to name it, and the calls are
                     # about to run, which is the room the naming has.
                     stepname.maybe_name(ipc.send, chunk.get("thinking", ""),
-                                        chunk.get("tool_calls") or [], text)
+                                        chunk.get("tool_calls") or [], text,
+                                        keep=partial(self.sess.name_step, chunk.get("thinking", "")))
                 elif typ == "cancelled":
                     # No rewind: the loop closed the round off and every tool_call has
                     # an interrupted result, so messages is resumable.
