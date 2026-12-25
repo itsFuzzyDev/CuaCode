@@ -1,0 +1,593 @@
+//! The chat: what has been said and done, as lines at a width.
+//!
+//! Built whole and then looked at through a window, so a scroll offset is exact: one
+//! line here is one line on the screen. Everything a click or a jump needs to know about
+//! a line is kept beside it, so there is no second idea of where anything was drawn.
+
+use std::collections::HashSet;
+
+use cuacode::steps::{self, Block, Step, Tone, Turn};
+use cuacode::transcript::{Outcome, Row, Transcript};
+use cuacode_term::markdown::formatted;
+use cuacode_term::text::{Link, Run, clip_runs, columns, link_urls, runs_width, wrap_runs};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+
+use crate::blocks::{self, Piece};
+use crate::pill::dots;
+use crate::theme;
+
+/// What pressing a line does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Press {
+    /// Open or close what this row's line stands for.
+    Toggle(usize),
+    /// Show this call's whole result.
+    Call(usize),
+}
+
+/// One line of the chat, and what is known about it.
+pub struct Drawn {
+    pub line: Line<'static>,
+    /// The row it was drawn from, which is what a scroll position is kept against.
+    pub row: usize,
+    pub press: Option<Press>,
+    /// Columns at its start that are a margin or a mark, and no part of the text.
+    pub lead: usize,
+    /// What was between this and the line above when it is the rest of that one: a space,
+    /// or nothing where a long word was cut. A copy puts the two back together with it.
+    pub joined: Option<&'static str>,
+    /// The ground it stands on, when that is not the page.
+    pub ground: Option<Ground>,
+}
+
+/// Which row of a filled stretch a line is. The first and the last are half a row high,
+/// drawn with a half block, so the words inside have air without a whole row of it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Part {
+    Top,
+    Middle,
+    Bottom,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Ground {
+    pub part: Part,
+    pub colour: Color,
+    /// The columns it covers, the second not included.
+    pub from: usize,
+    pub to: usize,
+    /// A word at its right end, where the line leaves room.
+    pub tag: String,
+}
+
+#[derive(Default)]
+pub struct Chat {
+    pub lines: Vec<Drawn>,
+    pub links: Vec<Link>,
+    /// Each message you sent: its row, and the line it starts on.
+    pub asks: Vec<(usize, usize)>,
+    /// The columns to the left of all text. A mark hangs in the last two of them.
+    margin: usize,
+    kept: Kept,
+}
+
+/// The part of the chat that cannot change any more, so that a frame lays out only what
+/// can: how much of each list it is, the row after it, and what it was laid out for.
+#[derive(Default)]
+struct Kept {
+    lines: usize,
+    links: usize,
+    asks: usize,
+    row: usize,
+    width: usize,
+    tight: bool,
+    all: bool,
+    open: HashSet<usize>,
+    chips: usize,
+}
+
+/// What is open, and what else the chat needs besides the conversation.
+#[derive(Default)]
+pub struct Look<'a> {
+    pub open: Option<&'a HashSet<usize>>,
+    /// Everything opened at once, in which case `open` holds the ones closed again.
+    pub all: bool,
+    /// The newest line of the thought being written.
+    pub thought: &'a str,
+    /// Words that were chips when they were sent.
+    pub chips: Option<&'a HashSet<String>>,
+    /// The pill still has the last turn's figures, so the chat does not say them yet.
+    pub hold_end: bool,
+    /// No room for a margin in front of the marks.
+    pub tight: bool,
+}
+
+impl Look<'_> {
+    fn is_open(&self, row: usize) -> bool {
+        self.all != self.open.is_some_and(|set| set.contains(&row))
+    }
+}
+
+/// A message longer than this shows its head until it is opened.
+const LONG: usize = 12;
+
+impl Chat {
+    pub fn build(log: &Transcript, look: &Look, width: usize) -> Chat {
+        let mut chat = Chat::default();
+        chat.update(log, look, width);
+        chat
+    }
+
+    /// Lay out what has changed since the last time, or all of it when it would all look
+    /// different. A different conversation needs a new `Chat`.
+    pub fn update(&mut self, log: &Transcript, look: &Look, width: usize) {
+        let (open, chips) = (look.open.cloned().unwrap_or_default(), look.chips.map_or(0, HashSet::len));
+        let kept = &self.kept;
+        if (kept.width, kept.tight, kept.all, kept.chips) != (width, look.tight, look.all, chips) || kept.open != open {
+            self.kept = Kept { width, tight: look.tight, all: look.all, open, chips, ..Kept::default() };
+        }
+        self.margin = if look.tight { 2 } else { 4 };
+        self.lines.truncate(self.kept.lines);
+        self.links.truncate(self.kept.links);
+        self.asks.truncate(self.kept.asks);
+        let turns = steps::turns_from(log, self.kept.row);
+        // The last two are laid out every time: the newest is being written, and a message
+        // typed into the one before it can turn out to be the start of the newest.
+        let settled = log.spans().len().checked_sub(2).map_or(0, |at| log.spans()[at].from);
+        let last = turns.len().saturating_sub(1);
+        for (n, turn) in turns.iter().enumerate() {
+            if turn.from <= settled {
+                (self.kept.lines, self.kept.links, self.kept.asks) = (self.lines.len(), self.links.len(), self.asks.len());
+                self.kept.row = turn.from;
+            }
+            let live = n == last && log.running().is_some();
+            self.turn(log, look, turn, live, n == last && look.hold_end, width);
+        }
+    }
+
+    fn turn(&mut self, log: &Transcript, look: &Look, turn: &Turn, live: bool, hold: bool, width: usize) {
+        if let Some(row) = turn.user {
+            self.user(log, look, row, width);
+        }
+        for (n, block) in turn.blocks.iter().enumerate() {
+            // Work sits right under the words that announced it, and close together: a run
+            // of it is one thing to read. Words get air.
+            let work = matches!(block, Block::Steps(_) | Block::Call(_));
+            let after_user = n == 0 || matches!(turn.blocks[n - 1], Block::Said(_));
+            if !work || after_user {
+                self.gap();
+            }
+            match block {
+                Block::Text(row) => self.reply(log, *row, width),
+                Block::Said(row) => self.user(log, look, *row, width),
+                Block::Steps(steps) => self.steps(log, look, steps, width),
+                Block::Call(step) => self.call(log, step, width),
+                Block::Other(row) => self.other(log, look, *row, live, width),
+            }
+        }
+        if live && !look.thought.is_empty() {
+            if turn.blocks.is_empty() {
+                self.gap();
+            }
+            let row = log.open_row().unwrap_or(log.rows.len());
+            self.one(row, None, vec![(look.thought.to_string(), fg(theme::faint()))], width);
+        }
+        if let Some(said) = steps::end_line(turn).filter(|_| !hold) {
+            self.gap();
+            // Under the last row it had, so a place in the chat is still counted in order.
+            let row = self.lines.last().map_or(0, |l| l.row);
+            self.one(row, None, barred(&said, theme::gray()), width);
+        }
+    }
+
+    fn user(&mut self, log: &Transcript, look: &Look, row: usize, width: usize) {
+        let Row::User { text, images } = &log.rows[row] else { return };
+        self.gap();
+        self.asks.push((row, self.lines.len()));
+        self.blank(row);
+        let start = self.lines.len();
+        let inner = width.saturating_sub(self.margin - 2);
+        let mark = |first| if first { Some((">", theme::gray())) } else { None };
+        for line in text.split('\n') {
+            self.wrapped(row, self.margin, mark(self.lines.len() == start), &chips(line, look), inner);
+        }
+        // A picture is named in the text where it was sent from here. Reopened, or sent
+        // from another frontend, its name is all there is.
+        if !images.is_empty() && !text.contains("[image ") {
+            let names = images.iter().map(|n| format!("[{n}]")).collect::<Vec<_>>().join(" ");
+            self.wrapped(row, self.margin, mark(text.is_empty()), &[(names, fg(theme::amber()))], inner);
+        }
+        let drawn = self.lines.len() - start;
+        if drawn > LONG + 1 {
+            if !look.is_open(row) {
+                self.lines.truncate(start + LONG);
+                self.links.retain(|l| l.line < start + LONG);
+                let more = steps::count(drawn - LONG, "more line");
+                self.one(row, None, vec![(format!("... {more}"), fg(theme::gray()))], inner);
+            }
+            for line in &mut self.lines[start..] {
+                line.press = Some(Press::Toggle(row));
+            }
+        }
+        self.blank(row);
+        // Only as wide as its words, with the same air on both sides.
+        let wide = self.lines[start..].iter().map(|l| l.line.width()).max().unwrap_or(0);
+        self.ground(start - 1, theme::raised(), (0, (wide + self.margin - 2).min(width)), "");
+    }
+
+    fn reply(&mut self, log: &Transcript, row: usize, width: usize) {
+        let Row::Content { text, .. } = &log.rows[row] else { return };
+        let (margin, start) = (self.margin, self.lines.len());
+        let room = width.saturating_sub(margin);
+        for piece in blocks::pieces(text) {
+            match piece {
+                Piece::Prose(said) => self.prose(row, &said, width),
+                Piece::Code(lang, code) => {
+                    self.blank(row);
+                    let from = self.lines.len();
+                    for runs in blocks::code(&code, &lang) {
+                        self.flow(row, margin + 2, None, &[], &runs, width.saturating_sub(2));
+                    }
+                    self.blank(row);
+                    self.ground(from - 1, theme::sunken(), (margin, width), &lang);
+                }
+                Piece::Table(rows) => {
+                    let Some((lines, links)) = blocks::table(&rows, room) else {
+                        self.prose(row, &rows.join("\n"), width);
+                        continue;
+                    };
+                    // A block of code already ends in air.
+                    if self.lines.len() > start && self.lines.last().is_some_and(|l| l.ground.is_none()) {
+                        self.gap();
+                    }
+                    let at = self.lines.len();
+                    self.links.extend(links.into_iter().map(|l| Link { line: at + l.line, col: margin + l.col, ..l }));
+                    for mut runs in lines {
+                        runs.insert(0, (" ".repeat(margin), Style::new()));
+                        self.line(row, None, margin, runs);
+                    }
+                    self.gap();
+                }
+            }
+        }
+        while self.lines.len() > start + 1 && self.lines.last().is_some_and(|l| l.line.width() == 0 && l.ground.is_none()) {
+            self.lines.pop();
+        }
+        // On the first line with words on it, which in a block of code is not its first.
+        let at = start + usize::from(self.lines.get(start).is_some_and(|l| l.ground.is_some()));
+        if let Some(line) = self.lines.get_mut(at) {
+            let lead = line.lead.max(margin);
+            let mut spans = vec![Span::raw(" ".repeat(margin - 2)), Span::styled("●", fg(theme::bright())), Span::raw(" ".repeat(lead - margin + 1))];
+            // The lead is always a span of its own, and the first.
+            spans.extend(line.line.spans.drain(..).skip(1));
+            line.line.spans = spans;
+        }
+    }
+
+    fn prose(&mut self, row: usize, said: &str, width: usize) {
+        for runs in formatted(said, fg(theme::text()), width.saturating_sub(self.margin)) {
+            let runs: Vec<Run> = runs.into_iter().map(blocks::weigh).collect();
+            self.wrapped(row, self.margin, None, &runs, width);
+        }
+    }
+
+    fn steps(&mut self, log: &Transcript, look: &Look, steps: &[Step], width: usize) {
+        let row = steps[0].row;
+        let gray = fg(theme::gray());
+        self.one(row, Some(Press::Toggle(row)), vec![(steps::summary(steps), gray)], width);
+        if !look.is_open(row) {
+            return;
+        }
+        // The column the figures stand in: past the longest step, and never past the edge.
+        let details: Vec<_> = steps.iter().map(|s| steps::detail(s, log)).collect();
+        let lead = self.margin + 2;
+        let room = width.saturating_sub(lead);
+        let across = details.iter().map(|(said, _)| columns(said) + 3).max().unwrap_or(0).clamp(24, 56.max(room / 2));
+        for (step, (said, found)) in steps.iter().zip(details) {
+            let found = found.unwrap_or_default();
+            let across = across.min(room.saturating_sub(columns(&found)));
+            let text = if found.is_empty() { dots(&said, room) } else { format!("{:<across$}", dots(&said, across.saturating_sub(2))) };
+            // Padded by characters, and a wide one is two columns: short by that many.
+            let text = text.trim_end().to_string() + &" ".repeat(across.saturating_sub(columns(text.trim_end())) * usize::from(!found.is_empty()));
+            let press = matches!(log.rows[step.row], Row::Tool { .. }).then_some(Press::Call(step.row));
+            self.line(step.row, press, lead, vec![(" ".repeat(lead), gray), (text, gray), (found, fg(theme::faint()))]);
+            if let Row::Thinking { text, .. } = &log.rows[step.row] {
+                for line in text.trim().split('\n') {
+                    let said = [(line.to_string(), gray)];
+                    self.wrapped(step.row, lead + 2, None, &said, width);
+                }
+            }
+        }
+    }
+
+    fn call(&mut self, log: &Transcript, step: &Step, width: usize) {
+        let fact = log.fact(step.row);
+        let mut runs = Vec::new();
+        for (text, tone) in steps::call_line(step, fact) {
+            match tone {
+                // What was done, and then to what, which is the part looked for.
+                Tone::Plain => {
+                    let at = text.find(' ').unwrap_or(text.len());
+                    runs.push((text[..at].to_string(), fg(theme::gray())));
+                    runs.push((text[at..].to_string(), fg(theme::soft())));
+                }
+                Tone::Added => runs.push((text, fg(theme::green()))),
+                Tone::Removed | Tone::Failed => runs.push((text, fg(theme::red()))),
+            }
+        }
+        // A refusal has no result to show: nothing ran.
+        let press = (fact.map(|f| &f.outcome) != Some(&Outcome::Refused)).then_some(Press::Call(step.row));
+        self.one(step.row, press, runs, width);
+    }
+
+    fn other(&mut self, log: &Transcript, look: &Look, row: usize, live: bool, width: usize) {
+        match &log.rows[row] {
+            // Runtime text for the model. Its name and its size are the news.
+            Row::Notice { head, hidden } if *hidden > 0 => {
+                let said = format!("{head} ({})", steps::count(*hidden, "line"));
+                self.one(row, None, vec![(said, fg(theme::gray()))], width);
+            }
+            // The answer to a command is read, not glanced at. Anything the runtime says
+            // while a turn is running is one line of it until it is opened.
+            Row::Notice { head, .. } => {
+                let start = self.lines.len();
+                for line in head.split('\n') {
+                    self.wrapped(row, self.margin, None, &[(line.to_string(), fg(theme::gray()))], width);
+                }
+                if live && self.lines.len() > start + 1 && !look.is_open(row) {
+                    self.lines.truncate(start);
+                    let first = head.lines().next().unwrap_or("").to_string();
+                    self.one(row, None, vec![(format!("{first} ..."), fg(theme::gray()))], width);
+                }
+                for line in &mut self.lines[start..] {
+                    line.press = live.then_some(Press::Toggle(row));
+                }
+            }
+            Row::Peer { head, text } => {
+                self.one(row, None, vec![(head.clone(), fg(theme::gray()))], width);
+                for runs in formatted(text, fg(theme::soft()), width.saturating_sub(self.margin)) {
+                    self.wrapped(row, self.margin, None, &runs, width);
+                }
+            }
+            Row::Error(text) => {
+                for line in text.split('\n') {
+                    self.wrapped(row, self.margin, None, &[(line.to_string(), fg(theme::red()))], width);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A blank line, unless there is one or this is the top.
+    fn gap(&mut self) {
+        if let Some(last) = self.lines.last().filter(|l| l.line.width() > 0 || l.ground.is_some()) {
+            self.blank(last.row);
+        }
+    }
+
+    fn blank(&mut self, row: usize) {
+        self.line(row, None, 0, Vec::new());
+    }
+
+    fn line(&mut self, row: usize, press: Option<Press>, lead: usize, runs: Vec<Run>) {
+        let line = Line::from(runs.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>());
+        self.lines.push(Drawn { line, row, press, lead, joined: None, ground: None });
+    }
+
+    /// Put everything from this line on, which starts and ends with a blank, on a ground.
+    fn ground(&mut self, start: usize, colour: Color, (from, to): (usize, usize), tag: &str) {
+        let last = self.lines.len() - start - 1;
+        for (n, line) in self.lines[start..].iter_mut().enumerate() {
+            let part = if n == 0 { Part::Top } else if n == last { Part::Bottom } else { Part::Middle };
+            let tag = if n == 1 { tag.to_string() } else { String::new() };
+            line.ground = Some(Ground { part, colour, from, to, tag });
+        }
+    }
+
+    /// Exactly one row, cut to fit.
+    fn one(&mut self, row: usize, press: Option<Press>, runs: Vec<Run>, width: usize) {
+        let room = width.saturating_sub(self.margin);
+        let mut runs = runs;
+        if runs_width(&runs) > room {
+            runs = clip_runs(&runs, room.saturating_sub(2));
+            if let Some((text, _)) = runs.last_mut() {
+                *text = format!("{}...", text.trim_end_matches('\u{2026}').trim_end());
+            }
+        }
+        runs.insert(0, lead(self.margin, None));
+        self.line(row, press, self.margin, runs);
+    }
+
+    /// One line of text on as many rows as it takes, every row starting on the same
+    /// column, and what hangs in front of it, a bullet or a bar, in front of that.
+    fn wrapped(&mut self, row: usize, margin: usize, mark: Mark, runs: &[Run], width: usize) {
+        let (hang, runs) = hanging(runs);
+        self.flow(row, margin, mark, &hang, &runs, width);
+    }
+
+    fn flow(&mut self, row: usize, margin: usize, mark: Mark, hang: &[Run], runs: &[Run], width: usize) {
+        let deep = runs_width(hang);
+        let room = width.saturating_sub(margin + deep).max(8);
+        // The text as it was, walked beside its rows to see what each break swallowed.
+        let whole: String = runs.iter().map(|(t, _)| t.as_str()).collect();
+        let mut rest = whole.as_str();
+        for (k, row_runs) in wrap_runs(runs, &link_urls(runs), room).into_iter().enumerate() {
+            let at = self.lines.len();
+            let gap = if k > 0 && rest.starts_with(' ') { " " } else { "" };
+            rest = &rest[gap.len()..];
+            for (text, _) in &row_runs.runs {
+                rest = rest.strip_prefix(text.as_str()).unwrap_or(rest);
+            }
+            self.links.extend(row_runs.links.into_iter().map(|(col, width, url)| Link { line: at, col: margin + deep + col, width, url }));
+            let mut out = vec![lead(margin, mark.filter(|_| k == 0))];
+            if k == 0 {
+                out.extend(hang.iter().cloned());
+            } else if deep > 0 {
+                // A quote's bar is part of every row of it; a bullet is only the first's.
+                let bar = hang.iter().any(|(t, _)| t.contains('│'));
+                let under = hang.iter().map(|(t, s)| (if bar { t.clone() } else { " ".repeat(columns(t)) }, *s));
+                out.extend(under);
+            }
+            out.extend(row_runs.runs);
+            self.line(row, None, margin + if k == 0 { 0 } else { deep }, out);
+            self.lines[at].joined = (k > 0).then_some(gap);
+        }
+    }
+}
+
+/// What hangs in the margin beside a line.
+type Mark = Option<(&'static str, Color)>;
+
+/// The margin of one line, its mark two columns before the text.
+fn lead(margin: usize, mark: Mark) -> Run {
+    let (mark, colour) = mark.unwrap_or((" ", theme::gray()));
+    (format!("{}{mark} ", " ".repeat(margin.saturating_sub(2))), fg(colour))
+}
+
+/// Figures with bars between them, the bars quieter than the figures.
+pub fn barred(text: &str, colour: Color) -> Vec<Run> {
+    text.split_inclusive(" | ")
+        .flat_map(|part| match part.strip_suffix(" | ") {
+            Some(said) => vec![(said.to_string(), fg(colour)), (" | ".to_string(), fg(theme::line()))],
+            None => vec![(part.to_string(), fg(colour))],
+        })
+        .collect()
+}
+
+/// Split the bullet, the number or the bar off the front of a line, so that what wraps
+/// lines up under the words and not under the mark.
+fn hanging(runs: &[Run]) -> (Vec<Run>, Vec<Run>) {
+    let mark = |text: &str| {
+        let t = text.trim_start();
+        let number = t.trim_end().strip_suffix('.').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        matches!(t, "• " | "☑ " | "☐ ") || number || (!t.is_empty() && t.chars().all(|c| c == '│' || c == ' '))
+    };
+    // The indent is a run of its own in front of a bullet, and part of it before a bar.
+    let at = runs.iter().take(2).position(|(t, _)| mark(t));
+    match at {
+        Some(at) if runs[..at].iter().all(|(t, _)| t.trim().is_empty()) => (runs[..=at].to_vec(), runs[at + 1..].to_vec()),
+        _ => (Vec::new(), runs.to_vec()),
+    }
+}
+
+/// A line you wrote, with what was a chip in the colour it had.
+fn chips(line: &str, look: &Look) -> Vec<Run> {
+    let plain = fg(theme::bright());
+    let Some(known) = look.chips.filter(|c| !c.is_empty()) else { return vec![(line.to_string(), plain)] };
+    let mut out: Vec<Run> = Vec::new();
+    let mut rest = line;
+    while !rest.is_empty() {
+        let next = known.iter().filter_map(|c| rest.find(c.as_str()).map(|at| (at, c.len()))).min_by_key(|&(at, len)| (at, usize::MAX - len));
+        let Some((at, len)) = next.filter(|n| n.1 > 0) else {
+            out.push((rest.to_string(), plain));
+            break;
+        };
+        if at > 0 {
+            out.push((rest[..at].to_string(), plain));
+        }
+        out.push((rest[at..at + len].to_string(), fg(theme::amber())));
+        rest = &rest[at + len..];
+    }
+    out
+}
+
+fn fg(colour: Color) -> Style {
+    Style::new().fg(colour)
+}
+
+/// What the live thought shows: the end of its last line with words on it, cut at a word.
+pub fn last_words(text: &str, room: usize) -> String {
+    let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = line.trim_start_matches(['#', '*', '-', '>', ' ']).replace("**", "").replace('`', "");
+    if columns(&line) <= room {
+        return line;
+    }
+    let mut from = line.len();
+    let mut used = 3;
+    for (at, c) in line.char_indices().rev() {
+        used += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used > room {
+            break;
+        }
+        from = at;
+    }
+    // On to the next word, unless the cut already fell between two.
+    let tail = &line[from..];
+    let whole = line[..from].ends_with(' ');
+    let tail = if whole { tail } else { tail.split_once(' ').map_or(tail, |(_, rest)| rest) };
+    format!("...{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cuacode::wire;
+
+    fn text(line: &Line) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    fn log(lines: &[&str]) -> Transcript {
+        let mut log = Transcript::default();
+        for line in lines {
+            log.apply(&wire::parse(line).unwrap());
+        }
+        log
+    }
+
+    #[test]
+    fn no_line_is_wider_than_the_chat() {
+        let log = {
+            let mut log = Transcript::default();
+            for line in include_str!("../../fixtures/replay.jsonl").lines() {
+                log.apply(&wire::parse(line).unwrap());
+            }
+            log
+        };
+        for width in [30, 50, 83, 160] {
+            for all in [false, true] {
+                let chat = Chat::build(&log, &Look { all, tight: width < 60, ..Look::default() }, width);
+                assert!(chat.lines.len() > 50);
+                for l in &chat.lines {
+                    assert!(l.line.width() <= width, "{width}: {:?}", text(&l.line));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_chat_laid_out_as_it_grew_is_the_chat_laid_out_at_once() {
+        let (mut log, mut chat, look) = (Transcript::default(), Chat::default(), Look::default());
+        for line in include_str!("../../fixtures/replay.jsonl").lines() {
+            log.apply(&wire::parse(line).unwrap());
+            chat.update(&log, &look, 83);
+        }
+        let all = Chat::build(&log, &look, 83);
+        assert!(chat.kept.row > 0);
+        assert_eq!((chat.lines.len(), &chat.asks), (all.lines.len(), &all.asks));
+        assert!(chat.lines.iter().zip(&all.lines).all(|(a, b)| a.line == b.line && a.row == b.row));
+    }
+
+    #[test]
+    fn what_wraps_lines_up_under_its_words() {
+        let log = log(&[
+            r#"{"type":"token","id":"a","data":{"state":"content","token":"- one two three four\n  1. five six seven eight\n> nine ten eleven twelve"}}"#,
+        ]);
+        let chat = Chat::build(&log, &Look { tight: true, ..Look::default() }, 18);
+        let lines: Vec<String> = chat.lines.iter().map(|l| text(&l.line).trim_end().to_string()).collect();
+        assert_eq!(
+            lines,
+            ["● • one two three", "    four", "    1. five six", "       seven eight", "  │ nine ten", "  │ eleven twelve"]
+        );
+        assert_eq!((chat.lines[1].joined, chat.lines[2].joined), (Some(" "), None));
+    }
+
+    #[test]
+    fn the_live_thought_is_its_newest_words() {
+        assert_eq!(last_words("one\n\n## two three\n\n", 20), "two three");
+        assert_eq!(last_words("alpha beta gamma delta", 14), "...gamma delta");
+        assert_eq!(last_words("alpha beta gamma delta", 13), "...delta");
+        assert_eq!(last_words("", 9), "");
+    }
+}

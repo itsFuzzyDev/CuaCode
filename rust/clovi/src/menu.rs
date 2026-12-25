@@ -1,0 +1,497 @@
+//! The lists: `/` commands, `$` skills, `@` files, and the pickers a command opens.
+//!
+//! A list a trigger opened has no filter of its own. It reads the word at the caret, so
+//! what is typed and what is listed cannot disagree. A picker has no word on the line and
+//! keeps what was typed at it itself.
+
+use std::path::{Path, PathBuf};
+
+use cuacode::hosts::Host;
+use cuacode::session::Snapshot;
+use serde_json::{Value, json};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Commands,
+    Skills,
+    Files,
+    Dirs,
+    Providers,
+    Models,
+    Efforts,
+    Sessions,
+    Permissions,
+    Hosts,
+    Config,
+}
+
+impl Kind {
+    pub fn of(trigger: char) -> Option<Kind> {
+        match trigger {
+            '/' => Some(Kind::Commands),
+            '$' => Some(Kind::Skills),
+            '@' => Some(Kind::Files),
+            _ => None,
+        }
+    }
+
+    /// What a picker is choosing, in front of what is typed at it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Kind::Commands | Kind::Skills | Kind::Files => "",
+            Kind::Dirs => "Folder",
+            Kind::Providers => "Provider",
+            Kind::Models => "Model",
+            Kind::Efforts => "Effort",
+            Kind::Sessions => "Resume",
+            Kind::Permissions => "Permissions",
+            Kind::Hosts => "Machine",
+            Kind::Config => "Settings",
+        }
+    }
+
+    /// Where choices are remembered, for the lists whose order means nothing. A list of
+    /// chats is newest first already, and settings stay where they were.
+    fn remembered(self) -> Option<&'static str> {
+        match self {
+            Kind::Commands => Some("commands"),
+            Kind::Skills => Some("skills"),
+            Kind::Files => Some("files"),
+            Kind::Models => Some("models"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Item {
+    pub label: String,
+    /// The other name it answers to.
+    pub alias: String,
+    pub hint: String,
+    /// What choosing it means, to whatever opened the list.
+    pub value: String,
+    /// The setting in use.
+    pub now: bool,
+}
+
+impl Item {
+    pub fn new(label: impl Into<String>, hint: impl Into<String>, value: impl Into<String>) -> Item {
+        Item { label: label.into(), hint: hint.into(), value: value.into(), ..Item::default() }
+    }
+
+    fn current(mut self, now: bool) -> Item {
+        self.now = now;
+        self
+    }
+
+    /// The name as it is drawn: `Compact (Compress)`.
+    pub fn shown(&self) -> String {
+        if self.alias.is_empty() { self.label.clone() } else { format!("{} ({})", self.label, self.alias) }
+    }
+}
+
+pub struct Menu {
+    pub kind: Kind,
+    /// Where the word it reads starts on the line. `None` is a picker.
+    pub anchor: Option<usize>,
+    pub typed: String,
+    items: Vec<Item>,
+    /// The rows that match, best first, with the characters of each that did.
+    pub shown: Vec<(usize, Vec<usize>)>,
+    pub at: usize,
+    pub top: usize,
+    /// Whether its rows have arrived, so that an empty list is not called no matches
+    /// before anyone has answered.
+    pub ready: bool,
+    pub error: String,
+    /// The provider a list of models belongs to.
+    pub provider: String,
+    /// The folder a list of folders was asked for.
+    pub asked: Option<String>,
+}
+
+pub const ROWS: usize = 6;
+
+impl Menu {
+    pub fn new(kind: Kind, anchor: Option<usize>) -> Menu {
+        Menu {
+            kind,
+            anchor,
+            typed: String::new(),
+            items: Vec::new(),
+            shown: Vec::new(),
+            at: 0,
+            top: 0,
+            ready: false,
+            error: String::new(),
+            provider: String::new(),
+            asked: None,
+        }
+    }
+
+    pub fn fill(&mut self, items: Vec<Item>, recent: &Recent) {
+        self.items = items;
+        self.ready = true;
+        self.sort(recent);
+        // A picker opens on what is in use.
+        if self.anchor.is_none() && self.typed.is_empty() {
+            self.at = self.shown.iter().position(|&(i, _)| self.items[i].now).unwrap_or(0);
+            self.keep_in_view();
+        }
+    }
+
+    pub fn filter(&mut self, typed: &str, recent: &Recent) {
+        if self.typed != typed {
+            self.typed = typed.to_string();
+            self.at = 0;
+            self.top = 0;
+            self.sort(recent);
+        }
+    }
+
+    /// What is matched against: a path being walked has only its last part to match.
+    fn needle(&self) -> &str {
+        if self.kind == Kind::Dirs { self.typed.rsplit('/').next().unwrap_or("") } else { &self.typed }
+    }
+
+    /// The folder being walked, for a list of folders.
+    pub fn walked(&self) -> String {
+        self.typed.rfind('/').map(|at| self.typed[..=at].to_string()).unwrap_or_default()
+    }
+
+    fn sort(&mut self, recent: &Recent) {
+        let needle = self.needle().to_lowercase();
+        let used = |item: &Item| recent.place(self.kind, &item.value);
+        let mut found: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| rank(item, &needle).map(|(tier, cost, marks)| ((tier, cost, used(item), i), marks)))
+            .collect();
+        found.sort_by_key(|(key, _)| *key);
+        self.shown = found.into_iter().map(|((.., i), marks)| (i, marks)).collect();
+        self.at = self.at.min(self.shown.len().saturating_sub(1));
+        self.keep_in_view();
+    }
+
+    pub fn step(&mut self, by: isize) {
+        if !self.shown.is_empty() {
+            self.at = (self.at as isize + by).rem_euclid(self.shown.len() as isize) as usize;
+            self.keep_in_view();
+        }
+    }
+
+    fn keep_in_view(&mut self) {
+        self.top = self.top.clamp((self.at + 1).saturating_sub(ROWS), self.at);
+    }
+
+    pub fn item(&self, shown: usize) -> Option<&Item> {
+        self.shown.get(shown).map(|&(i, _)| &self.items[i])
+    }
+
+    pub fn chosen(&self) -> Option<&Item> {
+        self.item(self.at)
+    }
+}
+
+/// How well a row matches: its tier, how scattered the match is, and which characters of
+/// the name as drawn were matched. Lower is better, and `None` is not at all.
+fn rank(item: &Item, needle: &str) -> Option<(u8, usize, Vec<usize>)> {
+    if needle.is_empty() {
+        return Some((0, 0, Vec::new()));
+    }
+    let typed: Vec<char> = needle.chars().collect();
+    let label: Vec<char> = item.label.to_lowercase().chars().collect();
+    // A path starts where its file name does, as well as where it starts.
+    let name = label.iter().rposition(|&c| c == '/').filter(|&at| at + 1 < label.len()).map_or(0, |at| at + 1);
+    for from in [0, name] {
+        if label[from..].starts_with(&typed) {
+            // The whole name typed comes before a longer one that starts the same.
+            let rest = label.len() - from - typed.len();
+            return Some((0, usize::from(rest > 0), (from..from + typed.len()).collect()));
+        }
+    }
+    let alias: Vec<char> = item.alias.to_lowercase().chars().collect();
+    if alias.starts_with(&typed) {
+        let from = label.len() + 2;
+        return Some((1, 0, (from..from + typed.len()).collect()));
+    }
+    // The best place to start from, rather than the first: `ew` in `new/view` is the end
+    // of either, and only one of them is a run.
+    let (cost, marks) = (0..label.len())
+        .filter(|&at| label[at] == typed[0])
+        .filter_map(|at| scattered(&label, &typed, at))
+        .min_by_key(|(cost, _)| *cost)?;
+    Some((2, cost, marks))
+}
+
+/// Match the letters in order from `from`, and say how far apart they landed. A letter
+/// after the last one is free, one that starts a word is cheap, any other costs.
+fn scattered(label: &[char], typed: &[char], from: usize) -> Option<(usize, Vec<usize>)> {
+    let starts = |at: usize| at == 0 || !label[at - 1].is_alphanumeric();
+    let mut cost = if starts(from) { 0 } else { 2 };
+    let mut marks = vec![from];
+    for c in &typed[1..] {
+        let last = marks[marks.len() - 1];
+        let next = (last + 1..label.len()).filter(|&at| label[at] == *c);
+        let step = |at: usize| if at == last + 1 { 0 } else if starts(at) { 1 } else { 3 };
+        // The nearest of the cheapest.
+        let at = next.min_by_key(|&at| (step(at), at))?;
+        cost += step(at);
+        marks.push(at);
+    }
+    Some((cost, marks))
+}
+
+/// What was chosen lately, kept in `~/.cuacode/clovi.json` between runs.
+#[derive(Default)]
+pub struct Recent {
+    path: Option<PathBuf>,
+    lists: serde_json::Map<String, Value>,
+}
+
+const REMEMBERED: usize = 50;
+
+impl Recent {
+    /// A file that is missing or unreadable is only a list with no order yet.
+    pub fn load(path: &Path) -> Recent {
+        let lists = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|v| v.get("recent")?.as_object().cloned())
+            .unwrap_or_default();
+        Recent { path: Some(path.to_path_buf()), lists }
+    }
+
+    fn place(&self, kind: Kind, value: &str) -> usize {
+        kind.remembered()
+            .and_then(|name| self.lists.get(name)?.as_array()?.iter().position(|v| v.as_str() == Some(value)))
+            .unwrap_or(usize::MAX)
+    }
+
+    pub fn used(&mut self, kind: Kind, value: &str) {
+        let Some(name) = kind.remembered() else { return };
+        let mut list = self.lists.get(name).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        list.retain(|v| v.as_str() != Some(value));
+        list.insert(0, json!(value));
+        list.truncate(REMEMBERED);
+        self.lists.insert(name.to_string(), Value::Array(list));
+        // Losing this costs an ordering, so a disk that will not take it is not news.
+        if let Some(path) = &self.path {
+            let _ = std::fs::write(path, json!({ "recent": self.lists }).to_string());
+        }
+    }
+}
+
+// ---- where the rows come from
+
+/// The commands this screen answers itself.
+pub const LOCAL: &[(&str, &str)] = &[
+    ("config", "change the settings"),
+    ("new", "start a new chat"),
+    ("resume", "open an older chat"),
+    ("permissions", "what it may do without asking"),
+    ("help", "the keys"),
+    ("quit", "quit"),
+];
+
+/// The worker's commands and this screen's own.
+pub fn commands(reply: &Value) -> Vec<Item> {
+    let mut out: Vec<Item> = rows(reply, "commands")
+        .filter_map(|row| {
+            let name = text(row, "name");
+            let alias = row.get("aliases").and_then(|a| a.get(0)).and_then(Value::as_str).unwrap_or("");
+            let mut item = Item::new(capital(name), text(row, "description"), name);
+            item.alias = capital(alias);
+            (!name.is_empty()).then_some(item)
+        })
+        .collect();
+    for (name, said) in LOCAL {
+        if !out.iter().any(|item| item.value == *name) {
+            out.push(Item::new(capital(name), *said, *name));
+        }
+    }
+    out
+}
+
+/// The fixed values a command takes, as the worker's list gives them.
+pub fn choices(reply: &Value, name: &str) -> Vec<String> {
+    rows(reply, "commands")
+        .find(|row| text(row, "name") == name)
+        .and_then(|row| row.get("choices")?.as_array())
+        .map(|all| all.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+/// The rows in a reply to one of the list commands, and which list it answers.
+pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
+    let active = text(data, "active");
+    Some(match kind {
+        "commands" => (Kind::Commands, commands(data)),
+        "skills" => (
+            Kind::Skills,
+            rows(data, "skills")
+                .map(|r| Item::new(text(r, "name"), first_sentence(text(r, "description")), text(r, "name")))
+                .collect(),
+        ),
+        "found" => (
+            Kind::Files,
+            rows(data, "paths").filter_map(|p| p.as_str()).map(|p| Item::new(p, "", p)).collect(),
+        ),
+        "dirs" => {
+            let mut out = Vec::new();
+            let here = text(data, "dir");
+            if !here.is_empty() {
+                out.push(Item::new("Use this folder", here, here));
+            }
+            let up = text(data, "parent");
+            if !up.is_empty() {
+                out.push(Item::new("..", up, format!("{up}/")));
+            }
+            out.extend(rows(data, "entries").map(|r| Item::new(format!("{}/", text(r, "name")), "", format!("{}/", text(r, "path")))));
+            (Kind::Dirs, out)
+        }
+        "providers" => (
+            Kind::Providers,
+            rows(data, "providers")
+                .map(|r| Item::new(text(r, "name"), text(r, "model"), text(r, "name")).current(r.get("active") == Some(&json!(true))))
+                .collect(),
+        ),
+        "models" => {
+            let blind = |id: &str| rows(data, "blind").any(|v| v.as_str() == Some(id));
+            let list = rows(data, "models").filter_map(|v| v.as_str());
+            (Kind::Models, list.map(|id| Item::new(id, if blind(id) { "cannot see pictures" } else { "" }, id).current(id == active)).collect())
+        }
+        "sessions" => (
+            Kind::Sessions,
+            rows(data, "sessions")
+                .map(|r| {
+                    let (id, title) = (text(r, "id"), text(r, "title").trim());
+                    let folder = text(r, "cwd").trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                    let when = stamp(text(r, "updated"));
+                    let label = if title.is_empty() { id } else { title };
+                    Item::new(label, format!("{when}  {folder}").trim(), id).current(id == active)
+                })
+                .collect(),
+        ),
+        _ => return None,
+    })
+}
+
+pub fn efforts(all: &[String], now: &str) -> Vec<Item> {
+    all.iter().map(|e| Item::new(e, "", e).current(e.eq_ignore_ascii_case(now))).collect()
+}
+
+pub fn permissions(now: &str) -> Vec<Item> {
+    [
+        ("ask", "asks you before each call"),
+        ("auto", "a small model decides"),
+        ("bypass", "asks only before what cannot be undone"),
+        ("off", "never asks"),
+    ]
+    .iter()
+    .map(|(mode, said)| Item::new(*mode, *said, *mode).current(*mode == now))
+    .collect()
+}
+
+pub fn hosts(all: &[Host], now: Option<&str>) -> Vec<Item> {
+    let here = Item::new("This computer", "", "").current(now.is_none());
+    let rest = all.iter().map(|h| Item::new(&h.name, &h.ssh, &h.name).current(now == Some(h.name.as_str())));
+    std::iter::once(here).chain(rest).collect()
+}
+
+pub fn config(snap: &Snapshot, folder: &str) -> Vec<Item> {
+    vec![
+        Item::new("Provider", &snap.provider, "provider"),
+        Item::new("Model", &snap.model, "model"),
+        Item::new("Effort", snap.effort.to_lowercase(), "effort"),
+        Item::new("Permissions", &snap.mode, "permissions"),
+        Item::new("Folder", folder, "cwd"),
+    ]
+}
+
+fn rows<'a>(data: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    data.get(key).and_then(Value::as_array).into_iter().flatten()
+}
+
+fn text<'a>(row: &'a Value, key: &str) -> &'a str {
+    row.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn capital(name: &str) -> String {
+    let mut chars = name.chars();
+    chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+}
+
+fn first_sentence(said: &str) -> &str {
+    said.split(". ").next().unwrap_or(said).lines().next().unwrap_or("")
+}
+
+/// `10-03 08:54` out of an ISO time.
+fn stamp(iso: &str) -> String {
+    match (iso.get(5..10), iso.get(11..16)) {
+        (Some(day), Some(time)) => format!("{day} {time}"),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(names: &[(&str, &str)], typed: &str, recent: &Recent) -> Vec<String> {
+        let mut menu = Menu::new(Kind::Commands, Some(0));
+        let item = |(name, alias): &(&str, &str)| Item { alias: alias.to_string(), ..Item::new(*name, "", *name) };
+        menu.fill(names.iter().map(item).collect(), recent);
+        menu.filter(typed, recent);
+        (0..menu.shown.len()).map(|i| menu.item(i).unwrap().label.clone()).collect()
+    }
+
+    #[test]
+    fn a_name_then_an_alias_then_letters_in_order() {
+        let all = [("Discover", ""), ("Compact", "Compress"), ("Config", ""), ("Shrink", "Condense"), ("Usage", "")];
+        let none = Recent::default();
+        assert_eq!(menu(&all, "co", &none), ["Compact", "Config", "Shrink", "Discover"]);
+        assert_eq!(menu(&all, "comp", &none), ["Compact"]);
+        assert_eq!(menu(&all, "CONF", &none), ["Config"]);
+        assert_eq!(menu(&all, "zz", &none), [""; 0]);
+        // A run beats scattered letters, and the start of a word beats the middle of one.
+        assert_eq!(menu(&[("a-x-b", ""), ("xab", "")], "ab", &none), ["a-x-b", "xab"]);
+        assert_eq!(menu(&[("faxbx", ""), ("xxabx", "")], "ab", &none), ["xxabx", "faxbx"]);
+    }
+
+    #[test]
+    fn a_file_is_found_by_its_own_name_and_a_whole_name_comes_first() {
+        let all = [("view.rs.bak", ""), ("src/view.rs", ""), ("src/view/", ""), ("review.md", "")];
+        assert_eq!(menu(&all, "view.rs", &Recent::default()), ["src/view.rs", "view.rs.bak"]);
+        assert_eq!(menu(&all, "view", &Recent::default())[3], "review.md");
+    }
+
+    #[test]
+    fn what_was_used_last_wins_a_tie_and_nothing_else() {
+        let all = [("Compact", ""), ("Config", ""), ("Discover", "")];
+        let mut recent = Recent::default();
+        recent.used(Kind::Commands, "Discover");
+        recent.used(Kind::Commands, "Config");
+        assert_eq!(menu(&all, "", &recent), ["Config", "Discover", "Compact"]);
+        assert_eq!(menu(&all, "co", &recent), ["Config", "Compact", "Discover"]);
+    }
+
+    #[test]
+    fn the_marks_are_on_the_letters_that_matched() {
+        let item = Item { alias: "Compress".into(), ..Item::new("Compact", "", "") };
+        assert_eq!(rank(&item, "compr"), Some((1, 0, vec![9, 10, 11, 12, 13])));
+        assert_eq!(item.shown().chars().skip(9).take(5).collect::<String>(), "Compr");
+    }
+
+    #[test]
+    fn moving_wraps_and_the_window_follows() {
+        let mut menu = Menu::new(Kind::Models, None);
+        menu.fill((0..10).map(|i| Item::new(i.to_string(), "", "")).collect(), &Recent::default());
+        menu.step(-1);
+        assert_eq!((menu.at, menu.top), (9, 4));
+        menu.step(1);
+        assert_eq!((menu.at, menu.top), (0, 0));
+    }
+}

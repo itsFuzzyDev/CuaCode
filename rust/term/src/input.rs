@@ -24,19 +24,14 @@ pub fn altgr(k: KeyEvent) -> bool {
         && matches!(k.code, KeyCode::Char(c) if !c.is_ascii_alphanumeric())
 }
 
-/// The picture paths in a pasted block, if every token in it is one.
-///
-/// All or nothing on purpose: a paste that is mostly prose with a filename in it
-/// is prose. Backslash-escaped spaces and quoted strings are the two ways a
-/// terminal hands a path over, and both are read the way a shell reads them.
-pub fn paths_as_images(text: &str) -> Option<Vec<attach::Image>> {
+/// A pasted block split the way a shell would split it, which is how a terminal hands
+/// over dropped files: backslash-escaped spaces and quoted strings are its two ways of
+/// saying that a space is part of a name.
+pub fn shell_words(text: &str) -> Vec<String> {
     let mut paths = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
     let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
     let mut chars = trimmed.chars().peekable();
     while let Some(c) = chars.next() {
         match (quote, c) {
@@ -72,6 +67,15 @@ pub fn paths_as_images(text: &str) -> Option<Vec<attach::Image>> {
     if !current.is_empty() {
         paths.push(current);
     }
+    paths
+}
+
+/// The picture paths in a pasted block, if every token in it is one.
+///
+/// All or nothing on purpose: a paste that is mostly prose with a filename in it
+/// is prose.
+pub fn paths_as_images(text: &str) -> Option<Vec<attach::Image>> {
+    let paths = shell_words(text);
     if paths.is_empty() || !paths.iter().all(|p| attach::looks_like_image(p)) {
         return None;
     }

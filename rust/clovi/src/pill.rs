@@ -1,0 +1,144 @@
+//! The pill: what is happening now, above the message. The chat is the past, so nothing
+//! that is still going on is said anywhere else.
+
+use cuacode::session::Snapshot;
+use cuacode::steps::{self, cost};
+use cuacode::transcript::{Row, Transcript};
+use cuacode_term::text::{clip, columns};
+use cuacode_term::text::Run;
+use ratatui::style::{Color, Style};
+
+use crate::chat::barred;
+use crate::theme;
+
+const SPIN: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// The least of what is being done that is worth showing. Past it the figures go first.
+const DOING_MIN: usize = 20;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pill {
+    Working,
+    /// The worker is waiting on a person, and for what.
+    Needs(&'static str),
+    Stopping,
+    /// Why, and it stays until something else is asked.
+    Failed(String),
+    /// The turn that just ended, for the three seconds before the chat says so.
+    Done,
+}
+
+/// The words of the pill at this width, and the colour of its border and its mark.
+pub struct Face {
+    pub text: String,
+    pub border: Color,
+    tone: Color,
+    /// How much of it is the mark and what is being done, which comes before the figures.
+    said: usize,
+}
+
+impl Face {
+    /// What is being done stands out from what it has cost so far.
+    pub fn runs(&self) -> Vec<Run> {
+        let (said, cost) = self.text.split_at(self.said);
+        let first = if self.tone == theme::gray() { theme::text() } else { self.tone };
+        let mut out = vec![(said.to_string(), Style::new().fg(first))];
+        out.extend(barred(cost, self.tone));
+        out
+    }
+}
+
+/// What is going on, in the words of the first of these that is true.
+pub fn doing(log: &Transcript, snap: Option<&Snapshot>, retry: Option<&str>) -> String {
+    if snap.is_some_and(|s| s.compacting == "start") {
+        return "Compacting the chat".into();
+    }
+    if let Some(retry) = retry {
+        return retry.into();
+    }
+    if let Some(call) = steps::now(log) {
+        return call;
+    }
+    match log.open_row().map(|row| &log.rows[row]) {
+        Some(Row::Content { .. }) => "Writing".into(),
+        _ => "Thinking".into(),
+    }
+}
+
+/// Lay the pill out in `room` columns: mark, what it is doing, time, tools, tokens.
+///
+/// What is being done shrinks first, as far as [`DOING_MIN`], and then the figures go
+/// from the right. The one that says something is happening at all goes last.
+pub fn face(pill: &Pill, doing: &str, tick: usize, cost: Vec<String>, room: usize) -> Face {
+    let (mark, said, tone, border) = match pill {
+        Pill::Working => (SPIN[tick % SPIN.len()].to_string(), doing.to_string(), theme::gray(), theme::line()),
+        Pill::Needs(what) => ("◆".into(), what.to_string(), theme::amber(), theme::amber()),
+        Pill::Stopping => (SPIN[tick % SPIN.len()].to_string(), "Stopping".into(), theme::gray(), theme::line()),
+        Pill::Failed(why) => (String::new(), why.clone(), theme::red(), theme::red()),
+        Pill::Done => (String::new(), String::new(), theme::gray(), theme::line()),
+    };
+    let mark = if mark.is_empty() { mark } else { format!("{mark} ") };
+    let mut cost = if matches!(pill, Pill::Failed(_)) { Vec::new() } else { cost };
+    loop {
+        let tail: String = cost.iter().map(|c| format!(" | {c}")).collect();
+        let tail = if said.is_empty() { tail.trim_start_matches(" | ").to_string() } else { tail };
+        let left = room.saturating_sub(columns(&mark) + columns(&tail));
+        let fits = left >= columns(&said).min(DOING_MIN);
+        if fits || cost.is_empty() {
+            let said = format!("{mark}{}", dots(&said, left));
+            return Face { said: said.len(), text: said + &tail, tone, border };
+        }
+        cost.pop();
+    }
+}
+
+/// Cut with three dots, which is how this screen says something was cut.
+pub fn dots(text: &str, room: usize) -> String {
+    if columns(text) <= room {
+        return text.to_string();
+    }
+    if room <= 3 {
+        return ".".repeat(room);
+    }
+    // One column more than the dots leave, which is the one `clip` spends on its mark.
+    let head = clip(text, room - 2);
+    format!("{}...", head.trim_end_matches('\u{2026}').trim_end())
+}
+
+/// Time, tools and tokens of the turn running now.
+pub fn running_cost(log: &Transcript) -> Vec<String> {
+    let Some(span) = log.running() else { return Vec::new() };
+    let tools = steps::turns_from(log, span.from).last().map_or(0, |t| t.tools);
+    cost(span.secs(), tools, span.tokens())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(doing: &str, room: usize) -> String {
+        let cost = vec!["5m 02s".into(), "12 tools".into(), "~5.3k tokens".into()];
+        face(&Pill::Working, doing, 2, cost, room).text
+    }
+
+    #[test]
+    fn the_doing_shrinks_first_and_then_the_figures_go_from_the_right() {
+        let long = "Running a very long command indeed";
+        assert_eq!(text(long, 80), "⠹ Running a very long command indeed | 5m 02s | 12 tools | ~5.3k tokens");
+        assert_eq!(text(long, 60), "⠹ Running a very long... | 5m 02s | 12 tools | ~5.3k tokens");
+        assert_eq!(text(long, 45), "⠹ Running a very long... | 5m 02s | 12 tools");
+        assert_eq!(text(long, 33), "⠹ Running a very long... | 5m 02s");
+        assert_eq!(text(long, 24), "⠹ Running a very long...");
+        assert_eq!(text("Thinking", 11), "⠹ Thinking");
+        for room in 5..90 {
+            assert!(columns(&text(long, room)) <= room, "{room}");
+        }
+    }
+
+    #[test]
+    fn a_finished_turn_is_only_its_figures_and_a_failed_one_only_its_reason() {
+        let cost = || vec!["32s".to_string(), "12 tools".to_string()];
+        assert_eq!(face(&Pill::Done, "Writing", 0, cost(), 60).text, "32s | 12 tools");
+        assert_eq!(face(&Pill::Failed("no key".into()), "Writing", 0, cost(), 60).text, "no key");
+    }
+}

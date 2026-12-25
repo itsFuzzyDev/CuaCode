@@ -1,0 +1,152 @@
+//! Clovi's colours, all of them. Greys carry the screen, and white is kept for what
+//! matters most on it. Amber means "yours to act on", green and red are what changed and
+//! what broke. No blue but a provider's own.
+
+use std::sync::OnceLock;
+
+use cuacode_term::ink;
+use ratatui::style::Color;
+
+/// Set once the terminal is known not to draw 24-bit colour.
+static FEW: OnceLock<()> = OnceLock::new();
+
+type Rgb = (u8, u8, u8);
+
+/// The window behind everything, and what the terminal's own padding is set to.
+pub const PAGE: Rgb = (0x1c, 0x1c, 0x1c);
+const TEXT: Rgb = (0xde, 0xde, 0xde);
+const BRIGHT: Rgb = (0xff, 0xff, 0xff);
+const GRAY: Rgb = (0x92, 0x92, 0x92);
+const FAINT: Rgb = (0x66, 0x66, 0x66);
+const LINE: Rgb = (0x44, 0x44, 0x44);
+const AMBER: Rgb = (0xf2, 0xb1, 0x4a);
+
+pub fn page() -> Color {
+    tone(PAGE)
+}
+/// Replies. 12:1, a step under white, so that a heading and a bold word have somewhere
+/// to go.
+pub fn text() -> Color {
+    tone(TEXT)
+}
+/// Your own words, headings, and whatever is chosen or ready.
+pub fn bright() -> Color {
+    tone(BRIGHT)
+}
+/// What is said about something else: a description, a file's name in a step.
+pub fn soft() -> Color {
+    tone((0xb8, 0xb8, 0xb8))
+}
+/// Steps, the pill, hints. 5.5:1, so it can still be read.
+pub fn gray() -> Color {
+    tone(GRAY)
+}
+/// Separators, the live thought, and nothing that has to be read.
+pub fn faint() -> Color {
+    tone(FAINT)
+}
+/// Borders and the resting rail.
+pub fn line() -> Color {
+    tone(LINE)
+}
+/// Raised off the page: your messages, and code inside a sentence.
+pub fn raised() -> Color {
+    tone((0x29, 0x29, 0x29))
+}
+/// Sunk into the page: a block of code.
+pub fn sunken() -> Color {
+    tone((0x13, 0x13, 0x13))
+}
+/// The ground under the row being chosen, and the send button with nothing to send.
+pub fn band() -> Color {
+    tone((0x33, 0x33, 0x33))
+}
+/// Under selected text.
+pub fn marked() -> Color {
+    tone((0x4a, 0x42, 0x32))
+}
+pub fn amber() -> Color {
+    tone(AMBER)
+}
+pub fn green() -> Color {
+    tone((0x7f, 0xd8, 0x8f))
+}
+pub fn red() -> Color {
+    tone((0xf0, 0x78, 0x80))
+}
+pub fn code() -> Color {
+    tone((0xe3, 0xc9, 0x9a))
+}
+
+/// The mark in front of the model's name: a shape near the provider's own, in its
+/// colour. One this does not know is a gray dot rather than a guess.
+pub fn provider(name: &str) -> (&'static str, Color) {
+    match name {
+        "anthropic" => ("\u{273b}", tone((0xe0, 0x7f, 0x5f))),
+        "openai" => ("\u{25c9}", tone((0x74, 0xc0, 0xa8))),
+        "gemini" | "google" => ("\u{2726}", tone((0x8a, 0xb4, 0xf8))),
+        "deepseek" => ("\u{25c6}", tone((0x7a, 0x94, 0xff))),
+        "ollama" => ("●", text()),
+        _ => ("●", gray()),
+    }
+}
+
+/// The shared drawing in these colours, and in 256 of them where that is all there is.
+pub fn install(few: bool) {
+    if few {
+        let _ = FEW.set(());
+    }
+    ink::set(ink::Palette {
+        text: text(),
+        quiet: gray(),
+        rule: line(),
+        done: green(),
+        failed: red(),
+        code: code(),
+        link: bright(),
+        warn: amber(),
+        verb: bright(),
+    });
+}
+
+/// Whether this terminal says it draws 24-bit colour. Asked of the environment, because
+/// nothing answers the question directly; the ones that do and do not say so by
+/// `COLORTERM` are named.
+pub fn few_colours() -> bool {
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let says = var("COLORTERM");
+    !(cfg!(windows)
+        || says == "truecolor"
+        || says == "24bit"
+        || matches!(var("TERM_PROGRAM").as_str(), "ghostty" | "iTerm.app" | "WezTerm" | "vscode")
+        || var("TERM").contains("direct"))
+}
+
+fn tone((r, g, b): Rgb) -> Color {
+    if FEW.get().is_some() { Color::Indexed(nearest(r, g, b)) } else { Color::Rgb(r, g, b) }
+}
+
+/// The closest of the 240 fixed colours: the 6x6x6 cube or the ramp of greys.
+fn nearest(r: u8, g: u8, b: u8) -> u8 {
+    const STEPS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let off = |a: u8, b: u8| (i32::from(a) - i32::from(b)).pow(2);
+    let step = |v: u8| (0..6).min_by_key(|&i| off(STEPS[i], v)).unwrap_or(0);
+    let (x, y, z) = (step(r), step(g), step(b));
+    let cube = off(STEPS[x], r) + off(STEPS[y], g) + off(STEPS[z], b);
+    let ramp = |i: u8| 8 + 10 * i;
+    let i = (0..24u8).min_by_key(|&i| off(ramp(i), r) + off(ramp(i), g) + off(ramp(i), b)).unwrap_or(0);
+    let gray = off(ramp(i), r) + off(ramp(i), g) + off(ramp(i), b);
+    if gray <= cube { 232 + i } else { (16 + 36 * x + 6 * y + z) as u8 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_nearest_of_256_is_a_gray_for_a_gray() {
+        assert_eq!(nearest(0x16, 0x16, 0x16), 233);
+        assert_eq!(nearest(0xff, 0xff, 0xff), 231);
+        assert_eq!(nearest(0xe5, 0xa6, 0x4b), 179);
+    }
+}

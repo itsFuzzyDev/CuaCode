@@ -63,6 +63,8 @@ pub enum Block {
 pub struct Turn {
     /// `None` for a turn nobody here typed, and for rows that belong to no turn.
     pub user: Option<usize>,
+    /// Its first row, not counting a message it took from the turn before.
+    pub from: usize,
     pub blocks: Vec<Block>,
     pub end: Option<End>,
     /// Calls that ran. One that was refused or never started did not.
@@ -80,9 +82,14 @@ pub enum Tone {
 
 /// The whole conversation, oldest turn first.
 pub fn turns(log: &Transcript) -> Vec<Turn> {
+    turns_from(log, 0)
+}
+
+/// The turns from this row on, for a caller that only wants the end of it.
+pub fn turns_from(log: &Transcript, row: usize) -> Vec<Turn> {
     let mut out = Vec::new();
-    let mut at = 0;
-    for span in log.spans() {
+    let mut at = row;
+    for span in log.spans().iter().filter(|s| s.from >= row) {
         // Rows between two turns are a command's answer or a notice. They are said
         // where they happened, under neither.
         if span.from > at {
@@ -167,7 +174,7 @@ fn turn(log: &Transcript, from: usize, until: usize, user: Option<usize>, end: O
     if !open.is_empty() {
         blocks.push(Block::Steps(open));
     }
-    Turn { user, blocks, end, tools }
+    Turn { user, from, blocks, end, tools }
 }
 
 /// What a call is and what it is on.

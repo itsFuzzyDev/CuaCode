@@ -265,7 +265,7 @@ pub fn size(n: usize) -> String {
 /// `crossterm`'s own base64 is behind its `osc52` feature and is a private
 /// dependency of that, and the workspace does not otherwise need one: a picture
 /// is the only thing here that is not JSON-shaped, and it is encoded once.
-fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

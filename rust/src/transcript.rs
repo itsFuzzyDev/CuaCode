@@ -223,6 +223,12 @@ impl Transcript {
         match (ev.env.kind.as_str(), ev.state()) {
             ("token", "user") => {
                 let images = ev.payload.images.iter().filter_map(|i| i.name.clone()).collect();
+                // One typed into a turn that was running, which is where it still belongs.
+                if ev.env.data.get("mid").is_some() {
+                    self.typed.push((self.rows.len(), String::new()));
+                    self.rows.push(Row::User { text: ev.token_text(), images });
+                    return true;
+                }
                 self.next_block();
                 self.close(How::Unknown);
                 self.begin(Some(self.rows.len()), false, None);
@@ -247,6 +253,9 @@ impl Transcript {
             }
             ("token", "thinking") => {
                 self.push_text(ev.token_text(), true);
+                if let (Some(at), Some(secs)) = (self.open, ev.env.data.get("secs").and_then(Value::as_f64)) {
+                    self.thoughts.insert(at, (None, secs));
+                }
                 if let Some(at) = self.open.filter(|_| !ev.status().is_empty()) {
                     // To the last word of it, not to whatever comes next: a model
                     // writing out a whole file is silent for as long as it takes, and
@@ -279,6 +288,26 @@ impl Transcript {
             ("token", "tool_output") => {
                 self.result(ev);
                 true
+            }
+            // A reopened turn's ending, off its records: how, how long and how much, each
+            // only when they say.
+            ("token", "turn_end") => {
+                self.next_block();
+                let how = match ev.env.data.get("how").and_then(Value::as_str) {
+                    Some("done" | "max_rounds") => How::Done,
+                    Some("cancelled" | "deadline") => How::Stopped,
+                    Some("error") => How::Failed,
+                    _ => How::Unknown,
+                };
+                let secs = ev.env.data.get("secs").and_then(Value::as_f64);
+                let tokens = ev.env.data.get("tokens").and_then(Value::as_i64).map(|n| (n, false));
+                let until = self.rows.len();
+                if let Some(span) = self.spans.last_mut().filter(|s| s.end.is_none()) {
+                    span.end = Some(End { how, secs, tokens });
+                    span.until = Some(until);
+                    self.settled = until;
+                }
+                false
             }
             // A name for a step, from the worker's small model. It arrives after
             // the step it names, which is why it carries the thought's opening
@@ -483,7 +512,9 @@ impl Transcript {
                 }
             }
             ("status", "rate") => {
-                if let Some(n) = ev.payload.out_tokens.or(ev.payload.think_tokens) {
+                let halves = [ev.payload.think_tokens, ev.payload.reply_tokens].into_iter().flatten().sum();
+                let n = ev.payload.out_tokens.unwrap_or(halves);
+                if n > 0 {
                     span.guess = n;
                 }
             }

@@ -1,0 +1,914 @@
+//! One frame. From the top: the header, the chat with its rail, a panel or a list, the
+//! pill, and the message.
+
+use std::time::Instant;
+
+use cuacode::steps;
+use cuacode::transcript::{Row, wrap_text};
+use cuacode::version::{self, News};
+use cuacode_term::Opened;
+use cuacode_term::ask::Ask;
+use cuacode_term::text::{Run, columns, hyperlinks, wrap_lines};
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Widget};
+
+use crate::app::{App, Hit, Place, REST, SPIN_EVERY};
+use crate::chat::{Look, Part};
+use crate::menu::{Menu, ROWS};
+use crate::pill::{self, Pill, dots};
+use crate::rail;
+use crate::theme;
+
+/// The columns the rail and the air beside it take. Always kept free, so the text does
+/// not wrap differently once there is a first message.
+const RAIL: u16 = 8;
+const PREVIEW: u16 = 50;
+
+/// The widest the screen's one column gets. Past it a line is too long to read back from,
+/// and the rest of the window is left on both sides.
+const WIDEST: u16 = 124;
+/// From a box's edge to its icons, and from the icons to the text. The chat's marks and
+/// words stand on the same two columns.
+const PAD: u16 = 2;
+
+/// What a window this size has room for.
+struct Fit {
+    /// The columns the screen is drawn in.
+    across: Rect,
+    /// Too narrow for the rail, the margin and a box around the pill.
+    narrow: bool,
+    /// Too short for a box around the pill.
+    flat: bool,
+    /// Tall enough for air: around the edges, and inside the message box.
+    tall: bool,
+    header: bool,
+    /// The most rows the message gets.
+    text: usize,
+    tiny: bool,
+}
+
+impl Fit {
+    fn of(area: Rect) -> Fit {
+        let (w, h) = (area.width, area.height);
+        let narrow = w < 60;
+        let width = if narrow { w } else { (w - 4).min(WIDEST) };
+        Fit {
+            across: Rect { x: area.x + (w - width) / 2, width, ..area },
+            narrow,
+            flat: narrow || h < 24,
+            tall: h >= 28,
+            header: h >= 14,
+            text: if h < 14 { 1 } else { (h as usize / 3).clamp(1, 10) },
+            tiny: w < 30 || h < 8,
+        }
+    }
+}
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let area = f.area();
+    let fit = Fit::of(area);
+    app.hits.clear();
+    let caret = {
+        let buf = f.buffer_mut();
+        buf.set_style(area, Style::new().bg(theme::page()).fg(theme::text()));
+        frame(buf, area, &fit, app)
+    };
+    if let Some(at) = caret {
+        f.set_cursor_position(at);
+    }
+}
+
+/// Everything, from the bottom up: the message keeps its rows and the chat gets what is
+/// left. Returns where the caret goes.
+fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Position> {
+    if area.width < 12 || area.height < 4 {
+        return None;
+    }
+    let across = fit.across;
+    app.draft_width = (across.width as usize).saturating_sub(11).max(1);
+    let rows = app.draft.rows(app.draft_width);
+    let shown = rows.len().min(fit.text);
+    let air = u16::from(fit.tall);
+    let mut below = area.bottom() - air;
+    let take = |below: &mut u16, height: u16| {
+        let height = height.min(*below);
+        *below -= height;
+        Rect { y: *below, height, ..across }
+    };
+    let message = take(&mut below, shown as u16 + 3 + air);
+    let pill_at = (!fit.tiny && app.pill().is_some()).then(|| take(&mut below, if fit.flat { 1 } else { 3 }));
+    let top = if fit.header { 2 + air } else { 0 };
+    // Whatever opens leaves the chat a few rows, so that what it is about can be seen.
+    let room = (below.saturating_sub(top) as usize).saturating_sub(if fit.header { 3 } else { 0 });
+    let panel = if let Some(ask) = &mut app.prompt {
+        let panel = ask_panel(ask, across.width as usize, room);
+        Some((take(&mut below, panel.lines.len() as u16 + 2), panel))
+    } else {
+        None
+    };
+    let list = app.menu.as_ref().filter(|_| panel.is_none()).map(|m| {
+        let rows = m.shown.len().clamp(1, ROWS) + usize::from(m.anchor.is_none());
+        take(&mut below, (rows as u16 + 2).min(room as u16))
+    });
+
+    // The last line of the chat keeps clear of whatever is under it.
+    below -= air.min(below.saturating_sub(top));
+    let chat = Rect { y: top, width: across.width - if fit.narrow { 0 } else { RAIL }, height: below.saturating_sub(top), ..across };
+    if fit.header {
+        header(buf, Rect { y: air, height: 1, ..across }, fit, app);
+    }
+    chat_rows(buf, chat, fit, app);
+    if app.log.rows.is_empty() && app.opened.is_none() {
+        recents(buf, Rect { width: across.width, ..chat }, fit, app);
+    }
+    if let Some(open) = &mut app.opened {
+        opened(buf, Rect { x: across.x, width: across.width, ..chat }, open);
+    } else if !fit.narrow {
+        rail_marks(buf, chat, across.right(), app);
+    }
+    if app.opened.is_none() {
+        corner(buf, chat, app);
+    }
+    if let Some((at, panel)) = &panel {
+        panel.draw(buf, *at, &mut app.hits);
+    }
+    if let (Some(at), Some(menu)) = (list, &app.menu) {
+        menu_rows(buf, at, menu, area.width < 80, &mut app.hits);
+    }
+    if let Some(at) = pill_at {
+        pill_row(buf, at, fit, app);
+    }
+    composer(buf, message, fit, app, &rows, shown)
+}
+
+fn boxed(buf: &mut Buffer, at: Rect, colour: Color) {
+    Clear.render(at, buf);
+    let style = Style::new().bg(theme::page());
+    Block::bordered().border_type(BorderType::Rounded).border_style(style.fg(colour)).style(style).render(at, buf);
+}
+
+fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, colour: Color) {
+    let room = buf.area.right().saturating_sub(x) as usize;
+    buf.set_stringn(x, y, text, room, Style::new().fg(colour));
+}
+
+/// Runs one after another from `x`, and the column after the last of them.
+fn put_runs(buf: &mut Buffer, mut x: u16, y: u16, runs: &[Run]) -> u16 {
+    for (text, style) in runs {
+        let room = buf.area.right().saturating_sub(x) as usize;
+        x = buf.set_stringn(x, y, text, room, *style).0;
+    }
+    x
+}
+
+fn bold(colour: Color) -> Style {
+    Style::new().fg(colour).add_modifier(Modifier::BOLD)
+}
+
+fn header(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
+    let build = version::ID.split('.').next().unwrap_or(version::ID);
+    let mut runs = vec![("Clovi".to_string(), bold(theme::bright())), (format!(" v{build}"), Style::new().fg(theme::gray()))];
+    if let Some(News::Behind(_)) = app.news {
+        let said = if fit.narrow { " (update)" } else { " (update available)" };
+        runs.push((said.to_string(), Style::new().fg(theme::amber())));
+    }
+    let end = put_runs(buf, at.x + if fit.narrow { 0 } else { PAD }, at.y, &runs);
+    // Where it is working, which is worth knowing and never worth looking at.
+    let place = match &app.host {
+        Some(host) => format!("{} on {}", app.place_name(), host.name),
+        None => app.place_name(),
+    };
+    let wide = columns(&place) as u16;
+    if !fit.narrow && end + wide + 6 < at.right() {
+        put(buf, at.right() - PAD - wide, at.y, &place, theme::faint());
+    }
+}
+
+/// The start of a chat: the last few others, where this one's first words will be.
+fn recents(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
+    let margin = if fit.narrow { 0 } else { PAD };
+    if app.recents.is_empty() || at.height < 4 {
+        return;
+    }
+    put(buf, at.x + margin, at.y, "Recent chats", theme::gray());
+    let shown = &app.recents[..app.recents.len().min(5).min(at.height as usize - 1)];
+    let room = (at.width - 2 * margin) as usize;
+    let dates = shown.iter().map(|c| columns(&c.hint)).max().unwrap_or(0) + 3;
+    // The titles in one column and the dates in the next, close enough to be read as one row.
+    let titles = shown.iter().map(|c| columns(&c.label)).max().unwrap_or(0);
+    let first = if fit.narrow { room } else { titles.min(room.saturating_sub(dates)) };
+    for (n, chat) in shown.iter().enumerate() {
+        let row = Rect { y: at.y + 1 + n as u16, height: 1, ..at };
+        let over = app.hover.is_some_and(|p| row.contains(p));
+        put(buf, at.x + margin, row.y, &dots(&chat.label, first), if over { theme::bright() } else { theme::soft() });
+        if !fit.narrow {
+            put(buf, at.x + margin + first as u16 + 3, row.y, &dots(&chat.hint, room.saturating_sub(first + 3)), theme::gray());
+        }
+        app.hits.push((row, Hit::Resume(n)));
+    }
+}
+
+// ---- the chat
+
+fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
+    app.area = area;
+    // Held as it was while text is being selected: it must not move under the pointer.
+    if app.select.is_none() {
+        let hold_end = app.after.as_ref().is_some_and(|a| a.pill == Pill::Done);
+        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), hold_end, tight: fit.narrow };
+        app.chat.update(&app.log, &look, area.width as usize);
+        app.top = app.find();
+        // Everything in view is the end of it, wherever it was scrolled to.
+        if app.top + area.height as usize >= app.chat.lines.len() {
+            app.place = Place::End;
+        }
+    }
+    let shown = app.chat.lines.iter().enumerate().skip(app.top).take(area.height as usize);
+    for ((at, drawn), y) in shown.zip(area.y..) {
+        let rect = Rect { y, height: 1, ..area };
+        if let Some(on) = &drawn.ground {
+            let (x, wide) = (area.x + on.from as u16, on.to.min(area.width as usize).saturating_sub(on.from) as u16);
+            match on.part {
+                Part::Top => put(buf, x, y, &"▄".repeat(wide as usize), on.colour),
+                Part::Bottom => put(buf, x, y, &"▀".repeat(wide as usize), on.colour),
+                Part::Middle => buf.set_style(Rect { x, width: wide, ..rect }, Style::new().bg(on.colour)),
+            }
+            let tag = columns(&on.tag);
+            if tag > 0 && drawn.line.width() + tag + 4 < area.width as usize {
+                put(buf, x + wide - tag as u16 - PAD, y, &on.tag, theme::faint());
+            }
+        }
+        buf.set_line(area.x, y, &drawn.line, area.width);
+        if let Some(press) = drawn.press {
+            app.hits.push((rect, Hit::Line(press)));
+            // The line a press would open says so by being a step brighter.
+            if app.select.is_none() && app.hover.is_some_and(|p| rect.contains(p)) {
+                for x in area.x..area.right() {
+                    if let Some(cell) = buf.cell_mut((x, y)) && cell.fg == theme::gray() {
+                        cell.set_fg(theme::text());
+                    }
+                }
+            }
+        }
+        if let Some((from, to)) = app.select.and_then(|s| s.on(at)) {
+            let end = drawn.line.width().min(to) as u16;
+            let from = from.max(drawn.lead) as u16;
+            if end > from {
+                let rect = Rect { x: area.x + from, width: end - from, ..rect };
+                buf.set_style(rect, Style::new().bg(theme::marked()));
+            }
+        }
+    }
+    hyperlinks(buf, area, app.top, &app.chat.links);
+}
+
+/// A word over the last row of the chat, just left of the rail.
+fn corner(buf: &mut Buffer, chat: Rect, app: &mut App) {
+    if chat.height == 0 {
+        return;
+    }
+    let more = app.place != Place::End && app.log.rows.len() > app.seen;
+    let (word, hit) = match &app.flash {
+        Some((word, _)) => (word.clone(), None),
+        None if more => ("↓ new".to_string(), Some(Hit::Newest)),
+        None => return,
+    };
+    let said = format!(" {} ", dots(&word, chat.width.saturating_sub(4) as usize));
+    let wide = columns(&said) as u16;
+    let at = Rect { x: chat.right().saturating_sub(wide), y: chat.bottom() - 1, width: wide, height: 1 };
+    Clear.render(at, buf);
+    buf.set_string(at.x, at.y, said, Style::new().fg(theme::bright()).bg(theme::band()));
+    app.hits.extend(hit.map(|hit| (at, hit)));
+}
+
+fn rail_marks(buf: &mut Buffer, chat: Rect, right: u16, app: &mut App) {
+    let marks = rail::marks(app.chat.asks.len(), chat.height as usize);
+    let starts: Vec<usize> = app.chat.asks.iter().map(|&(_, line)| line).collect();
+    let now = rail::current(&starts, app.top, chat.height as usize, app.place == Place::End);
+    let first = chat.bottom() - marks.len() as u16;
+    let rect = |n: usize| Rect { x: right.saturating_sub(5), y: first + n as u16, width: 5, height: 1 };
+    app.hits.extend((0..marks.len()).map(|n| (rect(n), Hit::Rail(n))));
+    let over = app.railing();
+    for (n, &(from, until)) in marks.iter().enumerate() {
+        let here = now.is_some_and(|now| (from..until).contains(&now));
+        let (mark, colour) = match (here, over == Some(n)) {
+            (true, _) => ("━━━━━", theme::bright()),
+            (_, true) => ("────", theme::gray()),
+            _ => ("───", theme::faint()),
+        };
+        put(buf, right - columns(mark) as u16, first + n as u16, mark, colour);
+    }
+    if let Some(n) = over.filter(|_| app.rested + REST <= Instant::now()) {
+        preview(buf, chat, right.saturating_sub(7), first + n as u16, marks[n], app);
+    }
+}
+
+/// The start of a message and of what was answered, beside its mark.
+fn preview(buf: &mut Buffer, chat: Rect, right: u16, mark: u16, (from, until): (usize, usize), app: &App) {
+    let width = PREVIEW.min(right.saturating_sub(chat.x));
+    let ask = app.railed.filter(|&(_, ask)| (from..until).contains(&ask)).map_or(from, |(_, ask)| ask);
+    let row = app.chat.asks[ask].0;
+    let Row::User { text, images } = &app.log.rows[row] else { return };
+    let inner = (width as usize).saturating_sub(4);
+    let asked = if text.is_empty() { images.join(" ") } else { text.clone() };
+    let mut lines = head(&asked, inner, 2, theme::bright());
+    let end = app.chat.asks.get(ask + 1).map_or(app.log.rows.len(), |&(row, _)| row);
+    let reply = app.log.rows[row + 1..end].iter().find_map(|r| match r {
+        Row::Content { text, .. } if !text.trim().is_empty() => Some(text.trim()),
+        _ => None,
+    });
+    if let Some(reply) = reply {
+        lines.push(Line::default());
+        lines.extend(head(&reply.replace("**", "").replace('`', ""), inner, 3, theme::gray()));
+    }
+    if until - from > 1 {
+        lines.push(Line::default());
+        lines.push(Line::styled(format!("+{} more", until - from - 1), Style::new().fg(theme::gray())));
+    }
+    let height = lines.len() as u16 + 2;
+    if inner < 12 || height > chat.height {
+        return;
+    }
+    let y = (mark + 1).saturating_sub(height / 2).clamp(chat.y, chat.bottom() - height);
+    let at = Rect { x: right - width, y, width, height };
+    boxed(buf, at, theme::line());
+    for (line, y) in lines.iter().zip(at.y + 1..) {
+        buf.set_line(at.x + 2, y, line, inner as u16);
+    }
+}
+
+/// The first rows of a text, saying so when there were more.
+fn head(text: &str, width: usize, rows: usize, colour: Color) -> Vec<Line<'static>> {
+    let said: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut all = wrap_text(&said, width);
+    if all.len() > rows {
+        all.truncate(rows);
+        let last = format!("{}...", all[rows - 1].trim_end());
+        all[rows - 1] = if columns(&last) > width { dots(&last, width) } else { last };
+    }
+    all.into_iter().map(|line| Line::styled(line, Style::new().fg(colour))).collect()
+}
+
+// ---- panels
+
+fn opened(buf: &mut Buffer, at: Rect, open: &mut Opened) {
+    if at.height < 4 {
+        return;
+    }
+    boxed(buf, at, theme::line());
+    let inner = at.width - 4;
+    let lines = wrap_lines(&open.lines, inner as usize);
+    let rows = at.height - 2;
+    open.scroll = open.scroll.min((lines.len() as u16).saturating_sub(rows));
+    put(buf, at.x + 2, at.y, &format!(" {} ", dots(&open.title, inner as usize - 14)), theme::bright());
+    put(buf, at.right() - 13, at.y, " esc closes ", theme::gray());
+    for (line, y) in lines.iter().skip(open.scroll as usize).zip(at.y + 1..at.bottom() - 1) {
+        buf.set_line(at.x + 2, y, line, inner);
+    }
+}
+
+/// A question laid out: its rows, and which of them answer it.
+struct Panel {
+    lines: Vec<Line<'static>>,
+    /// The rows that answer, and with what.
+    answers: Vec<(usize, usize)>,
+    /// Which of the answers the keys are on.
+    picked: usize,
+    title: String,
+    width: u16,
+}
+
+/// As wide as what it says, and no taller than the room. What is cut is what is being
+/// asked about, which scrolls. The answers are always there.
+fn ask_panel(ask: &mut Ask, width: usize, room: usize) -> Panel {
+    let most = width.saturating_sub(4).clamp(8, 100);
+    let (white, gray) = (Style::new().fg(theme::bright()), Style::new().fg(theme::gray()));
+    let plain = |text: &str, style: Style| -> Vec<Line<'static>> {
+        text.split('\n').flat_map(|l| wrap_text(l, most)).map(|l| Line::styled(l, style)).collect()
+    };
+    let mut body = Vec::new();
+    if ask.is_question() {
+        body.extend(plain(&ask.question, white));
+        if !ask.detail.is_empty() {
+            body.push(Line::default());
+            body.extend(plain(&ask.detail, gray));
+        }
+    } else {
+        body = wrap_lines(&ask.body, most);
+        while body.last().is_some_and(|l| l.width() == 0) {
+            body.pop();
+        }
+    }
+    let mut foot = Vec::new();
+    let mut answers = Vec::new();
+    let named = ask.options.iter().map(|o| columns(o)).max().unwrap_or(0);
+    for (n, option) in ask.options.iter().enumerate() {
+        let on = n == ask.picked;
+        let key = match (ask.is_question(), n) {
+            (true, _) => "",
+            (_, 0) => "    y",
+            _ => "    n",
+        };
+        for (k, line) in wrap_text(option, most.saturating_sub(2)).into_iter().enumerate() {
+            answers.push((foot.len(), n));
+            let mark = if on && k == 0 { "> " } else { "  " };
+            let amber = Style::new().fg(theme::amber());
+            let line = if key.is_empty() { line } else { format!("{line:<named$}") };
+            foot.push(Line::from(vec![
+                Span::styled(mark, amber),
+                Span::styled(line, if on { white } else { gray }),
+                Span::styled(key, gray),
+            ]));
+        }
+    }
+    if ask.is_question() {
+        let on = ask.on_custom();
+        if ask.typed.is_empty() {
+            foot.push(Line::from(vec![Span::styled(if on { "> " } else { "  " }, white), Span::styled("Type an answer", gray)]));
+        } else {
+            let typed = ask.typed.split('\n').flat_map(|l| wrap_text(l, most.saturating_sub(3))).collect::<Vec<_>>();
+            // The end of it, which is where it is being typed.
+            let from = typed.len().saturating_sub(4);
+            for (k, line) in typed[from..].iter().enumerate() {
+                let last = from + k + 1 == typed.len();
+                foot.push(Line::styled(format!("{}{line}{}", if k == 0 { "> " } else { "  " }, if last { "▏" } else { "" }), white));
+            }
+        }
+    }
+    let rows = room.saturating_sub(foot.len() + 3).max(1);
+    let cut = body.len() > rows;
+    ask.scroll = ask.scroll.min(body.len().saturating_sub(rows));
+    let mut lines: Vec<Line> = body.into_iter().skip(ask.scroll).take(rows).collect();
+    if cut {
+        lines.push(Line::styled("pageup and pagedown for the rest", gray));
+    } else if !lines.is_empty() {
+        lines.push(Line::default());
+    }
+    answers.iter_mut().for_each(|(row, _)| *row += lines.len());
+    lines.extend(foot);
+    let title = match (ask.is_question(), ask.name.as_str()) {
+        (true, _) if ask.of > 1 => format!("Question {} of {}", ask.n, ask.of),
+        (true, _) => "Question".into(),
+        (_, "shell") => "Run this command?".into(),
+        (_, "file") => "Allow this change?".into(),
+        (_, name) => format!("Allow {name}?"),
+    };
+    let widest = lines.iter().map(Line::width).max().unwrap_or(0).max(columns(&title) + 4);
+    Panel { answers, picked: ask.picked, title, width: widest.min(most) as u16 + 4, lines }
+}
+
+impl Panel {
+    fn draw(&self, buf: &mut Buffer, at: Rect, hits: &mut Vec<(Rect, Hit)>) {
+        let at = Rect { width: self.width.min(at.width), ..at };
+        boxed(buf, at, theme::amber());
+        put(buf, at.x + PAD, at.y, &dots(&format!(" {} ", self.title), at.width.saturating_sub(4) as usize), theme::amber());
+        let inside = Rect { x: at.x + 2, y: at.y + 1, width: at.width.saturating_sub(4), height: at.height.saturating_sub(2) };
+        for (n, (line, y)) in self.lines.iter().zip(inside.y..inside.bottom()).enumerate() {
+            if self.answers.contains(&(n, self.picked)) {
+                buf.set_style(Rect { x: at.x + 1, y, width: at.width.saturating_sub(2), height: 1 }, Style::new().bg(theme::band()));
+            }
+            buf.set_line(inside.x, y, line, inside.width);
+        }
+        for &(row, n) in &self.answers {
+            hits.push((Rect { y: inside.y + row as u16, height: 1, ..inside }, Hit::Answer(n)));
+        }
+    }
+}
+
+// ---- lists
+
+fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, names_only: bool, hits: &mut Vec<(Rect, Hit)>) {
+    if at.height < 3 {
+        return;
+    }
+    boxed(buf, at, theme::line());
+    let mut inside = Rect { x: at.x + 1, y: at.y + 1, width: at.width - 2, height: at.height - 2 };
+    let edge = inside.x + 1;
+    let text = edge + PAD;
+    if menu.anchor.is_none() {
+        let title = format!("{}  ", menu.kind.title());
+        put(buf, edge, inside.y, &title, theme::gray());
+        put(buf, edge + columns(&title) as u16, inside.y, &format!("{}▏", menu.typed), theme::bright());
+        inside.y += 1;
+        inside.height -= 1;
+    }
+    let shown: Vec<_> = (menu.top..menu.shown.len()).take(inside.height as usize).collect();
+    if shown.is_empty() {
+        let said = match (menu.ready, menu.error.as_str()) {
+            (_, why) if !why.is_empty() => why,
+            (true, _) => "no matches",
+            (false, _) => "loading...",
+        };
+        put(buf, text, inside.y, &dots(said, inside.width as usize - 4), theme::gray());
+        return;
+    }
+    // One width for the first column however far the list is scrolled, and only as much
+    // of the row as names need.
+    let hints = !names_only && (0..menu.shown.len()).any(|n| menu.item(n).is_some_and(|i| !i.hint.is_empty()));
+    let widest = (0..menu.shown.len()).filter_map(|n| menu.item(n)).map(|i| columns(&i.shown())).max().unwrap_or(0);
+    let first = if hints { widest.clamp(18, (inside.width as usize * 3 / 5).max(18)) } else { inside.width as usize - 5 };
+    let split = text + first as u16 + 3;
+    for (&n, y) in shown.iter().zip(inside.y..) {
+        let Some(item) = menu.item(n) else { continue };
+        let row = Rect { y, height: 1, ..inside };
+        if n == menu.at {
+            buf.set_style(row, Style::new().bg(theme::band()));
+            put(buf, edge, y, ">", theme::bright());
+        }
+        // What was typed is white, wherever in the name it is.
+        let marks = &menu.shown[n].1;
+        let mut x = text;
+        for (k, c) in dots(&item.shown(), first).chars().enumerate() {
+            let on = marks.contains(&k) || (marks.is_empty() && n == menu.at);
+            let c = c.to_string();
+            put(buf, x, y, &c, if on { theme::bright() } else { theme::gray() });
+            x += columns(&c) as u16;
+        }
+        if item.now {
+            put(buf, x + 1, y, "●", theme::green());
+        }
+        if hints {
+            let room = (row.right() as usize).saturating_sub(split as usize + 2);
+            put(buf, split + 1, y, &dots(&item.hint, room), if n == menu.at { theme::bright() } else { theme::soft() });
+        }
+        hits.push((row, Hit::Row(n)));
+    }
+    // How far down a list that goes on this is.
+    if menu.shown.len() > shown.len() {
+        let said = format!(" {}/{} ", menu.at + 1, menu.shown.len());
+        put(buf, at.right() - PAD - columns(&said) as u16, inside.bottom(), &said, theme::gray());
+    }
+    if hints {
+        let line = Style::new().fg(theme::line());
+        for y in inside.y..inside.bottom() {
+            buf.set_string(split - 1, y, "│", line);
+        }
+        if menu.anchor.is_some() {
+            buf.set_string(split - 1, at.y, "┬", line);
+        }
+        buf.set_string(split - 1, inside.bottom(), "┴", line);
+    }
+}
+
+// ---- the pill
+
+fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
+    let Some(state) = app.pill() else { return };
+    let cost = match (&app.after, app.running()) {
+        (Some(after), false) => after.cost.clone(),
+        _ => pill::running_cost(&app.log),
+    };
+    let doing = pill::doing(&app.log, Some(app.snap()), app.retry.as_deref());
+    let tick = (app.born.elapsed().as_millis() / SPIN_EVERY.as_millis()) as usize;
+    let around = if fit.flat { 0 } else { 2 * PAD as usize };
+    let face = pill::face(&state, &doing, tick, cost, (at.width as usize).saturating_sub(around));
+    let runs = face.runs();
+    if fit.flat {
+        put_runs(buf, at.x + if fit.narrow { 0 } else { PAD }, at.y, &runs);
+        return;
+    }
+    let at = Rect { width: columns(&face.text) as u16 + 2 * PAD, ..at };
+    boxed(buf, at, face.border);
+    put_runs(buf, at.x + PAD, at.y + 1, &runs);
+}
+
+// ---- the message
+
+fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize, usize)], shown: usize) -> Option<Position> {
+    if at.height < 4 {
+        return None;
+    }
+    let asking = app.prompt.is_some();
+    boxed(buf, at, theme::line());
+    let (left, right) = (at.x + PAD, at.right() - 2);
+    let text = left + PAD;
+    let (row, col) = app.draft.at(rows);
+    // The rows around the caret, once there are more than fit.
+    let first = (row + 1).saturating_sub(shown).min(rows.len() - shown);
+    for (&stretch, y) in rows[first..first + shown].iter().zip(at.y + 1..) {
+        let mut x = text;
+        for (said, style) in app.draft.runs(stretch) {
+            let said = said.trim_end_matches('\n');
+            buf.set_stringn(x, y, said, app.draft_width.saturating_sub((x - text) as usize), if asking { Style::new().fg(theme::gray()) } else { style });
+            x += columns(said) as u16;
+        }
+        app.hits.push((Rect { x: text, y, width: app.draft_width as u16, height: 1 }, Hit::Text(stretch.0, stretch.1)));
+    }
+    let last = at.y + shown as u16;
+    let mut used = columns_of(app, rows[first + shown - 1]);
+    if app.draft.is_empty() {
+        let said = "Ask anything. @ files, $ skills, / commands";
+        let said = if columns(said) + 2 > app.draft_width { "Ask anything" } else { said };
+        // What can be typed first is a shade nearer than what it does.
+        let runs: Vec<Run> = said.chars().map(|c| (c.to_string(), Style::new().fg(if "@$/".contains(c) { theme::soft() } else { theme::gray() }))).collect();
+        put_runs(buf, text, last, &runs);
+        used = columns(said);
+    }
+    put(buf, left, last, "+", theme::gray());
+    app.hits.push((Rect { x: left, y: last, width: 1, height: 1 }, Hit::Files));
+
+    // White once there is something to send. With nothing to send and something running,
+    // it is what stops that.
+    let y = at.bottom() - 2;
+    let square = app.draft.is_empty() && app.running();
+    let (ground, ink) = match (asking, square) {
+        (false, true) => (theme::band(), theme::bright()),
+        (false, false) if !app.draft.is_empty() => (theme::bright(), theme::page()),
+        _ => (theme::band(), theme::gray()),
+    };
+    let sign = if square { "■" } else { "↑" };
+    let face = Style::new().fg(ink).bg(ground).add_modifier(Modifier::BOLD);
+    let end = right - 5;
+    // Between the two rows it stands beside, where there is a row between them.
+    let level = if fit.tall { y - 1 } else { y };
+    buf.set_string(right - 3, level, format!(" {sign} "), face);
+    app.hits.push((Rect { x: right - 3, y: level, width: 3, height: 1 }, Hit::Send));
+    let hint = "esc to stop";
+    if app.running() && !asking && used + columns(hint) + 3 <= app.draft_width {
+        put(buf, end - columns(hint) as u16, last, hint, theme::gray());
+    }
+
+    // The line under it: who answers, how hard, and how full the window is.
+    let snap = app.snap();
+    let (used, most) = (snap.context_used, snap.context_max);
+    let context = match (most > 0, fit.narrow) {
+        (false, _) => String::new(),
+        (_, true) => format!("{}%", used * 100 / most),
+        _ => format!("{}/{}", whole(used), whole(most)),
+    };
+    let end = end - columns(&context) as u16;
+    put(buf, end, y, &context, if most > 0 && used * 100 > most * 85 { theme::amber() } else { theme::gray() });
+    let mut hits = Vec::new();
+    if !snap.model.is_empty() {
+        let (mark, colour) = theme::provider(&snap.provider);
+        put(buf, left, y, mark, colour);
+        let model = dots(&snap.model, end.saturating_sub(text + 1) as usize);
+        buf.set_string(text, y, &model, bold(theme::bright()));
+        let wide = columns(&model) as u16;
+        hits.push((Rect { x: left, y, width: wide + 2, height: 1 }, Hit::Model));
+        let effort = snap.effort.to_lowercase();
+        let (x, wide) = (text + wide + 1, columns(&effort) as u16);
+        if !fit.narrow && x + wide + 1 < end {
+            put(buf, x, y, &effort, theme::gray());
+            hits.push((Rect { x, y, width: wide, height: 1 }, Hit::Effort));
+        }
+    }
+    app.hits.extend(hits);
+    let col = (col as u16).min(app.draft_width as u16);
+    (!asking && app.opened.is_none()).then(|| Position::new(text + col, at.y + 1 + (row - first) as u16))
+}
+
+fn columns_of(app: &App, stretch: (usize, usize)) -> usize {
+    app.draft.runs(stretch).iter().map(|(text, _)| columns(text)).sum()
+}
+
+/// A window's size: `123k`, `1m`. A tenth of a thousand is noise here.
+fn whole(n: i64) -> String {
+    if (1_000..999_500).contains(&n) { format!("{}k", (n + 500) / 1_000) } else { steps::amount(n) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use cuacode::wire;
+    use cuacode_term::text::without_link;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use serde_json::{Value, json};
+
+    /// The screen as rows of text. With `SHOTS` set to a folder, every one of them is
+    /// also left there with its colours, for something to make a picture of.
+    fn seen(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, app)).unwrap();
+        let rows = term.backend().buffer().content.chunks(w as usize);
+        if let Some(folder) = std::env::var_os("SHOTS") {
+            let hex = |c: Color| if let Color::Rgb(r, g, b) = c { format!("#{r:02x}{g:02x}{b:02x}") } else { String::new() };
+            let cell = |c: &ratatui::buffer::Cell| {
+                let m = [Modifier::BOLD, Modifier::ITALIC, Modifier::UNDERLINED];
+                let bits: u8 = (0..3).filter(|&i| c.modifier.contains(m[i])).map(|i| 1 << i).sum();
+                json!([without_link(c.symbol()), hex(c.fg), hex(c.bg), bits])
+            };
+            let grid: Vec<Vec<Value>> = rows.clone().map(|row| row.iter().map(cell).collect()).collect();
+            let test = std::thread::current().name().unwrap_or("").rsplit("::").next().unwrap_or("").to_string();
+            static SHOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = SHOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!("{}-{n:03}-{w}x{h}.json", test.chars().take(24).collect::<String>());
+            std::fs::write(std::path::Path::new(&folder).join(name), json!(grid).to_string()).unwrap();
+        }
+        rows.map(|row| row.iter().map(|c| c.symbol()).collect::<String>().trim_end().to_string()).collect()
+    }
+
+    fn feed(app: &mut App, kind: &str, data: Value) {
+        let line = json!({ "type": kind, "id": "msg-1", "data": data }).to_string();
+        app.feed(wire::parse(&line).unwrap());
+    }
+
+    fn token(app: &mut App, state: &str, token: Value) {
+        feed(app, "token", json!({ "state": state, "status": "running", "token": token }));
+    }
+
+    fn call(app: &mut App, args: Value, result: Option<Value>) {
+        let name = if args.get("command").is_some() { "shell" } else { "file" };
+        token(app, "tool_calls", json!([{ "name": name, "args": args }]));
+        if let Some(result) = result {
+            feed(app, "token", json!({ "state": "tool_output", "status": "tooling", "token": name, "result": { "result": result } }));
+        }
+    }
+
+    /// A turn halfway through, on a screen that knows its model.
+    fn working() -> App {
+        let mut app = App::new(None);
+        app.still.model = "claude-opus-5-6".into();
+        app.still.provider = "anthropic".into();
+        app.still.effort = "high".into();
+        (app.still.context_used, app.still.context_max) = (123_000, 1_000_000);
+        app.log.say("Can you look at the codebase and tell me if the script is the most efficient, report all findings in a table.", Vec::new());
+        token(&mut app, "content", json!("Sure, let me take a look."));
+        call(&mut app, json!({ "action": "glob", "pattern": "*.sh" }), Some(json!({ "matches": ["a.sh", "b.sh"] })));
+        token(&mut app, "thinking", json!("I should read them."));
+        call(&mut app, json!({ "action": "read", "path": "hello.sh" }), Some(json!({ "content": "x" })));
+        call(&mut app, json!({ "command": "npm test" }), Some(json!({ "exit_code": 1, "output": "no" })));
+        app
+    }
+
+    #[test]
+    fn a_running_turn_says_what_it_is_doing_in_the_pill_and_not_in_the_chat() {
+        let mut app = working();
+        seen(&mut app, 100, 30);
+        token(&mut app, "thinking", json!("Okay, let me now run the next tools"));
+        app.pump();
+        let rows = seen(&mut app, 100, 30);
+        assert!(rows.iter().any(|r| r.contains("⠋ Thinking | 1s | 3 tools")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("  Okay, let me now run the next tools")));
+        assert!(rows.iter().any(|r| r.contains("esc to stop")));
+        call(&mut app, json!({ "action": "read", "path": "src/main.rs" }), None);
+        app.pump();
+        let rows = seen(&mut app, 100, 30);
+        assert!(rows.iter().any(|r| r.contains("Reading main.rs | ")), "{rows:#?}");
+        assert!(!rows.iter().any(|r| r.contains("Okay, let me now")), "a thought that ended is a step");
+        for (w, h) in [(160, 50), (80, 24), (50, 20), (30, 10), (20, 6), (5, 2)] {
+            seen(&mut app, w, h);
+        }
+        feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+        let rows = seen(&mut app, 100, 30);
+        assert!(rows.iter().any(|r| r.contains("│ 1s | 3 tools")), "{rows:#?}");
+        assert!(!rows.iter().any(|r| r.contains("Done in")), "the pill has it for now");
+        app.after = None;
+        assert!(seen(&mut app, 100, 30).iter().any(|r| r.contains("Done in 1s | 3 tools")));
+    }
+
+    /// Nothing to assert: a reply with one of everything in it, to be looked at.
+    #[test]
+    fn a_reply_with_one_of_everything() {
+        let mut app = working();
+        theme::install(false);
+        call(&mut app, json!({ "action": "edit", "path": "hello.sh" }), Some(json!({ "path": "hello.sh", "edits": 1, "added": 4, "removed": 2 })));
+        token(&mut app, "content", json!("## What I found\n\nThe script is **fine**. The two loops in `install.sh` can be one, and the [docs](https://example.com) agree.\n\n- `hello.sh` reads every file twice\n- the check for `$HOME` runs too late, after the first `cd`, so a missing folder is only noticed when the copy fails\n\n1. merge the loops\n2. move the check up\n\n```sh\nfor f in *.sh; do\n  bash -n \"$f\" || exit 1   # stop at the first bad one\ndone\n```\n\n| File | Problem | Fix |\n| --- | --- | --- |\n| hello.sh | reads every file twice, once to count the lines and once to copy them, which is most of the time it takes | one loop |\n| install.sh | late check | move it up |\n\n> Nothing here is urgent."));
+        feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+        app.after = None;
+        for (w, h) in [(100, 50), (180, 50)] {
+            seen(&mut app, w, h);
+        }
+        app.log.say("Great, do both.", Vec::new());
+        token(&mut app, "thinking", json!("I should start with the loops since they are the bigger change"));
+        app.pump();
+        seen(&mut app, 100, 50);
+        let mut idle = App::new(None);
+        idle.still = app.still.clone();
+        idle.still.context_used = 0;
+        for (label, hint) in [("Speed up the install script", "2h ago  tools"), ("Why does the build fail on Windows", "yesterday  cuacode-rs")] {
+            idle.recents.push(crate::menu::Item::new(label, hint, "id"));
+        }
+        for (w, h) in [(100, 34), (180, 50), (80, 24), (50, 20)] {
+            seen(&mut idle, w, h);
+        }
+    }
+
+    #[test]
+    fn an_approval_shows_the_command_and_both_answers_however_short_the_window() {
+        let mut app = working();
+        call(&mut app, json!({ "command": "rm -rf build/ && npm run build" }), None);
+        app.draft.set("and then check the");
+        let ask = json!({ "name": "shell", "args": { "command": "rm -rf build/ && npm run build" }, "note": "It deletes files outside git." });
+        feed(&mut app, "permission", ask);
+        assert!(app.prompt.is_none(), "not while someone may be typing");
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("◆ Needs your OK")));
+        app.prompt = app.pending.take();
+        for (w, h) in [(100, 40), (80, 24), (50, 20), (40, 12)] {
+            let rows = seen(&mut app, w, h).join("\n");
+            assert!(rows.contains("> allow"), "{w}x{h}\n{rows}");
+            assert!(rows.contains("  refuse"), "{w}x{h}\n{rows}");
+            assert!(rows.contains("$ rm -rf build/"), "{w}x{h}\n{rows}");
+        }
+    }
+
+    #[test]
+    fn a_slash_lists_commands_and_enter_runs_the_one_it_is_on() {
+        let mut app = working();
+        let all = json!({ "commands": [
+            { "name": "compact", "aliases": ["compress"], "description": "compact the conversation now, or set the size it compacts at" },
+            { "name": "context", "description": "how much of the window the conversation fills" },
+        ]});
+        feed(&mut app, "commands", all);
+        let press = |app: &mut App, code: KeyCode| app.key(code.into());
+        "/co".chars().for_each(|c| press(&mut app, KeyCode::Char(c)));
+        let rows = seen(&mut app, 100, 30);
+        for name in ["Compact (Compress)", "Context", "Config"] {
+            assert!(rows.iter().any(|r| r.contains(name)), "{name} {rows:#?}");
+        }
+        seen(&mut app, 60, 24);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.draft.is_empty());
+        let rows = seen(&mut app, 100, 30);
+        assert!(rows.iter().any(|r| r.contains("Settings  ")), "{rows:#?}");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.menu.is_none());
+        // Closed by hand it stays closed, until it is a different word.
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('c'));
+        assert!(app.menu.is_none());
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Char('/'));
+        assert!(app.menu.is_some());
+    }
+
+    fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
+        app.mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+    }
+
+    fn click(app: &mut App, column: u16, row: u16) {
+        mouse(app, MouseEventKind::Down(MouseButton::Left), column, row);
+        mouse(app, MouseEventKind::Up(MouseButton::Left), column, row);
+    }
+
+    #[test]
+    fn the_rail_jumps_to_a_message_and_new_text_leaves_the_reader_alone() {
+        for many in [3, 30, 300] {
+            let mut app = App::new(None);
+            for n in 0..many {
+                feed(&mut app, "token", json!({ "state": "user", "token": format!("question {n}") }));
+                token(&mut app, "content", json!(format!("answer {n}\n\nmore\n\nand more")));
+                feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+            }
+            app.after = None;
+            seen(&mut app, 100, 30);
+            let marks: Vec<Rect> = app.hits.iter().filter(|(_, h)| matches!(h, Hit::Rail(_))).map(|(r, _)| *r).collect();
+            assert_eq!(marks.len(), many.min(app.area.height as usize));
+            click(&mut app, marks[0].x, marks[0].y);
+            app.rested -= REST;
+            let rows = seen(&mut app, 100, 30);
+            assert!(rows[4].starts_with("    > question 0"), "{many}");
+            assert!(rows.iter().any(|r| r.contains("│ question 0")), "the preview {rows:#?}");
+            mouse(&mut app, MouseEventKind::Moved, 0, 0);
+            if app.place != Place::End {
+                token(&mut app, "content", json!("something new"));
+                let rows = seen(&mut app, 100, 30);
+                assert!(rows[4].starts_with("    > question 0"));
+                assert!(rows.iter().any(|r| r.contains("↓ new")));
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_opens_a_line_where_it_is_and_a_drag_copies() {
+        let mut app = working();
+        let rows = seen(&mut app, 100, 30);
+        let y = rows.iter().position(|r| r.contains("Searched for")).unwrap() as u16;
+        click(&mut app, 10, y);
+        let open = seen(&mut app, 100, 30);
+        assert_eq!(open[y as usize], rows[y as usize]);
+        assert!(open[y as usize + 1].contains("*.sh"), "{open:#?}");
+        click(&mut app, 10, y);
+        assert_eq!(seen(&mut app, 100, 30), rows);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 6, 4);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 12, 4);
+        assert_eq!(app.select.unwrap().text(&app.chat.lines), "Can you");
+    }
+
+    /// The target is 8 ms a frame in a release build, which this is not.
+    #[test]
+    #[ignore = "a measurement: cargo test --release -p cuacode-clovi -- --ignored --nocapture"]
+    fn a_long_chat_is_drawn_in_time() {
+        let mut app = App::new(None);
+        for n in 0..500 {
+            feed(&mut app, "token", json!({ "state": "user", "token": format!("question {n}") }));
+            token(&mut app, "thinking", json!("some thought"));
+            call(&mut app, json!({ "action": "read", "path": "hello.sh" }), Some(json!({ "content": "x" })));
+            token(&mut app, "content", json!("An answer with **bold** and `code`, long enough to be wrapped once or twice. ".repeat(4)));
+        }
+        let mut term = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        let from = Instant::now();
+        (0..50).for_each(|_| drop(term.draw(|f| draw(f, &mut app)).unwrap()));
+        println!("{} rows, {:?} a frame", app.log.rows.len(), from.elapsed() / 50);
+    }
+}

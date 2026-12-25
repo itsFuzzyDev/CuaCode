@@ -17,7 +17,7 @@ path = "src/bin/cuacode-doctor.rs"
 # and neither is built into it -- the terminal one must not link a GUI
 # framework, and a GUI must not link a terminal library.
 [workspace]
-members = ["fastrs", "quik", "term"]
+members = ["fastrs", "quik", "clovi", "term"]
 # Two trees live here and are local: the zeron checkout, and the viewport over it.
 # Neither is part of this repository, so neither is part of its workspace -- a
 # checkout without them has to resolve and build. Both are in .gitignore.
