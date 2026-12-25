@@ -195,8 +195,9 @@ pub fn probe_keys() -> io::Result<()> {
     // from the one this tool answers, and a terminal that claims yes can still
     // send something else for shift-enter. The bytes below are the truth.
     let claims = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
-    println!("claims keyboard enhancement: {claims}");
-    println!("press keys, ctrl-c to stop\n");
+    let does = if claims { "says" } else { "does not say" };
+    println!("This terminal {does} that it supports the extended keyboard protocol.");
+    println!("Press keys to see what they send. Press ctrl+c to stop.\n");
     enable_raw_mode()?;
     let result = loop {
         let mut buf = [0u8; 64];

@@ -74,7 +74,7 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Image, String> {
         return Err(format!("{name} is not a png, jpeg, gif or webp"));
     }
     if bytes.len() > MAX_IMAGE {
-        return Err(format!("{name} is {} - the limit is {}", size(bytes.len()), size(MAX_IMAGE)));
+        return Err(format!("{name} is too big at {}. The limit is {}.", size(bytes.len()), size(MAX_IMAGE)));
     }
     Ok(Image { name: name.to_string(), b64: base64(bytes) })
 }
@@ -88,7 +88,7 @@ pub fn read_file(path: &str) -> Result<Image, String> {
     }
     if meta.len() as usize > MAX_IMAGE {
         return Err(format!(
-            "{} is {} - the limit is {}",
+            "{} is too big at {}. The limit is {}.",
             path,
             size(meta.len() as usize),
             size(MAX_IMAGE)
@@ -115,7 +115,7 @@ pub fn clipboard() -> Result<Image, String> {
     let found = windows_clipboard();
     #[cfg(all(unix, not(target_os = "macos")))]
     let found = unix_clipboard();
-    found.ok_or_else(|| "no image on the clipboard".to_string())
+    found.ok_or_else(|| "There is no image on the clipboard".to_string())
 }
 
 /// AppleScript because the pasteboard is: `pbpaste` deals in text and has no

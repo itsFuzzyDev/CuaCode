@@ -257,19 +257,19 @@ pub fn load<A: Copy + PartialEq>(path: &Path, table: Table<A>) -> (Keymap<A>, Ve
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (map, said),
         Err(e) => {
-            said.push(format!("{}: {e}", path.display()));
+            said.push(format!("Could not read {}, so the default keys are used: {e}", path.display()));
             return (map, said);
         }
     };
     let parsed: serde_json::Value = match serde_json::from_str(&raw) {
         Ok(value) => value,
         Err(e) => {
-            said.push(format!("{}: {e}", path.display()));
+            said.push(format!("{} is not valid JSON, so the default keys are used: {e}", path.display()));
             return (map, said);
         }
     };
     let Some(rows) = parsed.as_object() else {
-        said.push(format!("{}: not an object of actions", path.display()));
+        said.push(format!("{} must be a JSON object, so the default keys are used", path.display()));
         return (map, said);
     };
     // What this file has already claimed. The defaults are not in here: taking a
@@ -279,7 +279,7 @@ pub fn load<A: Copy + PartialEq>(path: &Path, table: Table<A>) -> (Keymap<A>, Ve
     let mut claimed: Vec<(Chord, &str)> = Vec::new();
     for (name, value) in rows {
         let Some(action) = table.iter().find(|row| row.1 == name).map(|row| row.0) else {
-            said.push(format!("{}: no action called `{name}`", path.display()));
+            said.push(format!("In {}, `{name}` is not the name of an action, so it was skipped.", path.display()));
             continue;
         };
         let spellings: Option<Vec<&str>> = match value {
@@ -288,7 +288,7 @@ pub fn load<A: Copy + PartialEq>(path: &Path, table: Table<A>) -> (Keymap<A>, Ve
             _ => None,
         };
         let Some(spellings) = spellings else {
-            said.push(format!("{}: `{name}` is not a chord or a list of chords", path.display()));
+            said.push(format!("In {}, `{name}` must be a key such as ctrl+t, or a list of keys. It was not changed.", path.display()));
             continue;
         };
         let mut chords = Vec::new();
@@ -297,21 +297,21 @@ pub fn load<A: Copy + PartialEq>(path: &Path, table: Table<A>) -> (Keymap<A>, Ve
             match parse(text) {
                 Ok(chord) => chords.push(chord),
                 Err(text) => {
-                    said.push(format!("{}: cannot read `{text}`", path.display()));
+                    said.push(format!("In {}, `{text}` is not a key, so `{name}` was not changed.", path.display()));
                     refused = true;
                 }
             }
         }
         if chords.is_empty() {
             if !refused {
-                said.push(format!("{}: `{name}` is bound to nothing", path.display()));
+                said.push(format!("In {}, `{name}` has no key, so it was not changed.", path.display()));
             }
             continue;
         }
         for chord in &chords {
             if let Some((_, other)) = claimed.iter().find(|(taken, _)| taken == chord) {
                 said.push(format!(
-                    "{}: `{chord}` is bound to both `{other}` and `{name}`",
+                    "In {}, `{chord}` is set for both `{other}` and `{name}`. Only `{other}` was changed.",
                     path.display()
                 ));
                 refused = true;

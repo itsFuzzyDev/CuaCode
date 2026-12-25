@@ -61,8 +61,10 @@ There are four groups:
 
 - **a turn** — `chat`, plus `cancel`, `background`, `permission.mode`.
 - **the conversation** — `session.*`, `project.*`.
-- **settings** — `provider.*`, `model.list`, `vision.use`.
-- **the menus** — `command.list`, `skill.list`, `fs.list`, `dir.list`,
+- **settings** — `provider.*`, `model.list`, `vision.use`, and `helper.list` /
+  `helper.use`: which model looks at images, names steps, compacts and approves.
+  `helper.use` takes `role`, `name` (the provider, blank for nobody) and `model`.
+- **the menus** — `command.list`, `skill.list`, `fs.list`, `fs.find`, `dir.list`,
   `provider.list`, `session.list`, `tool.detail`, `context.report`,
   `usage.report`. These are `direct`: the loop is inside a turn for its whole
   length, so anything a person needs to draw *during* one is answered on the
@@ -102,25 +104,32 @@ Send `chat`. What comes back, in this order:
    - `{"state":"notice"}` — a `/command`'s answer, or a runtime block put in
      front of the model. `token` is the text.
    - `{"state":"user"}` — only on a replay, never on a live turn: the client
-     drew the user's own line when it sent it.
+     drew the user's own line when it sent it. `mid` is set on one that was sent
+     while the turn before it was still running.
+   - `{"state":"turn_end"}` — only on a replay, after each turn: `secs`, `tokens`
+     and `how` (`done`, `cancelled`, `error`, `max_rounds`, `deadline`). `how` is empty for a
+     chat written before endings were, and a figure that is not known is absent.
    - `{"state":"thinking"}`, `{"state":"content"}` — `token` is the text, and
      consecutive ones append. `thinking` is what the model reasoned, when the
-     provider reports it.
+     provider reports it, with `secs` on a replay.
    - `{"state":"tool_calls"}` — `token` is an array, in the provider's own
      dialect. Do not parse it; it is for drawing.
    - `{"state":"tool_output"}` — `token` is the tool's name, `index` is the
      ordinal of the call in this conversation (what `tool.detail` takes), and
      `result` is what a row says about it. The full result is in the
-     conversation, not on the wire: a tool declares its own `brief`.
+     conversation, not on the wire: a tool declares its own `brief`. An edit says
+     how many lines it `added` and `removed`.
    - `{"state":"background"}` — a call moved to a job. `token` is the job id.
    - `{"state":"peer"}` / `{"state":"peer_waiting"}` — another agent spoke,
      or a message is queued behind the round in flight.
    - `{"state":"step_name"}` — the worker's small model named a step of the run.
 3. `status` events, alongside:
    - `{"state":"usage"}` — the round's counts. Absent counters stay absent.
-   - `{"state":"rate"}` — a live estimate while the model is generating.
+   - `{"state":"rate"}` — a live estimate while the model is generating, with
+     `thinking_tokens` and `reply_tokens` so far.
    - `{"state":"retry"}` — the request failed transiently and is being retried.
    - `{"state":"compacting"}` — the conversation is being compacted, `stage` is `start` or `done`.
+     `start` can come twice for one compaction; `done` ends it.
    - `{"state":"session_title"}` — the conversation was named or renamed.
 4. Exactly one terminator:
    - `{"state":"done"}` — the model finished. `msg_count` is the history length.

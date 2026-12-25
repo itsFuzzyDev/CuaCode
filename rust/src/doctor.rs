@@ -64,22 +64,22 @@ pub fn run(args: &[String]) -> i32 {
             );
         }
         None => println!(
-            "{:<8} not inside a checkout, so updates cannot be asked for",
+            "{:<8} not in a CuaCode checkout, so it cannot check for updates",
             "tree"
         ),
     }
     match version::check() {
         News::Behind(n) => println!(
-            "{:<8} behind {n} {} - run cuacode doctor --upgrade",
+            "{:<8} {n} {} available. Run cuacode doctor --upgrade to install.",
             "updates",
             if n == 1 { "update" } else { "updates" }
         ),
-        News::Current => println!("{:<8} up to date with origin", "updates"),
-        News::Unknown(why) => println!("{:<8} cannot say: {why}", "updates"),
+        News::Current => println!("{:<8} up to date", "updates"),
+        News::Unknown(why) => println!("{:<8} could not check: {why}", "updates"),
     }
     match worker::worker_path() {
         Ok(path) => println!(
-            "{:<8} {} via {}",
+            "{:<8} {} ({})",
             "worker",
             path.display(),
             worker::python(&path)
@@ -104,7 +104,7 @@ pub fn run(args: &[String]) -> i32 {
     if let Err(code) = rebuild(&root) {
         return code;
     }
-    println!("\ndone - restart the app to run the new build");
+    println!("\nDone. Restart CuaCode to use the new build.");
     0
 }
 
@@ -133,9 +133,9 @@ fn print_help() {
          \n\
          Usage: cuacode doctor [--upgrade]\n\
          \n\
-         Print the build, checkout, update, worker, and state-root report.\n\
-         --upgrade fast-forwards the remote's default branch and rebuilds the\n\
-         frontends.\n\
+         Shows which build this is, whether updates are available, and where\n\
+         CuaCode keeps its files.\n\
+         --upgrade downloads the latest version and rebuilds the apps.\n\
          -h, --help shows this help."
     );
 }
@@ -219,6 +219,13 @@ fn rebuild_windows(root: &Path) -> Result<(), i32> {
         dev_cmd.as_deref(),
         &rust,
         &["--release", "-p", "cuacode-quik", "--bin", "quik"],
+        None,
+    )?;
+    cargo_build(
+        &cargo,
+        dev_cmd.as_deref(),
+        &rust,
+        &["--release", "-p", "cuacode-clovi", "--bin", "clovi"],
         None,
     )?;
     cargo_build(
@@ -412,7 +419,7 @@ fn report_status(
     match result {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => {
-            eprintln!("cuacode: {program} exited {status}, stopping here");
+            eprintln!("cuacode: {program} failed ({status}), so the upgrade stopped. Fix the error above and run it again.");
             Err(1)
         }
         Err(e) => {

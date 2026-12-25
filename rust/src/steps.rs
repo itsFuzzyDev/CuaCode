@@ -740,8 +740,8 @@ mod tests {
         assert_eq!(c.lines()[1], ["> go", "no such session", "gone"]);
     }
 
-    /// A reopened conversation is whole turns with no clock: what nobody measured is
-    /// not given a number.
+    /// A reopened conversation is whole turns, with the figures its records had and no
+    /// others. This one is from before a turn wrote down how it ended.
     #[test]
     fn a_replay_has_turns_and_no_invented_times() {
         let mut log = Transcript::default();
@@ -750,7 +750,11 @@ mod tests {
         }
         let turns = turns(&log);
         assert_eq!(turns.iter().filter(|t| t.user.is_some()).count(), 11);
-        assert!(turns.iter().all(|t| end_line(t).is_none()));
+        for turn in turns.iter().filter(|t| t.user.is_some()) {
+            let end = turn.end.unwrap();
+            assert!(end.how == How::Unknown && end.secs.is_some() && end.tokens.is_some());
+            assert!(end_line(turn).unwrap().starts_with(|c: char| c.is_ascii_digit()));
+        }
         let steps = || turns.iter().flat_map(|t| &t.blocks).filter_map(|b| match b {
             Block::Steps(s) => Some(s),
             _ => None,
@@ -761,6 +765,21 @@ mod tests {
         // And a message sent into it afterwards is a turn, not a line in the last one.
         log.say("next", Vec::new());
         assert!(!log.said_mid_turn(log.rows.len() - 1));
+    }
+
+    #[test]
+    fn a_reopened_turn_keeps_its_ending_its_thought_and_what_was_typed_into_it() {
+        let mut c = Chat::new();
+        c.send("token", "l", json!({"state": "user", "token": "go"}));
+        c.send("token", "l", json!({"state": "thinking", "token": "hm", "secs": 4.0}));
+        c.send("token", "l", json!({"state": "user", "token": "left", "mid": true}));
+        c.send("token", "l", json!({"state": "content", "token": "Fine."}));
+        c.send("token", "l", json!({"state": "turn_end", "how": "cancelled", "secs": 9.0, "tokens": 42}));
+        c.send("token", "l", json!({"state": "user", "token": "again"}));
+        c.send("token", "l", json!({"state": "turn_end", "how": "error"}));
+        assert_eq!(c.lines(), [vec!["> go", "Thought for 4s", "> left", "Fine."], vec!["> again"]]);
+        let ends: Vec<_> = turns(&c.0).iter().map(end_line).collect();
+        assert_eq!(ends, [Some("Stopped after 9s | 42 tokens".into()), Some("Failed".into())]);
     }
 
     #[test]

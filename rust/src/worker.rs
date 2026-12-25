@@ -137,7 +137,7 @@ pub fn worker_path() -> Result<PathBuf, String> {
             }
         }
     }
-    Err("main.py not found above cwd or executable (set CUACODE_WORKER)".into())
+    Err("Could not find CuaCode's main.py. Run this from the CuaCode folder, or set CUACODE_WORKER to its path.".into())
 }
 
 /// The interpreter to run the worker with: `$CUACODE_PYTHON`, then a venv
@@ -169,7 +169,7 @@ pub fn python(worker: &Path) -> Result<PathBuf, String> {
             return Ok(p);
         }
     }
-    Err("no python interpreter found on PATH (set CUACODE_PYTHON)".into())
+    Err("Could not find Python. Install it, or set CUACODE_PYTHON to its path.".into())
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -228,7 +228,7 @@ impl Worker {
             .stderr(Stdio::piped());
 
         let mut child = cmd.spawn().map_err(|e| {
-            format!("start {}: {e}", target.name())
+            format!("CuaCode could not start on {}: {e}", target.name())
         })?;
         let stdin = child.stdin.take().ok_or("no stdin pipe")?;
         let stdout = child.stdout.take().ok_or("no stdout pipe")?;
@@ -433,7 +433,7 @@ fn read_hosted(stdout: impl Read + Send + 'static, tx: Sender<Event>, closing: A
         }
         if !closing.load(Ordering::SeqCst) {
             let _ = tx.send(wire::worker_exit(&format!(
-                "lost the connection to {name}; the worker there is still running, ctrl-g to come back"
+                "Lost the connection to {name}. CuaCode is still running there. Press ctrl+g to reconnect."
             )));
         }
     });
@@ -450,7 +450,7 @@ fn read_stdout(stdout: impl Read + Send + 'static, tx: Sender<Event>, closing: A
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(e) => {
-                    let _ = tx.send(wire::worker_exit(&format!("reading worker output: {e}")));
+                    let _ = tx.send(wire::worker_exit(&format!("Lost contact with the worker: {e}. Restart CuaCode to continue.")));
                     return;
                 }
             }
@@ -463,14 +463,14 @@ fn read_stdout(stdout: impl Read + Send + 'static, tx: Sender<Event>, closing: A
                 // Saying so beats the silent stop a byte-scanner would give:
                 // over the limit, the rest of this line is not recoverable.
                 let _ = tx.send(wire::worker_exit(&format!(
-                    "worker sent a line over {} bytes", MAX_LINE)));
+                    "The worker sent a message over {} MB, which is too big to read. Restart CuaCode to continue.", MAX_LINE >> 20)));
                 break;
             }
             // A malformed line becomes an error event rather than a gap in the
             // stream: a frontend drawing worker errors draws this one too.
             let ev = match wire::parse(line) {
                 Ok(ev) => ev,
-                Err(e) => wire::worker_exit(&format!("worker sent a line that is not JSON: {e}")),
+                Err(e) => wire::worker_exit(&format!("The worker sent a message CuaCode could not read: {e}")),
             };
             if tx.send(ev).is_err() {
                 break; // nobody is listening; the UI is gone
@@ -481,7 +481,7 @@ fn read_stdout(stdout: impl Read + Send + 'static, tx: Sender<Event>, closing: A
         // safe point to reap the process.
         if !closing.load(Ordering::SeqCst) {
             let tail = String::from_utf8_lossy(&errors.lock().unwrap()).trim().to_string();
-            let mut msg = format!("worker exited (pid {pid})");
+            let mut msg = format!("The worker stopped unexpectedly (process {pid}). Restart CuaCode to continue.");
             if !tail.is_empty() {
                 msg.push('\n');
                 msg.push_str(&tail);
