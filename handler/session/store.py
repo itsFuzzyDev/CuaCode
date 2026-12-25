@@ -89,15 +89,59 @@ def write_jsonl(p: Path, records: list[dict]):
     # conversation intact instead of a half-written one.
     os.replace(tmp, p)
 
-def list_sessions() -> list[dict]:
+def is_scheduled(meta: dict) -> bool:
+    """Was this conversation started by a scheduled job rather than a person?
+
+    Two markers, because the runs already on disk only have one: the worker
+    records frontend "cuacode-schedule" whenever the scheduler starts it, and
+    runs from now on also carry `scheduled: <job name>`.
+    """
+    return bool(meta.get("scheduled")) or meta.get("frontend") == "cuacode-schedule"
+
+def list_sessions(include_scheduled: bool = True) -> list[dict]:
     """Meta only, newest first. Never reads messages.jsonl: a listing must not
-    pay for megabytes of screenshot history."""
+    pay for megabytes of screenshot history.
+
+    include_scheduled=False leaves out the conversations a scheduled job made.
+    They stay on disk and stay resumable; the picker just is not the place a
+    job that fires every few minutes gets to bury the user's own list.
+    """
     out = []
     for d in sorted(sessions_root().iterdir(), reverse=True):
         if not d.is_dir(): continue
         meta = read_json(d / "meta.json")
-        if meta: out.append(meta)
+        if not meta: continue
+        if is_scheduled(meta) and not include_scheduled: continue
+        out.append(meta)
     return out
+
+def scheduled_visible() -> bool:
+    """Whether this listing should include job conversations.
+
+    Off by default. CUACODE_SESSIONS_ALL=1 puts them back, and `cuacode schedule
+    sessions` prints them with their ids, so any one can be opened again.
+    """
+    return os.environ.get("CUACODE_SESSIONS_ALL", "").strip().lower() not in (
+        "", "0", "no", "false", "off")
+
+def mark_scheduled(sid: str, job: str, run: str = "") -> bool:
+    """Record that a scheduled job, not a person, started this conversation.
+
+    The scheduler calls this after the worker has exited, because commit()
+    rewrites meta.json from the worker's own copy and would drop a field added
+    while it was alive. Missing meta is not an error: a run can end before its
+    session was ever written.
+    """
+    try:
+        p = sessions_root() / safe_id(sid) / "meta.json"
+    except ValueError:
+        return False
+    meta = read_json(p)
+    if not meta: return False
+    meta["scheduled"] = job
+    if run: meta["scheduled_run"] = run
+    write_json(p, meta)
+    return True
 
 # ---- projects ----
 # A project is a directory the user said matters, not any directory a session happened to start in; every session stays findable through the palette.

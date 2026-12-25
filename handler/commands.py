@@ -269,7 +269,8 @@ def _providers_payload() -> dict:
 
 
 def _sessions(w, env):
-    w.ipc.reply(env, "sessions", {"sessions": store.list_sessions(), "active": w.sess.id})
+    w.ipc.reply(env, "sessions", {"sessions": store.list_sessions(
+        include_scheduled=store.scheduled_visible()), "active": w.sess.id})
 
 
 # ---- projects: directories the user promoted, persisted in projects.json ----
@@ -438,7 +439,8 @@ def _session_pin(w, env):
     on = bool(env.data.get("on", True))
     if sid == w.sess.id: w.sess.set_pinned(on)
     else: store.pin_session(sid, on)
-    w.ipc.reply(env, "sessions", {"sessions": store.list_sessions(), "active": w.sess.id})
+    w.ipc.reply(env, "sessions", {"sessions": store.list_sessions(
+        include_scheduled=store.scheduled_visible()), "active": w.sess.id})
 
 
 def _session_rename(w, env):
