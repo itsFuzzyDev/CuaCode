@@ -3,7 +3,7 @@
 # dependencies, binaries.
 #
 #   ./install.sh               everything
-#   ./install.sh --no-build    python side only (skip Go)
+#   ./install.sh --no-build    set up Python only, without building the apps
 #   ./install.sh --no-venv     install deps into the interpreter as found
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -70,7 +70,7 @@ say "installing dependencies"
 # at all. Better to say so here than to leave that for the first launch.
 say "checking the worker imports"
 "$python" -c 'import openai, anthropic, mss, PIL, yaml, httpx' \
-    || die "dependencies installed but do not import -- try deleting ./$VENV and running this again"
+    || die "The dependencies were installed but do not load. Delete ./$VENV and run this again."
 
 # --- frontends ---------------------------------------------------------------
 if [ "$build" -eq 1 ]; then
@@ -80,8 +80,8 @@ if [ "$build" -eq 1 ]; then
         # not a reason to leave somebody with no terminal frontend.
         ./build.sh --keep-going || warn "some frontends did not build (see above)"
     else
-        warn "cargo not found, skipping the build -- get it from https://rustup.rs/"
-        warn "you can still run nothing until it is installed"
+        warn "Cargo is not installed, so the CuaCode apps were not built."
+        warn "Install it from https://rustup.rs/, then run ./build.sh."
         build=0
     fi
 fi
@@ -114,10 +114,10 @@ SHIM
     chmod +x "$BIN_DIR/cuacode"
     case ":$PATH:" in
         *":$BIN_DIR:"*) ;;
-        *) warn "$BIN_DIR is not on PATH -- add it to your shell rc, or set CUACODE_BIN to a directory that is" ;;
+        *) warn "$BIN_DIR is not on your PATH. Add it in your shell's startup file, or set CUACODE_BIN to a folder that is on it and run this again." ;;
     esac
 else
-    warn "could not write to $BIN_DIR, so there is no cuacode command -- set CUACODE_BIN to somewhere writable"
+    warn "Could not write to $BIN_DIR, so the cuacode command was not installed. Set CUACODE_BIN to a folder you can write to and run this again."
 fi
 
 # --- done --------------------------------------------------------------------

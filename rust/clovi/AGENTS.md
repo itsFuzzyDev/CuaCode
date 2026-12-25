@@ -1,0 +1,72 @@
+# Clovi
+
+One chat in a terminal, over the same worker as quik. `rust/AGENTS.md` governs the
+tree; this file governs `rust/clovi/` and wins where the two disagree.
+
+It exists because the design breaks quik's rules on purpose: round corners, a bordered
+pill, amber, real icons. Do not "fix" them back, and do not carry them into quik.
+The mockups are written out in `docs/clovi-plan.md`.
+
+## The screen
+
+1. **The chat is the past and the pill is the present.** Anything still going on is
+   said in the pill and nowhere else. When it is over it is a line in the chat.
+2. **Work is one gray line.** `Searched for files, thought for 3s, read 6 files`. A
+   click opens it. `cuacode::steps` groups the rows and owns every word for a call, so
+   a word is changed there and never here.
+3. **Grays carry it.** White is for what matters most. Amber means it is yours to act
+   on. Green and red are what changed and what broke. The only blue is a provider's own
+   mark. Every colour is in `theme.rs`.
+4. **Only the pill's spinner moves.** No fading, no shimmer, no animated text.
+5. **Borders are for the message, the pill, a panel that needs an answer and the
+   preview beside the rail.** Lists, help and settings have none.
+6. **Nothing is made up.** A time, a count or an ending the worker did not send is left
+   out. An estimate has a `~`.
+7. **Nothing that was typed is lost.** Not to a resize, a panel, an update or a failed
+   send.
+
+## Words
+
+- Plain sentences that say what happened and what to do next. Not `key: value - aside`.
+- Compaction is called compacting, everywhere a person or a model reads it.
+- The header's update wording is the mockup's, so leave it.
+- No tests on wording, only on what decides it.
+
+## Files
+
+- `main.rs` - flags, the terminal, the loop, and starting again after an update.
+- `app.rs` - everything the screen knows, and what a key, a click or an event does.
+- `draw.rs` - one frame. A clickable thing records its place as it is drawn, in
+  `Hit`, and the mouse looks there. There is no second copy of the layout.
+- `chat.rs`, `blocks.rs` - the turns as lines at a width.
+- `composer.rs` - the message: characters and chips, the caret, wrapping.
+- `menu.rs` - the lists, how they are ordered, and the settings.
+- `pill.rs`, `rail.rs`, `copy.rs`, `icons.rs`, `theme.rs`, `keys.rs` - one each.
+- `update.rs` - building the next version and putting it in place.
+
+Wrapping, markdown, key parsing and the permission panel's text are in `rust/term`.
+
+## Rules that differ from the tree's
+
+- **Enter on a command runs it.** The tree says a menu writes text. Here enter fills in
+  the line and sends it, and the worker still parses it. In the middle of a sentence it
+  only completes the name.
+- **A command typed during a turn is held** and sent when the turn ends, because the
+  worker does not look for commands in a running turn.
+- **The keys file is `~/.cuacode/clovi-keys.json`**, not quik's.
+
+## The updater
+
+- Never test it on a checkout somebody uses. Clone one, commit to its origin, and set
+  `CUACODE_HOME`.
+- Nothing in the checkout moves until the new version has been built in
+  `rust/target/next` and has run once. Then it is a fast-forward or nothing.
+- The log is kept only while there is a failure to explain. `/doctor` shows the reason.
+
+## Checking a change
+
+    cargo test -p cuacode-clovi
+    ./run.sh clovi --frame 100x40 --fixture rust/fixtures/replay.jsonl
+
+`--frame` prints one frame and needs no terminal. Icons need a terminal that speaks the
+kitty graphics protocol, and every other one gets characters instead: look at both.

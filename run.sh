@@ -46,7 +46,7 @@ rust_bin_dir() {
 # manifests below, so a crate added later is offered without an edit here; the
 # ones named above them get a sentence, and anything else is described by the
 # crate it came from rather than by a guess.
-SAID=$'quik\tchat in a terminal, which is what a bare `cuacode` runs\ncuacode\tchat in a window\nfastrs\tthe terminal frontend quik replaced\ndoctor\twhat this build is, and how far behind origin it is\nschedule\trun agents on a clock or from a webhook\n--usage\twhat your conversations have cost\n--list\tthis list'
+SAID=$'quik\tchat in the terminal (the default)\nclovi\tthe new terminal chat\ncuacode\tchat in a window\nfastrs\tthe older terminal chat\ndoctor\tshow this version and check for updates\nschedule\trun agents on a schedule or from a webhook\n--usage\tshow how many tokens your chats have used\n--list\tshow this list'
 
 commands() {
     printf '%s\n' "$SAID"
@@ -66,9 +66,9 @@ commands() {
 [ $# -eq 0 ] && set -- quik
 
 if [ "$1" = "--list" ] || [ "$1" = "list" ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
-    echo "usage: cuacode                 a conversation in the terminal"
-    echo "       cuacode <name> [args...]  one of these, and the rest goes to it"
-    echo "       cuacode <name> --resume   carry on with an earlier conversation"
+    echo "usage: cuacode                   start a chat in the terminal"
+    echo "       cuacode <name> [args...]  run one of the commands below"
+    echo "       cuacode <name> --resume   continue an earlier chat"
     echo
     commands | awk -F'\t' '{ printf "  %-9s  %s\n", $1, $2 }'
     exit 0
@@ -102,8 +102,8 @@ if [ -n "${CUACODE_WORKER:-}" ] && [ "${CUACODE_WORKER:-}" != "$PWD/main.py" ]; 
     # that was itself started inside another checkout -- and a silent trap in
     # a tree whose whole point is its own Python side. Say it rather than
     # quietly driving somebody else's worker.
-    echo "note: driving the worker at $CUACODE_WORKER, not this checkout's." >&2
-    echo "      unset CUACODE_WORKER to use $PWD/main.py" >&2
+    echo "Warning: CUACODE_WORKER is set, so this runs $CUACODE_WORKER instead of this checkout's own worker." >&2
+    echo "Run 'unset CUACODE_WORKER' first to use $PWD/main.py." >&2
 fi
 export CUACODE_WORKER="${CUACODE_WORKER:-$PWD/main.py}"
 
