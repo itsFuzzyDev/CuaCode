@@ -78,16 +78,17 @@ pub fn code() -> Color {
     tone((0xe3, 0xc9, 0x9a))
 }
 
-/// The mark in front of the model's name: a shape near the provider's own, in its
-/// colour. One this does not know is a gray dot rather than a guess.
-pub fn provider(name: &str) -> (&'static str, Color) {
+/// The dot that stands for a provider where its own mark cannot be drawn. One this does
+/// not know is gray rather than a guess.
+pub fn provider(name: &str) -> Color {
     match name {
-        "anthropic" => ("\u{273b}", tone((0xe0, 0x7f, 0x5f))),
-        "openai" => ("\u{25c9}", tone((0x74, 0xc0, 0xa8))),
-        "gemini" | "google" => ("\u{2726}", tone((0x8a, 0xb4, 0xf8))),
-        "deepseek" => ("\u{25c6}", tone((0x7a, 0x94, 0xff))),
-        "ollama" => ("●", text()),
-        _ => ("●", gray()),
+        "anthropic" => tone((0xd9, 0x77, 0x57)),
+        "openai" => tone((0x74, 0xc0, 0xa8)),
+        "gemini" | "google" => tone((0x8a, 0xb4, 0xf8)),
+        "deepseek" => tone((0x7a, 0x94, 0xff)),
+        "nvidia" => tone((0x76, 0xb9, 0x00)),
+        "ollama" => text(),
+        _ => gray(),
     }
 }
 

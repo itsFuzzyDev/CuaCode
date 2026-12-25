@@ -18,7 +18,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use crate::app::{App, Hit, Place, REST, SPIN_EVERY};
 use crate::chat::{Look, Part};
-use crate::menu::{Menu, ROWS};
+use crate::icons;
+use crate::menu::{Item, Kind, Menu, ROWS};
 use crate::pill::{self, Pill, dots};
 use crate::rail;
 use crate::theme;
@@ -89,7 +90,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         return None;
     }
     let across = fit.across;
-    app.draft_width = (across.width as usize).saturating_sub(11).max(1);
+    app.draft_width = (across.width as usize).saturating_sub(13).max(1);
     let rows = app.draft.rows(app.draft_width);
     let shown = rows.len().min(fit.text);
     let air = u16::from(fit.tall);
@@ -99,7 +100,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         *below -= height;
         Rect { y: *below, height, ..across }
     };
-    let message = take(&mut below, shown as u16 + 3 + air);
+    let message = take(&mut below, shown as u16 + 3);
     let pill_at = (!fit.tiny && app.pill().is_some()).then(|| take(&mut below, if fit.flat { 1 } else { 3 }));
     let top = if fit.header { 2 + air } else { 0 };
     // Whatever opens leaves the chat a few rows, so that what it is about can be seen.
@@ -110,9 +111,18 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     } else {
         None
     };
-    let list = app.menu.as_ref().filter(|_| panel.is_none()).map(|m| {
-        let rows = m.shown.len().clamp(1, ROWS) + usize::from(m.anchor.is_none());
-        take(&mut below, (rows as u16 + 2).min(room as u16))
+    let list = app.menu.as_mut().filter(|_| panel.is_none()).map(|m| {
+        let rows = m.shown.len().clamp(1, ROWS);
+        // A picker has a line across the top, its title and the keys, with air between
+        // where there is room. A list for a word being typed is only its rows.
+        let extra = match m.anchor {
+            Some(_) => 0,
+            None if room >= rows + 5 => 5,
+            None => 2,
+        };
+        let height = (rows + extra).min(room);
+        m.fit(height.saturating_sub(extra));
+        (take(&mut below, height as u16), extra)
     });
 
     // The last line of the chat keeps clear of whatever is under it.
@@ -136,8 +146,8 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     if let Some((at, panel)) = &panel {
         panel.draw(buf, *at, &mut app.hits);
     }
-    if let (Some(at), Some(menu)) = (list, &app.menu) {
-        menu_rows(buf, at, menu, area.width < 80, &mut app.hits);
+    if let (Some((at, extra)), Some(menu)) = (list, &app.menu) {
+        menu_rows(buf, at, menu, extra, area.width < 60, &mut app.hits);
     }
     if let Some(at) = pill_at {
         pill_row(buf, at, fit, app);
@@ -481,76 +491,84 @@ impl Panel {
 
 // ---- lists
 
-fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, names_only: bool, hits: &mut Vec<(Rect, Hit)>) {
-    if at.height < 3 {
+/// A list. Under a word being typed it is only its rows, in line with that word; a picker
+/// also says what it is choosing and which keys do it.
+fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: bool, hits: &mut Vec<(Rect, Hit)>) {
+    if at.height == 0 {
         return;
     }
-    boxed(buf, at, theme::line());
-    let mut inside = Rect { x: at.x + 1, y: at.y + 1, width: at.width - 2, height: at.height - 2 };
-    let edge = inside.x + 1;
-    let text = edge + PAD;
-    if menu.anchor.is_none() {
-        let title = format!("{}  ", menu.kind.title());
-        put(buf, edge, inside.y, &title, theme::gray());
-        put(buf, edge + columns(&title) as u16, inside.y, &format!("{}▏", menu.typed), theme::bright());
-        inside.y += 1;
-        inside.height -= 1;
+    Clear.render(at, buf);
+    buf.set_style(at, Style::new().bg(theme::page()));
+    let picker = menu.anchor.is_none();
+    let edge = at.x + PAD;
+    let room = at.width.saturating_sub(2 * PAD) as usize;
+    let mut rows = at;
+    if picker {
+        if extra > 2 {
+            let across = "─".repeat(at.width as usize);
+            put(buf, at.x, at.y, &across, theme::line());
+            rows.y += 3;
+            let keys = if menu.len() > menu.rows { "enter to choose, esc to close, type to search" } else { "enter to choose, esc to close" };
+            put(buf, edge, at.bottom() - 1, &dots(keys, room), theme::gray());
+        } else {
+            rows.y += 2.min(at.height);
+        }
+        rows.height = at.height.saturating_sub(extra as u16);
+        let title = if extra > 2 { at.y + 1 } else { at.y };
+        let end = buf.set_stringn(edge, title, menu.kind.title(), room, bold(theme::bright())).0;
+        if !menu.typed.is_empty() {
+            put(buf, end + 2, title, &format!("{}▏", menu.typed), theme::text());
+        }
+        // How far down a list that goes on this is.
+        if menu.shown.len() > menu.rows {
+            let said = format!("{} of {}", menu.at + 1, menu.shown.len());
+            put(buf, at.right() - PAD - columns(&said) as u16, title, &said, theme::gray());
+        }
     }
-    let shown: Vec<_> = (menu.top..menu.shown.len()).take(inside.height as usize).collect();
-    if shown.is_empty() {
+    if menu.shown.is_empty() {
         let said = match (menu.ready, menu.error.as_str()) {
             (_, why) if !why.is_empty() => why,
-            (true, _) => "no matches",
-            (false, _) => "loading...",
+            (true, _) => "No matches",
+            (false, _) => "Loading...",
         };
-        put(buf, text, inside.y, &dots(said, inside.width as usize - 4), theme::gray());
+        put(buf, edge, rows.y, &dots(said, room), theme::gray());
         return;
     }
-    // One width for the first column however far the list is scrolled, and only as much
-    // of the row as names need.
-    let hints = !names_only && (0..menu.shown.len()).any(|n| menu.item(n).is_some_and(|i| !i.hint.is_empty()));
-    let widest = (0..menu.shown.len()).filter_map(|n| menu.item(n)).map(|i| columns(&i.shown())).max().unwrap_or(0);
-    let first = if hints { widest.clamp(18, (inside.width as usize * 3 / 5).max(18)) } else { inside.width as usize - 5 };
-    let split = text + first as u16 + 3;
-    for (&n, y) in shown.iter().zip(inside.y..) {
+    // A picker points at its row. A provider has its mark in front of its name.
+    let text = edge + if picker { 2 } else { 0 };
+    let mark = if menu.kind == Kind::Providers { 3 } else { 0 };
+    let all = || (0..menu.shown.len()).filter_map(|n| menu.item(n));
+    // The other name of a command only matters once something is typed that could be it.
+    let named = |i: &Item| if menu.typed.is_empty() { i.label.clone() } else { i.shown() };
+    // One width for the first column however far the list is scrolled.
+    let widest = all().map(|i| columns(&named(i)) + if i.now { 2 } else { 0 }).max().unwrap_or(0);
+    let hints = !names_only && all().any(|i| !i.hint.is_empty());
+    let most = room.saturating_sub((text - edge) as usize + mark);
+    let first = if hints { widest.min(most * 3 / 5) } else { most };
+    let hint = text + (mark + first) as u16 + 3;
+    for (n, y) in (menu.top..menu.shown.len()).zip(rows.y..rows.bottom()) {
         let Some(item) = menu.item(n) else { continue };
-        let row = Rect { y, height: 1, ..inside };
-        if n == menu.at {
-            buf.set_style(row, Style::new().bg(theme::band()));
+        let on = n == menu.at;
+        if on && picker {
             put(buf, edge, y, ">", theme::bright());
         }
-        // What was typed is white, wherever in the name it is.
+        if mark > 0 {
+            icons::provider(buf, text, y, &item.value);
+        }
+        // The letters that were typed stand out, wherever in the name they are.
         let marks = &menu.shown[n].1;
-        let mut x = text;
-        for (k, c) in dots(&item.shown(), first).chars().enumerate() {
-            let on = marks.contains(&k) || (marks.is_empty() && n == menu.at);
-            let c = c.to_string();
-            put(buf, x, y, &c, if on { theme::bright() } else { theme::gray() });
-            x += columns(&c) as u16;
+        let mut x = text + mark as u16;
+        for (k, c) in dots(&named(item), first - if item.now { 2 } else { 0 }).chars().enumerate() {
+            let style = if on { bold(theme::bright()) } else { Style::new().fg(if marks.contains(&k) { theme::bright() } else { theme::soft() }) };
+            x = buf.set_stringn(x, y, c.to_string(), 2, style).0;
         }
         if item.now {
-            put(buf, x + 1, y, "●", theme::green());
+            put(buf, x + 1, y, "✔", theme::green());
         }
         if hints {
-            let room = (row.right() as usize).saturating_sub(split as usize + 2);
-            put(buf, split + 1, y, &dots(&item.hint, room), if n == menu.at { theme::bright() } else { theme::soft() });
+            put(buf, hint, y, &dots(&item.hint, (at.right() - PAD).saturating_sub(hint) as usize), if on { theme::text() } else { theme::gray() });
         }
-        hits.push((row, Hit::Row(n)));
-    }
-    // How far down a list that goes on this is.
-    if menu.shown.len() > shown.len() {
-        let said = format!(" {}/{} ", menu.at + 1, menu.shown.len());
-        put(buf, at.right() - PAD - columns(&said) as u16, inside.bottom(), &said, theme::gray());
-    }
-    if hints {
-        let line = Style::new().fg(theme::line());
-        for y in inside.y..inside.bottom() {
-            buf.set_string(split - 1, y, "│", line);
-        }
-        if menu.anchor.is_some() {
-            buf.set_string(split - 1, at.y, "┬", line);
-        }
-        buf.set_string(split - 1, inside.bottom(), "┴", line);
+        hits.push((Rect { y, height: 1, ..at }, Hit::Row(n)));
     }
 }
 
@@ -585,7 +603,8 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     let asking = app.prompt.is_some();
     boxed(buf, at, theme::line());
     let (left, right) = (at.x + PAD, at.right() - 2);
-    let text = left + PAD;
+    // The two icons are two cells, and a space.
+    let text = left + 3;
     let (row, col) = app.draft.at(rows);
     // The rows around the caret, once there are more than fit.
     let first = (row + 1).saturating_sub(shown).min(rows.len() - shown);
@@ -608,25 +627,25 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
         put_runs(buf, text, last, &runs);
         used = columns(said);
     }
-    put(buf, left, last, "+", theme::gray());
-    app.hits.push((Rect { x: left, y: last, width: 1, height: 1 }, Hit::Files));
+    icons::file(buf, left, last);
+    app.hits.push((Rect { x: left, y: last, width: 2, height: 1 }, Hit::Files));
 
     // White once there is something to send. With nothing to send and something running,
     // it is what stops that.
     let y = at.bottom() - 2;
     let square = app.draft.is_empty() && app.running();
-    let (ground, ink) = match (asking, square) {
-        (false, true) => (theme::band(), theme::bright()),
-        (false, false) if !app.draft.is_empty() => (theme::bright(), theme::page()),
-        _ => (theme::band(), theme::gray()),
-    };
-    let sign = if square { "■" } else { "↑" };
-    let face = Style::new().fg(ink).bg(ground).add_modifier(Modifier::BOLD);
-    let end = right - 5;
-    // Between the two rows it stands beside, where there is a row between them.
-    let level = if fit.tall { y - 1 } else { y };
-    buf.set_string(right - 3, level, format!(" {sign} "), face);
-    app.hits.push((Rect { x: right - 3, y: level, width: 3, height: 1 }, Hit::Send));
+    let ready = !app.draft.is_empty() && !asking;
+    let button = if square { "stop" } else if ready { "send" } else { "send-off" };
+    let (wide, high) = icons::BUTTON;
+    if let Some(icon) = icons::named(button) {
+        icons::put(buf, right - wide, last, icon, icons::BUTTON);
+    } else {
+        let (ground, ink) = if ready { (theme::bright(), theme::page()) } else { (theme::band(), if square { theme::bright() } else { theme::gray() }) };
+        let sign = if square { "■" } else { "↑" };
+        buf.set_string(right - 3, y, format!(" {sign} "), Style::new().fg(ink).bg(ground).add_modifier(Modifier::BOLD));
+    }
+    app.hits.push((Rect { x: right - wide, y: last, width: wide, height: high }, Hit::Send));
+    let end = right - wide - 2;
     let hint = "esc to stop";
     if app.running() && !asking && used + columns(hint) + 3 <= app.draft_width {
         put(buf, end - columns(hint) as u16, last, hint, theme::gray());
@@ -644,12 +663,11 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     put(buf, end, y, &context, if most > 0 && used * 100 > most * 85 { theme::amber() } else { theme::gray() });
     let mut hits = Vec::new();
     if !snap.model.is_empty() {
-        let (mark, colour) = theme::provider(&snap.provider);
-        put(buf, left, y, mark, colour);
+        icons::provider(buf, left, y, &snap.provider);
         let model = dots(&snap.model, end.saturating_sub(text + 1) as usize);
         buf.set_string(text, y, &model, bold(theme::bright()));
         let wide = columns(&model) as u16;
-        hits.push((Rect { x: left, y, width: wide + 2, height: 1 }, Hit::Model));
+        hits.push((Rect { x: left, y, width: wide + 3, height: 1 }, Hit::Model));
         let effort = snap.effort.to_lowercase();
         let (x, wide) = (text + wide + 1, columns(&effort) as u16);
         if !fit.narrow && x + wide + 1 < end {
@@ -812,14 +830,14 @@ mod tests {
     fn a_slash_lists_commands_and_enter_runs_the_one_it_is_on() {
         let mut app = working();
         let all = json!({ "commands": [
-            { "name": "compact", "aliases": ["compress"], "description": "compact the conversation now, or set the size it compacts at" },
-            { "name": "context", "description": "how much of the window the conversation fills" },
+            { "name": "compact", "aliases": ["compress"], "description": "Summarize the chat to free up context, or set when that happens" },
+            { "name": "context", "description": "Show what is filling the context window" },
         ]});
         feed(&mut app, "commands", all);
         let press = |app: &mut App, code: KeyCode| app.key(code.into());
         "/co".chars().for_each(|c| press(&mut app, KeyCode::Char(c)));
         let rows = seen(&mut app, 100, 30);
-        for name in ["Compact (Compress)", "Context", "Config"] {
+        for name in ["/compact (compress)", "/context", "/config"] {
             assert!(rows.iter().any(|r| r.contains(name)), "{name} {rows:#?}");
         }
         seen(&mut app, 60, 24);
@@ -828,7 +846,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert!(app.draft.is_empty());
         let rows = seen(&mut app, 100, 30);
-        assert!(rows.iter().any(|r| r.contains("Settings  ")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("enter to choose")), "{rows:#?}");
         press(&mut app, KeyCode::Esc);
         assert!(app.menu.is_none());
         // Closed by hand it stays closed, until it is a different word.

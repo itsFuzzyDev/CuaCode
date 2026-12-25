@@ -597,7 +597,10 @@ impl App {
         let Some(menu) = &mut self.menu else { return };
         let (action, fields) = match menu.kind {
             Kind::Commands => {
-                let items = menu::commands(&self.commands);
+                let mut items = menu::commands(&self.commands);
+                if let Some(sess) = &self.sess {
+                    menu::currently(&mut items, &sess.snap);
+                }
                 menu.fill(items, &self.recent);
                 return;
             }
@@ -637,8 +640,8 @@ impl App {
             Kind::Files => self.files = Some(items.clone()),
             // The worker's list of its chats is also where a chat's folder is read from.
             Kind::Sessions => {
-                // One without a title is known only by its id, which is nothing to choose by.
-                self.recents = items.iter().filter(|i| !i.now && i.label != i.value).cloned().collect();
+                // One without a title is nothing to choose by.
+                self.recents = items.iter().filter(|i| !i.now && i.label != menu::UNTITLED).cloned().collect();
                 if let Some(sess) = &mut self.sess {
                     sess.on_event(ev);
                 }

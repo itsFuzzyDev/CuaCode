@@ -1,0 +1,20 @@
+// The PNGs beside this are made from Lobe Icons (MIT) and Lucide (ISC). See README.md.
+const { Resvg } = require('@resvg/resvg-js'), fs = require('fs')
+const [, , lobe, lucide, out] = process.argv
+const body = f => { const s = fs.readFileSync(f, 'utf8').replace(/<!--.*?-->/gs, ''); return [s.match(/viewBox="([^"]+)"/)[1], s.replace(/^[^]*?<svg[^>]*>/, '').replace(/<\/svg>\s*$/, '').replace(/<title>.*?<\/title>/, '')] }
+const save = (name, size, svg) => fs.writeFileSync(`${out}/${name}.png`, new Resvg(svg, { fitTo: { mode: 'width', value: size } }).render().asPng())
+// Two cells by one row is about square. The mark keeps to the left of it, and what is
+// left on the right is the space before the text.
+const mark = (name, file, colour, attrs = 'fill="currentColor" fill-rule="evenodd"') => {
+  const [box, inner] = body(file)
+  save(name, 64, `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64" color="${colour}"><svg x="1" y="6" width="52" height="52" viewBox="${box}" ${attrs}>${inner}</svg></svg>`)
+}
+const logos = { anthropic: 'claude-color', openai: 'openai', gemini: 'gemini-color', deepseek: 'deepseek-color', ollama: 'ollama', openrouter: 'openrouter', nvidia: 'nvidia-color', together: 'together-color', mistral: 'mistral-color', groq: 'groq', xai: 'grok' }
+for (const [name, file] of Object.entries(logos)) mark(name, `${lobe}/${file}.svg`, '#f4f4f4')
+const stroke = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
+mark('file', `${lucide}/file.svg`, '#929292', stroke)
+const button = (name, ground, inner) => save(name, 128, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29" fill="${ground}"/>${inner}</svg>`)
+const arrow = c => `<g transform="translate(14 14) scale(1.5)" fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${body(`${lucide}/arrow-up.svg`)[1]}</g>`
+button('send-off', '#333333', arrow('#929292'))
+button('send', '#ffffff', arrow('#1c1c1c'))
+button('stop', '#333333', '<rect x="23" y="23" width="18" height="18" rx="3" fill="#ffffff"/>')

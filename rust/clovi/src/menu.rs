@@ -35,17 +35,17 @@ impl Kind {
         }
     }
 
-    /// What a picker is choosing, in front of what is typed at it.
+    /// What a picker is for, at the top of it.
     pub fn title(self) -> &'static str {
         match self {
             Kind::Commands | Kind::Skills | Kind::Files => "",
-            Kind::Dirs => "Folder",
-            Kind::Providers => "Provider",
-            Kind::Models => "Model",
-            Kind::Efforts => "Effort",
-            Kind::Sessions => "Resume",
+            Kind::Dirs => "Choose a folder",
+            Kind::Providers => "Choose a provider",
+            Kind::Models => "Choose a model",
+            Kind::Efforts => "Choose an effort",
+            Kind::Sessions => "Resume a chat",
             Kind::Permissions => "Permissions",
-            Kind::Hosts => "Machine",
+            Kind::Hosts => "Choose a machine",
             Kind::Config => "Settings",
         }
     }
@@ -85,7 +85,7 @@ impl Item {
         self
     }
 
-    /// The name as it is drawn: `Compact (Compress)`.
+    /// The name as it is drawn: `/compact (compress)`.
     pub fn shown(&self) -> String {
         if self.alias.is_empty() { self.label.clone() } else { format!("{} ({})", self.label, self.alias) }
     }
@@ -101,6 +101,8 @@ pub struct Menu {
     pub shown: Vec<(usize, Vec<usize>)>,
     pub at: usize,
     pub top: usize,
+    /// How many rows there was room for, the last time it was drawn.
+    pub rows: usize,
     /// Whether its rows have arrived, so that an empty list is not called no matches
     /// before anyone has answered.
     pub ready: bool,
@@ -111,7 +113,8 @@ pub struct Menu {
     pub asked: Option<String>,
 }
 
-pub const ROWS: usize = 6;
+/// The most rows a list shows at once.
+pub const ROWS: usize = 8;
 
 impl Menu {
     pub fn new(kind: Kind, anchor: Option<usize>) -> Menu {
@@ -123,6 +126,7 @@ impl Menu {
             shown: Vec::new(),
             at: 0,
             top: 0,
+            rows: ROWS,
             ready: false,
             error: String::new(),
             provider: String::new(),
@@ -182,8 +186,21 @@ impl Menu {
         }
     }
 
+    /// Say how many rows there is room for, which a small window makes fewer.
+    pub fn fit(&mut self, rows: usize) {
+        self.rows = rows.max(1);
+        self.keep_in_view();
+    }
+
+    /// How many rows there are before anything is typed.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
     fn keep_in_view(&mut self) {
-        self.top = self.top.clamp((self.at + 1).saturating_sub(ROWS), self.at);
+        self.top = self.top.clamp((self.at + 1).saturating_sub(self.rows), self.at);
+        // No empty rows under the end of a list that would fill them.
+        self.top = self.top.min(self.shown.len().saturating_sub(self.rows));
     }
 
     pub fn item(&self, shown: usize) -> Option<&Item> {
@@ -203,7 +220,8 @@ fn rank(item: &Item, needle: &str) -> Option<(u8, usize, Vec<usize>)> {
     }
     let typed: Vec<char> = needle.chars().collect();
     let label: Vec<char> = item.label.to_lowercase().chars().collect();
-    // A path starts where its file name does, as well as where it starts.
+    // A path starts where its file name does, as well as where it starts, and a command
+    // after its slash.
     let name = label.iter().rposition(|&c| c == '/').filter(|&at| at + 1 < label.len()).map_or(0, |at| at + 1);
     for from in [0, name] {
         if label[from..].starts_with(&typed) {
@@ -288,12 +306,12 @@ impl Recent {
 
 /// The commands this screen answers itself.
 pub const LOCAL: &[(&str, &str)] = &[
-    ("config", "change the settings"),
-    ("new", "start a new chat"),
-    ("resume", "open an older chat"),
-    ("permissions", "what it may do without asking"),
-    ("help", "the keys"),
-    ("quit", "quit"),
+    ("config", "Change the settings"),
+    ("new", "Start a new chat"),
+    ("resume", "Open an older chat"),
+    ("permissions", "Set what it asks you about"),
+    ("help", "Show the keys"),
+    ("quit", "Close Clovi"),
 ];
 
 /// The worker's commands and this screen's own.
@@ -302,17 +320,35 @@ pub fn commands(reply: &Value) -> Vec<Item> {
         .filter_map(|row| {
             let name = text(row, "name");
             let alias = row.get("aliases").and_then(|a| a.get(0)).and_then(Value::as_str).unwrap_or("");
-            let mut item = Item::new(capital(name), text(row, "description"), name);
-            item.alias = capital(alias);
+            let mut item = Item::new(format!("/{name}"), text(row, "description"), name);
+            item.alias = alias.to_string();
             (!name.is_empty()).then_some(item)
         })
         .collect();
     for (name, said) in LOCAL {
         if !out.iter().any(|item| item.value == *name) {
-            out.push(Item::new(capital(name), *said, *name));
+            out.push(Item::new(format!("/{name}"), *said, *name));
         }
     }
     out
+}
+
+/// What each setting is on now, after what its command does.
+pub fn currently(items: &mut [Item], snap: &Snapshot) {
+    for item in items {
+        let now = match item.value.as_str() {
+            "provider" => snap.provider.clone(),
+            "model" => snap.model.clone(),
+            "effort" => snap.effort.to_lowercase(),
+            "permissions" => snap.mode.clone(),
+            _ => continue,
+        };
+        if !now.is_empty() {
+            // The choices are in the list it opens.
+            let what = item.hint.split(':').next().unwrap_or("");
+            item.hint = format!("{what} (now {now})");
+        }
+    }
 }
 
 /// The fixed values a command takes, as the worker's list gives them.
@@ -327,6 +363,7 @@ pub fn choices(reply: &Value, name: &str) -> Vec<String> {
 /// The rows in a reply to one of the list commands, and which list it answers.
 pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
     let active = text(data, "active");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     Some(match kind {
         "commands" => (Kind::Commands, commands(data)),
         "skills" => (
@@ -366,12 +403,14 @@ pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
         "sessions" => (
             Kind::Sessions,
             rows(data, "sessions")
+                // One that was opened and never written in has nothing to go back to.
+                .filter(|r| !text(r, "title").trim().is_empty() || r.get("records").and_then(Value::as_i64) != Some(0) || text(r, "id") == active)
                 .map(|r| {
                     let (id, title) = (text(r, "id"), text(r, "title").trim());
                     let folder = text(r, "cwd").trim_end_matches('/').rsplit('/').next().unwrap_or("");
-                    let when = stamp(text(r, "updated"));
-                    let label = if title.is_empty() { id } else { title };
-                    Item::new(label, format!("{when}  {folder}").trim(), id).current(id == active)
+                    let when = ago(text(r, "updated"), now);
+                    let label = if title.is_empty() { UNTITLED } else { title };
+                    Item::new(label, format!("{when:<9}{folder}").trim_end(), id).current(id == active)
                 })
                 .collect(),
         ),
@@ -385,10 +424,10 @@ pub fn efforts(all: &[String], now: &str) -> Vec<Item> {
 
 pub fn permissions(now: &str) -> Vec<Item> {
     [
-        ("ask", "asks you before each call"),
-        ("auto", "a small model decides"),
-        ("bypass", "asks only before what cannot be undone"),
-        ("off", "never asks"),
+        ("ask", "Asks you before each call"),
+        ("auto", "A small model decides"),
+        ("bypass", "Asks only before what cannot be undone"),
+        ("off", "Never asks"),
     ]
     .iter()
     .map(|(mode, said)| Item::new(*mode, *said, *mode).current(*mode == now))
@@ -419,20 +458,33 @@ fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn capital(name: &str) -> String {
-    let mut chars = name.chars();
-    chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
-}
-
 fn first_sentence(said: &str) -> &str {
     said.split(". ").next().unwrap_or(said).lines().next().unwrap_or("")
 }
 
-/// `10-03 08:54` out of an ISO time.
-fn stamp(iso: &str) -> String {
-    match (iso.get(5..10), iso.get(11..16)) {
-        (Some(day), Some(time)) => format!("{day} {time}"),
-        _ => String::new(),
+/// What a chat nothing has named yet is called.
+pub const UNTITLED: &str = "Untitled";
+
+/// How long ago an ISO time in UTC was, or its date once that says more.
+fn ago(iso: &str, now: i64) -> String {
+    let part = |from: usize, to: usize| iso.get(from..to).and_then(|s| s.parse::<i64>().ok());
+    let (Some(year), Some(month @ 1..=12), Some(day), Some(hour), Some(minute)) = (part(0, 4), part(5, 7), part(8, 10), part(11, 13), part(14, 16)) else {
+        return String::new();
+    };
+    // Days since 1970, counting years from March so that a leap day is the last of one.
+    let days = |year: i64, month: i64, day: i64| {
+        let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+        365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 719_469
+    };
+    let gone = (now - ((days(year, month, day) * 24 + hour) * 60 + minute) * 60) / 60;
+    let name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][month as usize - 1];
+    match gone {
+        ..1 => "just now".into(),
+        1..60 => format!("{gone}m ago"),
+        60..1_440 => format!("{}h ago", gone / 60),
+        1_440..10_080 => format!("{}d ago", gone / 1_440),
+        _ if days(year, month, day) > now / 86_400 - 300 => format!("{name} {day}"),
+        _ => format!("{name} {year}"),
     }
 }
 
@@ -486,11 +538,40 @@ mod tests {
     }
 
     #[test]
+    fn a_time_is_how_long_ago_it_was() {
+        let now = 1798230000; // 2026-12-25T20:20:00Z
+        for (iso, said) in [
+            ("2026-12-25T20:20:10+00:00", "just now"),
+            ("2026-12-25T20:15:32+00:00", "5m ago"),
+            ("2026-12-25T17:00:00+00:00", "3h ago"),
+            ("2026-12-23T20:00:00+00:00", "2d ago"),
+            ("2026-11-02T20:00:00+00:00", "Nov 2"),
+            ("2025-11-02T20:00:00+00:00", "Nov 2025"),
+            ("", ""),
+            ("soon", ""),
+        ] {
+            assert_eq!(ago(iso, now), said, "{iso}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_found_with_its_slash_on() {
+        let reply = json!({ "commands": [{ "name": "compact", "aliases": ["compress"], "description": "Summarize" }] });
+        let mut menu = Menu::new(Kind::Commands, Some(0));
+        menu.fill(commands(&reply), &Recent::default());
+        menu.filter("comp", &Recent::default());
+        assert_eq!((menu.chosen().unwrap().shown().as_str(), menu.shown[0].1.as_slice()), ("/compact (compress)", &[1, 2, 3, 4][..]));
+    }
+
+    #[test]
     fn moving_wraps_and_the_window_follows() {
         let mut menu = Menu::new(Kind::Models, None);
         menu.fill((0..10).map(|i| Item::new(i.to_string(), "", "")).collect(), &Recent::default());
         menu.step(-1);
-        assert_eq!((menu.at, menu.top), (9, 4));
+        assert_eq!((menu.at, menu.top), (9, 2));
+        // Fewer rows than that, and the one chosen is still among them.
+        menu.fit(3);
+        assert_eq!((menu.at, menu.top), (9, 7));
         menu.step(1);
         assert_eq!((menu.at, menu.top), (0, 0));
     }
