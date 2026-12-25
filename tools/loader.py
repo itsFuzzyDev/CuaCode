@@ -1,3 +1,5 @@
+import copy
+import functools
 import json, os, yaml, importlib.util
 from pathlib import Path
 from dataclasses import dataclass
@@ -86,10 +88,17 @@ def brief_body(*keys: str):
         return {"result": row}
     return brief
 
+@functools.lru_cache(maxsize=4096)
+def _meta(block: str):
+    # The one in C reads the same YAML ten times as fast, where it was built.
+    return yaml.load(block, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+
 def parse_frontmatter(text: str) -> tuple[dict, str]:
+    """Every memory, skill and agent file is read again each turn, hundreds of them and
+    hardly one changed, so what a block says is remembered by its text."""
     if not text.startswith("---"): return {}, text.strip()
     _, meta_block, body = text.split("---", 2)
-    return yaml.safe_load(meta_block) or {}, body.strip()
+    return copy.deepcopy(_meta(meta_block)), body.strip()
 
 def _load_main(path: Path):
     spec = importlib.util.spec_from_file_location(f"tools.{path.parent.name}.main", path)

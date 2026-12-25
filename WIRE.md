@@ -123,6 +123,8 @@ Send `chat`. What comes back, in this order:
    - `{"state":"peer"}` / `{"state":"peer_waiting"}` — another agent spoke,
      or a message is queued behind the round in flight.
    - `{"state":"step_name"}` — the worker's small model named a step of the run.
+     `of` is how its thought begins. A long thought gets one while it is still being
+     written, and another when it has moved on, so the last one for a thought counts.
      When a conversation is reopened there is no such event: the name is on the
      `thinking` it belongs to, as `name`.
 3. `status` events, alongside:

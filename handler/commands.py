@@ -112,6 +112,8 @@ def replay(w, env):
     tools_seen = 0
     turn = None
     named = w.sess.step_names()
+    # Asked for once: what every tool offers is worked out anew each time.
+    tools = registry()
 
     def close():
         """What the turn just replayed cost. Its ending is there when a record says it:
@@ -185,7 +187,7 @@ def replay(w, env):
                 "state": "tool_output", "token": name,
                 # The same brief a live turn sent, or reopening a conversation draws a
                 # build log the turn itself had reduced to a byte count.
-                "result": wire_result(registry(), name, r.get("result", {})),
+                "result": wire_result(tools, name, r.get("result", {})),
                 "index": tools_seen})
             tools_seen += 1
     close()

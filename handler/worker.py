@@ -755,9 +755,12 @@ class Worker:
                            # Who the calls that need asking go to, per mode.
                            ask=self.gate(),
                            auto=self.auto_decide if self.mode == "auto" else None)
+            live = stepname.Live(ipc.send, text)
             for chunk in gen:
                 typ = chunk.get("type")
+                if typ == "thinking": live.feed(chunk.get("text") or "")
                 if typ == "round":
+                    live.over()
                     # Yielded before the request is made, so stopping here spends
                     # nothing. A budget is in rounds because that is what costs money,
                     # and a round that never opened is not one.
@@ -781,7 +784,8 @@ class Worker:
                     # about to run, which is the room the naming has.
                     stepname.maybe_name(ipc.send, chunk.get("thinking", ""),
                                         chunk.get("tool_calls") or [], text,
-                                        keep=partial(self.sess.name_step, chunk.get("thinking", "")))
+                                        keep=partial(self.sess.name_step, chunk.get("thinking", "")),
+                                        called=live.over())
                 elif typ == "cancelled":
                     # No rewind: the loop closed the round off and every tool_call has
                     # an interrupted result, so messages is resumable.

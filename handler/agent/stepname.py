@@ -11,13 +11,18 @@ it names, because the frontend's block ids are its own counter and the worker
 cannot address a row with one. Both ends hold the thought, so both ends can meet
 on it.
 
-ponytail: one namer at a time, and a step it cannot start for is left unnamed.
-A queue would name steps minutes after they scrolled away, and a compact screen
-without a name is what it was before this existed.
+A thought that goes on is named while it goes on, by `Live`, and again as it moves
+to something else: two minutes of thinking under one word say nothing. Its last name
+is the one it gets when it is over and its calls are known.
+
+One namer at a time. A short step it cannot start for is left unnamed: a queue would
+name steps minutes after they scrolled away. A long one is worth the wait, so the
+newest of those is kept until the namer is free.
 """
 import json
 import re
 import threading
+import time
 from collections import deque
 
 from handler import config, faults
@@ -29,6 +34,14 @@ MAX_NAME = 46
 HINT = 64
 # Below this there is nothing to name: "hm" names itself.
 MIN_THOUGHT = 24
+
+# A thought this long is worth a name while it is still going on, once it has gone on
+# for this many seconds. Each one after that waits until there is this much more of it,
+# so the longest thought there is costs a dozen names and not a hundred.
+LONG = 1600
+SETTLE = 4.0
+AGAIN = 6.0
+GROWN = 1.5
 
 SYSTEM = """You label one step of an AI coding agent's work, for a transcript that
 shows the conversation one line per step.
@@ -48,6 +61,11 @@ Return the step's name as JSON.
   whatever the thinking said it was going to do.
 - Keep the identifier that makes this step different from the one above it: a
   filename, a command, a function, an error. That is what the reader scans for.
+- Sometimes the agent is still thinking and has run nothing yet. Then name what it is
+  working out at the end of the thought, not where it began: "Weighing two lock
+  designs", "Working out why the test hangs".
+- If this step already has a name, answer with that same name, word for word, unless
+  the work has moved on to something else.
 - The step above this one, if named, is a step that already happened. Say what
   this one did that it did not: "Patching the wrap" under "Reading the wrap",
   not "Reading the wrap" again. If it really is the same work carrying on, name
@@ -91,6 +109,8 @@ BODIES = ("old", "new", "edits", "content", "body", "data", "region", "zoom")
 
 _lock = threading.Lock()
 _busy = False
+# The long step that ended while the namer was busy, as the arguments of its naming.
+_waiting = None
 # The names the last few steps were given, newest last. A run of ten steps all
 # called "Reading the router" is a list nobody can scan; the step above is the one
 # thing that says what this step is *not* doing again.
@@ -162,60 +182,111 @@ def excerpt(text: str) -> str:
     return f"{t[:THOUGHT_HEAD]}\n[...]\n{t[-THOUGHT_TAIL:]}"
 
 
-def prompt(asked: str, think: str, ran: str) -> str:
+def prompt(asked: str, think: str, ran: str, called: str = "") -> str:
     """The whole of what a name is decided on: the request, the step above, the
     thought and the calls. One definition, because a second copy is how the thing
-    the namer reads and the thing this file tests come apart."""
+    the namer reads and the thing this file tests come apart. `ran` is None while the
+    thought is still being written."""
     above = "\n".join(_recent)
+    nothing = "(nothing yet, it is still thinking)" if ran is None else "(nothing)"
     return (f"What the user asked:\n{asked[:400] or '(not known)'}\n\n"
             f"The steps just above this one were named:\n{above or '(none)'}\n\n"
-            f"What the agent was thinking:\n{think or '(nothing)'}\n\n"
-            f"What it ran:\n{ran or '(nothing)'}")
+            + (f"This step has been called this so far:\n{called}\n\n" if called else "")
+            + f"What the agent was thinking:\n{think or '(nothing)'}\n\n"
+            f"What it ran:\n{ran or nothing}")
 
 
-def _work(send, asked: str, thought: str, ran: str, provider: str, model: str, keep=None):
-    """One naming, on its own thread. Never raises: a name is a nicety."""
-    global _busy
+def _name(send, asked: str, thought: str, ran: str, provider: str, model: str, called: str, keep):
+    """One naming. Never raises: a name is a nicety."""
     try:
         from handler.agent.subagent import AgentSpec, run as run_agent
         r = run_agent(AgentSpec(name="step-namer", tools=[], effort="low", max_rounds=1,
                                 system=SYSTEM, schema=SCHEMA,
                                 provider=provider, model=model or None),
-                      prompt(asked, thought, ran))
+                      prompt(asked, thought, ran, called))
         got = (r.get("output") or {}) if not r.get("error") else {}
         name = clean(str(got.get("name") or ""))
         if name:
-            with _lock:
-                _recent.append(name)
-            send("token", {"state": "step_name", "token": name, "of": thought[:HINT]})
+            if ran is not None:
+                with _lock:
+                    _recent.append(name)
+            if name != called or ran is not None:
+                send("token", {"state": "step_name", "token": name, "of": thought[:HINT]})
             if keep: keep(name)
     except Exception as e:
         # A step the namer cannot label keeps the blank row it had; named here so a
         # namer that is broken for every step is not mistaken for a quiet one.
         faults.note("naming a step", e, "the row keeps no name")
-    finally:
+
+
+def _work(job: tuple):
+    """This naming and then the one that waited for it, on a thread of their own."""
+    global _busy, _waiting
+    while job:
+        _name(*job)
         with _lock:
-            _busy = False
+            job, _waiting = _waiting, None
+            _busy = job is not None
 
 
-def maybe_name(send, thinking: str, calls: list, asked: str = "", keep=None):
+def _start(job: tuple, wait: bool) -> bool:
+    global _busy, _waiting
+    with _lock:
+        if _busy:
+            if wait: _waiting = job
+            return wait
+        _busy = True
+    threading.Thread(target=_work, daemon=True, args=(job,)).start()
+    return True
+
+
+def maybe_name(send, thinking: str, calls: list, asked: str = "", keep=None, called: str = ""):
     """Name a step that just closed, if anything is going to.
 
     `send` is the worker's own send: this module never imports it, so it can be
     tested without a pipe and cannot accidentally write to one twice. `keep` is handed
-    the name once there is one, for the conversation to hold on to.
+    the name once there is one, for the conversation to hold on to. `called` is the name
+    it had while it was still being thought.
     """
-    global _busy
     thinking = (thinking or "").strip()
     if len(thinking) < MIN_THOUGHT:
         return False
     provider, model = config.steps_helper()
     if not provider:
         return False
-    with _lock:
-        if _busy:
-            return False
-        _busy = True
-    threading.Thread(target=_work, daemon=True,
-                     args=(send, asked, excerpt(thinking), heads(calls), provider, model, keep)).start()
-    return True
+    return _start((send, asked, excerpt(thinking), heads(calls), provider, model, called, keep),
+                  wait=len(thinking) >= LONG)
+
+
+class Live:
+    """The thought being written now, named as it goes when it goes on for long."""
+
+    def __init__(self, send, asked: str = ""):
+        self.send, self.asked = send, asked
+        self.over()
+
+    def over(self) -> str:
+        """The thought has ended, and what it was called."""
+        called = getattr(self, "called", "")
+        self.parts, self.size, self.called = [], 0, ""
+        self.at, self.after = LONG, None
+        return called
+
+    def feed(self, text: str, now: float = None):
+        now = time.monotonic() if now is None else now
+        self.parts.append(text)
+        self.size += len(text)
+        if self.after is None: self.after = now + SETTLE
+        if self.size < self.at or now < self.after:
+            return
+        provider, model = config.steps_helper()
+        thought, parts = "".join(self.parts).strip(), self.parts
+
+        def keep(name):
+            # Not one that lands after the thought it was for.
+            if parts is self.parts: self.called = name
+
+        if provider and not _start((self.send, self.asked, excerpt(thought), None, provider, model,
+                                    self.called, keep), wait=False):
+            return     # busy: the next words ask again
+        self.at, self.after = int(self.size * GROWN), now + AGAIN
