@@ -137,8 +137,10 @@ def test_the_file_menu_lists_what_git_would():
         (root / name).write_text("x")
     (root / ".gitignore").write_text("out/\n")
     assert "out/built" in commands.find_paths(str(root)), "no git, so nothing says to leave it out"
+    assert commands.find_paths(str(root), walk=False) == [], "nobody asked yet, so the folder is not searched"
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     got = commands.find_paths(str(root))
+    assert commands.find_paths(str(root), walk=False) == got
     assert "out/built" not in got and {"top.py", "new file", "src/", "src/deep/", "src/deep/a.rs"} <= set(got), got
     assert got.index("top.py") < got.index("src/deep/a.rs"), "the nearest is not first"
 

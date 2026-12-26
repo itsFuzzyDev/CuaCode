@@ -713,6 +713,12 @@ impl App {
         if let Some(sess) = &mut self.sess {
             sess.on_event(&ev);
         }
+        // The lists for `/` and `$`, so that they are here the first time one is typed. Not
+        // from another computer, where asking is a connection of its own and holds the screen.
+        if self.host.is_none() && ev.state() == "ready" {
+            self.act("command.list", serde_json::json!({}));
+            self.act("skill.list", serde_json::json!({}));
+        }
         // The launch's own message goes the moment the worker says it is up.
         // Ready rather than boot: this frontend's terminal envelope has to be in
         // first, or the worker stamps the turn with the directory this process
@@ -3021,7 +3027,9 @@ fn run(mut app: App) -> io::Result<()> {
             term.draw(|f| draw(f, &mut app))?;
         }
 
-        let tick = frame_wait(said.map_or(Duration::MAX, |at| at.elapsed()), moving);
+        // An answer on its way is looked for as often as one arriving.
+        let owed = app.sess.as_ref().is_some_and(Session::expecting);
+        let tick = frame_wait(if owed { Duration::ZERO } else { said.map_or(Duration::MAX, |at| at.elapsed()) }, moving);
         if event::poll(Duration::from_millis(tick))? {
             match event::read() {
                 Ok(CEvent::Key(k)) if k.kind != crossterm::event::KeyEventKind::Release => {

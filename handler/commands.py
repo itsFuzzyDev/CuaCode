@@ -199,10 +199,11 @@ def replay(w, env):
 FIND_MOST, FIND_SECS = 20_000, 2.0
 
 
-def find_paths(root: str) -> list:
+def find_paths(root: str, walk: bool = True) -> list:
     """Every file under `root` and the folders they are in, nearest first, for a menu
     that filters by typing. What git ignores stays out, and what it has not been told
     about yet is in: the file the agent made a moment ago is the likeliest one wanted.
+    `walk=False` asks git and nothing else.
     """
     root = os.path.realpath(root or os.getcwd())
     files = []
@@ -212,7 +213,7 @@ def find_paths(root: str) -> list:
         if got.returncode == 0:
             files = [f for f in got.stdout.decode("utf-8", "replace").split("\0") if f]
     except (OSError, subprocess.TimeoutExpired): pass
-    if not files:
+    if not files and walk:
         until = time.monotonic() + FIND_SECS
         for here, dirs, names in os.walk(root):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "target", "__pycache__")]
@@ -370,7 +371,11 @@ def _find(w, env):
     # On a thread of its own: this is asked mid-turn, on the thread that also hears a
     # cancel, and a big tree must not make esc wait.
     root = _session_root(w)
-    threading.Thread(target=lambda: w.ipc.reply(env, "found", {"paths": find_paths(root)}),
+    # `ahead` is a frontend getting ready for an `@` nobody has typed. Git answers that in no
+    # time; walking a home folder for it would be slow, and has the system ask the person
+    # for permission to look in there.
+    ahead = bool(env.data.get("ahead"))
+    threading.Thread(target=lambda: w.ipc.reply(env, "found", {"paths": find_paths(root, walk=not ahead)}),
                      daemon=True).start()
 
 

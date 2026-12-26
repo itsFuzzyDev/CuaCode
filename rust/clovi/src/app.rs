@@ -519,6 +519,15 @@ impl App {
         if let Some(sess) = &mut self.sess {
             sess.on_event(&ev);
         }
+        // The lists for `$` and `@`, so that they are here the first time one is typed. A
+        // chat that was opened can be in another folder, which has other files. Not from
+        // another computer, where asking is a connection of its own and holds the screen.
+        if self.host.is_none() && self.sess.is_some() && ev.env.kind == "status" && matches!(ev.state(), "ready" | "session") {
+            self.act("fs.find", json!({ "ahead": true }));
+            if self.skills.is_none() {
+                self.act("skill.list", json!({}));
+            }
+        }
         // Not before `ready`: only then does the worker know which folder this is.
         if ev.state() == "ready" && let Some(text) = self.opening.take() {
             self.draft.set(&text);
@@ -630,6 +639,11 @@ impl App {
             return Some(Pill::Working);
         }
         self.after.as_ref().map(|a| a.pill.clone())
+    }
+
+    /// Whether the worker owes an answer.
+    pub fn expecting(&self) -> bool {
+        self.sess.as_ref().is_some_and(Session::expecting)
     }
 
     /// Whether anything moves by itself.
@@ -884,7 +898,8 @@ impl App {
         match kind {
             Kind::Commands => self.commands = data.clone(),
             Kind::Skills => self.skills = Some(items.clone()),
-            Kind::Files => self.files = Some(items.clone()),
+            // An empty one is a folder nobody has looked through yet.
+            Kind::Files => self.files = Some(items.clone()).filter(|items| !items.is_empty()),
             // The worker's list of its chats is also where a chat's folder is read from.
             Kind::Sessions => {
                 // One without a title is nothing to choose by.

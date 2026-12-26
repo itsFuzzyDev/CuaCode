@@ -69,7 +69,8 @@ There are four groups:
   `provider.list`, `session.list`, `tool.detail`, `context.report`,
   `usage.report`. These are `direct`: the loop is inside a turn for its whole
   length, so anything a person needs to draw *during* one is answered on the
-  reader thread instead. `--wire` prints `answers_mid_run` for each.
+  reader thread instead. `--wire` prints `answers_mid_run` for each. `fs.find` with
+  `ahead` is for a menu nobody has opened yet: it asks git and does not search the folder.
 
 An action that is not in the table is answered, not ignored:
 

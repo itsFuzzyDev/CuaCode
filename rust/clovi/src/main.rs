@@ -207,6 +207,7 @@ fn run(mut app: App) -> io::Result<Option<PathBuf>> {
         }
         let mut wait = match spoke {
             Some(at) if at.elapsed() < STREAM_HOLD => STREAMING,
+            _ if app.expecting() => STREAMING,
             _ if app.moving() => FRAME.saturating_sub(spun.elapsed()),
             _ => STILL,
         };

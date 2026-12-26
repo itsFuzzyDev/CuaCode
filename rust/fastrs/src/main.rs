@@ -2823,7 +2823,9 @@ fn run(mut app: App) -> io::Result<()> {
             touched = false;
         }
 
-        let tick = frame_wait(said.map_or(Duration::MAX, |at| at.elapsed()), moving);
+        // An answer on its way is looked for as often as one arriving.
+        let owed = app.sess.as_ref().is_some_and(Session::expecting);
+        let tick = frame_wait(if owed { Duration::ZERO } else { said.map_or(Duration::MAX, |at| at.elapsed()) }, moving);
         if event::poll(Duration::from_millis(tick))? {
             match event::read() {
                 Ok(CEvent::Key(k)) if k.kind != crossterm::event::KeyEventKind::Release => {

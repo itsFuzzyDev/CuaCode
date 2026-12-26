@@ -5,8 +5,10 @@
 //! else, which is the point -- the second frontend (a GUI, one day) should not
 //! have to re-derive any of this from the wire.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -140,6 +142,8 @@ pub struct Session {
     /// which is how a message typed into a running turn is known when the worker
     /// comes back to it afterwards.
     pub last_chat: String,
+    /// What the worker has been asked and has not answered.
+    due: Due,
     seq: u64,
     events: Receiver<Event>,
 }
@@ -218,6 +222,7 @@ impl Session {
             sessions: Vec::new(),
             unhandled: 0,
             last_chat: String::new(),
+            due: Due::starting(),
             seq: 0,
             events,
         })
@@ -241,6 +246,7 @@ impl Session {
             sessions: Vec::new(),
             unhandled: 0,
             last_chat: String::new(),
+            due: Due::starting(),
             seq: 0,
             events,
         })
@@ -251,6 +257,7 @@ impl Session {
     pub fn drain(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
         while let Ok(ev) = self.events.try_recv() {
+            self.due.hear(&ev);
             out.push(ev);
         }
         out
@@ -410,7 +417,15 @@ impl Session {
 
     fn next_id(&mut self, prefix: &str) -> String {
         self.seq += 1;
-        format!("{prefix}-{}", self.seq)
+        let id = format!("{prefix}-{}", self.seq);
+        self.due.0.insert(id.clone(), Instant::now());
+        id
+    }
+
+    /// Whether an answer is on its way, which is when to look for one often. A loop that
+    /// waits on the keyboard does not hear the worker, and most answers take milliseconds.
+    pub fn expecting(&self) -> bool {
+        self.due.any()
     }
 
     /// Send a user message, with whatever pictures were attached to it.
@@ -570,9 +585,54 @@ fn run_with(cmd: &str, args: &[&str]) -> Option<String> {
     if text.is_empty() { None } else { Some(text) }
 }
 
+/// What has been asked for, by id, and when.
+struct Due(HashMap<String, Instant>);
+
+impl Due {
+    /// Some things are never answered, and this is long enough for the ones that are.
+    const PATIENCE: Duration = Duration::from_secs(10);
+    const READY: &'static str = "ready";
+
+    /// A worker coming up owes its first word.
+    fn starting() -> Due {
+        Due(HashMap::from([(Due::READY.to_string(), Instant::now())]))
+    }
+
+    fn hear(&mut self, ev: &Event) {
+        self.0.remove(&ev.env.id);
+        if ev.state() == Due::READY || ev.env.id == "worker-exit" {
+            self.0.remove(Due::READY);
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.0.values().any(|at| at.elapsed() < Due::PATIENCE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_is_expected_until_it_comes_or_never_will() {
+        let ev = |id: &str, state: &str| crate::wire::parse(&format!(r#"{{"type":"status","id":"{id}","data":{{"state":"{state}"}}}}"#)).unwrap();
+        let mut due = Due::starting();
+        assert!(due.any());
+        due.hear(&ev("x", "startup"));
+        assert!(due.any(), "it is not up yet");
+        due.hear(&ev("x", "ready"));
+        assert!(!due.any());
+        due.0.insert("cmd-1".into(), Instant::now());
+        due.hear(&ev("cmd-2", ""));
+        assert!(due.any(), "that was the answer to something else");
+        due.hear(&ev("cmd-1", ""));
+        assert!(!due.any());
+        if let Some(long_ago) = Instant::now().checked_sub(Due::PATIENCE) {
+            due.0.insert("cmd-3".into(), long_ago);
+            assert!(!due.any(), "nobody is looked for forever");
+        }
+    }
 
     #[test]
     fn the_terminal_probe_says_where_this_is() {
