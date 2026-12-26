@@ -126,8 +126,13 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         None
     };
     let list = app.menu.as_mut().filter(|_| panel.is_none()).map(|m| {
-        // A list of models has headings, and room under it for the effort.
-        let most = if m.kind == Kind::Models { 14.min(room.saturating_sub(7)).max(ROWS) } else { ROWS };
+        // A list of models has headings, and room under it for the effort. The settings are
+        // seen whole where they can be.
+        let most = match m.kind {
+            Kind::Models => 14.min(room.saturating_sub(7)).max(ROWS),
+            Kind::Config => 10.min(room.saturating_sub(5)).max(ROWS),
+            _ => ROWS,
+        };
         let rows = m.slots().len().clamp(1, most);
         // The effort goes with the chat's own model, and has a row and some air of its own.
         m.tuned = m.role.is_none() && m.models.tunes() && m.ready && room >= rows + 7;
@@ -368,7 +373,7 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
     // Held as it was while text is being selected: it must not move under the pointer.
     if app.select.is_none() {
         let hold_end = app.after.as_ref().is_some_and(|a| a.pill == Pill::Done);
-        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), hold_end, tight: fit.narrow, now: crate::when::now(), pictures: Some(&app.pictures) };
+        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), hold_end, tight: fit.narrow, now: crate::when::now(), style: app.recent.style(), pictures: Some(&app.pictures) };
         app.chat.update(&app.log, &look, area.width as usize);
         app.top = app.find();
         // Everything in view is the end of it, wherever it was scrolled to.
@@ -1204,7 +1209,7 @@ mod tests {
         assert!(!rows.iter().any(|r| r.contains("Done in")), "the pill has it for now");
         app.after = None;
         let ended = |rows: Vec<String>| rows.iter().find(|r| r.contains("Done in 1s")).unwrap().trim().to_string();
-        let (time, line) = (crate::when::said(app.log.spans()[0].end.unwrap().at.unwrap(), crate::when::now()).unwrap().0, ended(seen(&mut app, 100, 30)));
+        let (time, line) = (crate::when::said(app.log.spans()[0].end.unwrap().at.unwrap(), crate::when::now(), app.recent.style()).unwrap().0, ended(seen(&mut app, 100, 30)));
         assert_eq!(line, format!("Done in 1s · 3 tools · {time}"));
         // The time stays where the figures have no room.
         assert_eq!(ended(seen(&mut app, 24, 30)), format!("Done in 1s · {time}"));
@@ -1608,6 +1613,34 @@ mod tests {
         let rows = seen(&mut app, 100, 40);
         assert_eq!(rows.iter().filter(|r| r.contains("HOST_KEY")).count(), 1, "{rows:#?}");
         assert!(rows.iter().any(|r| r.contains("╭") && r.contains(" No API key ")), "{rows:#?}");
+    }
+
+    /// The settings say how times are written, and a choice shows at once: on the row it was
+    /// opened from and in the chat.
+    #[test]
+    fn the_time_and_the_date_are_written_the_way_the_settings_say() {
+        let mut app = working();
+        feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+        app.after = None;
+        let mut choose = |setting: &str, value: &str| {
+            app.menu = None;
+            "/config".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+            app.menu = Some(Menu::new(Kind::Config, None));
+            let about = crate::menu::About { version: String::new(), does: "doctor", style: app.recent.style() };
+            app.menu.as_mut().unwrap().fill(crate::menu::config(&app.still.clone(), "", &Value::Null, &about), &app.recent);
+            app.menu.as_mut().unwrap().select(setting);
+            app.key(KeyCode::Enter.into());
+            assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("✔")), "what is on now");
+            app.menu.as_mut().unwrap().select(value);
+            app.key(KeyCode::Enter.into());
+            assert_eq!(chosen(&app), setting, "back on the row");
+            (app.menu.as_ref().unwrap().chosen().unwrap().hint.clone(), seen(&mut app, 100, 50).into_iter().find(|r| r.contains("Done in")).unwrap())
+        };
+        let (row, ended) = choose("time", "12h");
+        assert!(row.ends_with('M') && ended.trim_end().ends_with('M'), "{row} {ended}");
+        let (row, ended) = choose("time", "24h");
+        assert!(!row.ends_with('M') && ended.trim_end().ends_with(&row[row.len() - 1..]), "{row} {ended}");
+        assert_eq!(choose("date", "year-month-day").0.len(), 10);
     }
 
     /// A command goes by the name of its step, and the figures are at the far end, where they

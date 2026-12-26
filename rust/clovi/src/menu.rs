@@ -13,6 +13,8 @@ use cuacode::setting::{ALONE, Setting};
 use cuacode::steps;
 use serde_json::{Value, json};
 
+use crate::when::{self, Style};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Commands,
@@ -28,6 +30,9 @@ pub enum Kind {
     Config,
     /// Which model does each side job.
     Helpers,
+    /// How the time is written, and the date.
+    Hours,
+    Dates,
 }
 
 impl Kind {
@@ -53,6 +58,8 @@ impl Kind {
             Kind::Hosts => "Choose a computer",
             Kind::Config => "Settings",
             Kind::Helpers => "Helper models",
+            Kind::Hours => "How to show the time",
+            Kind::Dates => "How to show dates",
         }
     }
 
@@ -370,11 +377,15 @@ fn scattered(label: &[char], typed: &[char], from: usize) -> Option<(usize, Vec<
     Some((cost, marks))
 }
 
-/// What was chosen lately, kept in `~/.cuacode/clovi.json` between runs.
+/// What was chosen lately and how times are written, kept in `~/.cuacode/clovi.json`
+/// between runs.
 #[derive(Default)]
 pub struct Recent {
     path: Option<PathBuf>,
     lists: serde_json::Map<String, Value>,
+    /// One of `when::HOURS` and one of `when::DATES`, or empty.
+    hours: String,
+    date: String,
 }
 
 const REMEMBERED: usize = 50;
@@ -382,12 +393,47 @@ const REMEMBERED: usize = 50;
 impl Recent {
     /// A file that is missing or unreadable is only a list with no order yet.
     pub fn load(path: &Path) -> Recent {
-        let lists = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|v| v.get("recent")?.as_object().cloned())
-            .unwrap_or_default();
-        Recent { path: Some(path.to_path_buf()), lists }
+        let file = Value::Object(Recent::read(path));
+        let lists = file.get("recent").and_then(Value::as_object).cloned().unwrap_or_default();
+        let (hours, date) = (text(&file, "time").to_string(), text(&file, "date").to_string());
+        Recent { path: Some(path.to_path_buf()), lists, hours, date }
+    }
+
+    fn read(path: &Path) -> serde_json::Map<String, Value> {
+        let file = std::fs::read_to_string(path).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+        file.and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    }
+
+    /// Put one thing in the file and leave the rest, which another window may have written.
+    fn save(&self, key: &str, value: Value) -> std::io::Result<()> {
+        let Some(path) = &self.path else { return Ok(()) };
+        let mut file = Recent::read(path);
+        file.insert(key.to_string(), value);
+        std::fs::write(path, Value::Object(file).to_string())
+    }
+
+    pub fn style(&self) -> Style {
+        Style::of(&self.hours, &self.date, when::system())
+    }
+
+    /// Write times this way from now on, or dates.
+    pub fn write_as(&mut self, kind: Kind, value: &str) -> std::io::Result<()> {
+        let (key, slot) = if kind == Kind::Hours { ("time", &mut self.hours) } else { ("date", &mut self.date) };
+        *slot = value.to_string();
+        self.save(key, json!(value))
+    }
+
+    /// The ways to write the time, or a date, as this moment would be.
+    pub fn ways(&self, kind: Kind) -> Vec<Item> {
+        let (names, on): (&[&str], _) = if kind == Kind::Hours { (&when::HOURS, &self.hours) } else { (&when::DATES, &self.date) };
+        let on = if names.contains(&on.as_str()) { on } else { "auto" };
+        let row = |name: &&str| {
+            let (time, date) = Style::of(name, name, when::system()).sample();
+            let said = if kind == Kind::Hours { time } else { date };
+            let said = if *name == "auto" { format!("{said}, from your system") } else { said };
+            Item::new(*name, said, *name).current(*name == on)
+        };
+        names.iter().map(row).collect()
     }
 
     fn place(&self, kind: Kind, value: &str) -> usize {
@@ -404,9 +450,7 @@ impl Recent {
         list.truncate(REMEMBERED);
         self.lists.insert(name.to_string(), Value::Array(list));
         // Losing this costs an ordering, so a disk that will not take it is not news.
-        if let Some(path) = &self.path {
-            let _ = std::fs::write(path, json!({ "recent": self.lists }).to_string());
-        }
+        let _ = self.save("recent", json!(self.lists));
     }
 }
 
@@ -476,7 +520,7 @@ pub fn choices(reply: &Value, name: &str) -> Vec<String> {
 }
 
 /// The rows in a reply to one of the list commands, and which list it answers.
-pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
+pub fn from_reply(kind: &str, data: &Value, style: Style) -> Option<(Kind, Vec<Item>)> {
     let active = text(data, "active");
     let now = crate::when::now();
     Some(match kind {
@@ -522,9 +566,9 @@ pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
                 .map(|r| {
                     let (id, title) = (text(r, "id"), text(r, "title").trim());
                     let folder = text(r, "cwd").trim_end_matches('/').rsplit('/').next().unwrap_or("");
-                    let when = ago(text(r, "updated"), now);
+                    let when = ago(text(r, "updated"), now, style);
                     let label = if title.is_empty() { UNTITLED } else { title };
-                    Item::new(label, format!("{when:<9}{folder}").trim_end(), id).current(id == active)
+                    Item::new(label, format!("{when:<12}{folder}").trim_end(), id).current(id == active)
                 })
                 .collect(),
         ),
@@ -634,6 +678,7 @@ impl Role {
 pub struct About {
     pub version: String,
     pub does: &'static str,
+    pub style: Style,
 }
 
 pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, about: &About) -> Vec<Item> {
@@ -650,6 +695,9 @@ pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, about: &About) -> 
         }
         out.push(Item::new("Helper models", said.join(", "), "helpers"));
     }
+    let (time, date) = about.style.sample();
+    out.push(Item::new("Time", time, "time"));
+    out.push(Item::new("Date", date, "date"));
     let used = snap.context_used.max(0);
     if snap.context_max > 0 {
         let said = format!("{} of {} used", steps::amount(used), steps::amount(snap.context_max));
@@ -702,7 +750,7 @@ fn first_sentence(said: &str) -> &str {
 pub const UNTITLED: &str = "Untitled";
 
 /// How long ago an ISO time in UTC was, or its date once that says more.
-fn ago(iso: &str, now: i64) -> String {
+fn ago(iso: &str, now: i64, style: Style) -> String {
     let part = |from: usize, to: usize| iso.get(from..to).and_then(|s| s.parse::<i64>().ok());
     let (Some(year), Some(month @ 1..=12), Some(day), Some(hour), Some(minute)) = (part(0, 4), part(5, 7), part(8, 10), part(11, 13), part(14, 16)) else {
         return String::new();
@@ -713,14 +761,13 @@ fn ago(iso: &str, now: i64) -> String {
         365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 719_469
     };
     let gone = (now - ((days(year, month, day) * 24 + hour) * 60 + minute) * 60) / 60;
-    let name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][month as usize - 1];
     match gone {
         ..1 => "just now".into(),
         1..60 => format!("{gone}m ago"),
         60..1_440 => format!("{}h ago", gone / 60),
         1_440..10_080 => format!("{}d ago", gone / 1_440),
-        _ if days(year, month, day) > now / 86_400 - 300 => format!("{name} {day}"),
-        _ => format!("{name} {year}"),
+        _ if days(year, month, day) > now / 86_400 - 300 => style.day(year, month as usize, day, false),
+        _ => style.long_ago(year, month as usize, day),
     }
 }
 
@@ -846,8 +893,29 @@ mod tests {
             ("", ""),
             ("soon", ""),
         ] {
-            assert_eq!(ago(iso, now), said, "{iso}");
+            assert_eq!(ago(iso, now, Style::default()), said, "{iso}");
         }
+        let slashes = Style { date: when::Date::DaySlash, ..Style::default() };
+        assert_eq!(ago("2026-11-02T20:00:00+00:00", now, slashes), "2/11");
+        assert_eq!(ago("2025-11-02T20:00:00+00:00", now, slashes), "2/11/2025");
+    }
+
+    #[test]
+    fn how_times_are_written_is_kept_beside_what_was_used() {
+        let path = std::env::temp_dir().join(format!("clovi-{}-ways.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let (mut one, mut two) = (Recent::load(&path), Recent::load(&path));
+        assert_eq!(one.style(), when::system());
+        one.write_as(Kind::Hours, "24h").unwrap();
+        one.write_as(Kind::Dates, "year-month-day").unwrap();
+        // Another window, which read the file before that, does not put it back.
+        two.used(Kind::Skills, "ship");
+        let read = Recent::load(&path);
+        assert_eq!(read.style(), Style { full: true, date: when::Date::Iso });
+        assert_eq!(read.place(Kind::Skills, "ship"), 0);
+        let on: Vec<String> = [Kind::Hours, Kind::Dates].iter().flat_map(|k| read.ways(*k)).filter(|i| i.now).map(|i| i.value).collect();
+        assert_eq!(on, ["24h", "year-month-day"]);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

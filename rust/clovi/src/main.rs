@@ -133,7 +133,7 @@ fn wrong(why: &str) -> io::Error {
 
 /// The chat as plain text, at a width that suits a pipe.
 fn printed(app: &App) -> String {
-    let look = Look { open: Some(&app.open), all: app.all, tight: true, now: when::now(), ..Look::default() };
+    let look = Look { open: Some(&app.open), all: app.all, tight: true, now: when::now(), style: app.recent.style(), ..Look::default() };
     let lines = Chat::build(&app.log, &look, 100).lines;
     lines.iter().map(|l| l.line.to_string().trim_end().to_string() + "\n").collect()
 }

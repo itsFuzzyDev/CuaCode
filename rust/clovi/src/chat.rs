@@ -101,6 +101,7 @@ struct Kept {
     open: HashSet<usize>,
     chips: usize,
     lost: usize,
+    style: when::Style,
 }
 
 /// How much of each list there is at some point of the chat.
@@ -182,6 +183,8 @@ pub struct Look<'a> {
     pub tight: bool,
     /// Seconds since 1970, which is what an ending is old against.
     pub now: i64,
+    /// How that is written.
+    pub style: when::Style,
     /// What draws the pictures sent with a message, where there is something that does.
     pub pictures: Option<&'a Pictures>,
 }
@@ -213,7 +216,7 @@ impl Chat {
         let kept = &self.kept;
         let older = self.dated.is_some_and(|at| at <= look.now);
         let changed: Vec<usize> = kept.open.symmetric_difference(open).copied().collect();
-        let other = (kept.width, kept.tight, kept.all, kept.chips, kept.lost) != (width, look.tight, look.all, chips, lost);
+        let other = (kept.width, kept.tight, kept.all, kept.chips, kept.lost, kept.style) != (width, look.tight, look.all, chips, lost, look.style);
         self.margin = if look.tight { 2 } else { 4 };
         // The last two turns are looked at every time: the newest is being written, and a
         // message typed into the one before it can turn out to be the start of the newest.
@@ -223,7 +226,7 @@ impl Chat {
             self.back_to(At::default());
             self.turns.clear();
             (self.dated, self.growing, first) = (None, None, 0);
-            self.kept = Kept { width, tight: look.tight, all: look.all, open: open.clone(), chips, lost };
+            self.kept = Kept { width, tight: look.tight, all: look.all, open: open.clone(), chips, lost, style: look.style };
         } else if !changed.is_empty() {
             let mut turns: Vec<usize> = changed.iter().filter_map(|&key| self.turn_of(key.min(thought_key(key)))).filter(|&n| n < first).collect();
             turns.sort_unstable();
@@ -399,7 +402,7 @@ impl Chat {
     /// How a turn ended and when. The figures make room for the time, from the right.
     fn ending(&mut self, turn: &Turn, look: &Look, width: usize) -> Option<String> {
         let said = steps::end_line(turn)?;
-        let time = turn.end.and_then(|end| end.at).and_then(|at| when::said(at, look.now)).map(|(time, until)| {
+        let time = turn.end.and_then(|end| end.at).and_then(|at| when::said(at, look.now, look.style)).map(|(time, until)| {
             self.dated = self.dated.into_iter().chain(until).min();
             time
         });

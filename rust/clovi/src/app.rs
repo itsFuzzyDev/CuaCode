@@ -487,7 +487,7 @@ impl App {
             self.mark.push(needs_you().to_string());
             return;
         }
-        if let Some((kind, items)) = menu::from_reply(&ev.env.kind, &ev.env.data) {
+        if let Some((kind, items)) = menu::from_reply(&ev.env.kind, &ev.env.data, self.recent.style()) {
             self.listed(kind, items, &ev);
             return;
         }
@@ -820,6 +820,7 @@ impl App {
         let here = match kind {
             Kind::Config => Some(self.settings()),
             Kind::Helpers => Some(menu::helpers(&self.helpers)),
+            Kind::Hours | Kind::Dates => Some(self.recent.ways(kind)),
             Kind::Permissions => Some(menu::permissions(&snap.mode)),
             Kind::Efforts => Some(menu::efforts(&menu::choices(&self.commands, "effort"), &snap.effort)),
             Kind::Hosts => Some(menu::hosts(&self.hosts, self.host.as_ref().map(|h| h.name.as_str()))),
@@ -847,7 +848,7 @@ impl App {
             _ => String::new(),
         };
         let does = if matches!(self.update, Some(Step::Offered(_))) { "update" } else { "doctor" };
-        menu::config(self.snap(), &self.place_name(), &self.helpers, &About { version: format!("{}{news}", number()), does })
+        menu::config(self.snap(), &self.place_name(), &self.helpers, &About { version: format!("{}{news}", number()), does, style: self.recent.style() })
     }
 
     /// Choose who does one of the side jobs: a provider, then one of its models.
@@ -871,6 +872,8 @@ impl App {
                 (_, Kind::Permissions) => "permissions",
                 (_, Kind::Dirs) => "cwd",
                 (_, Kind::Helpers) => "helpers",
+                (_, Kind::Hours) => "time",
+                (_, Kind::Dates) => "date",
                 _ => "provider",
             };
             self.menu.iter_mut().for_each(|m| m.select(value));
@@ -913,7 +916,7 @@ impl App {
             // The provider being chosen from, or with no name the one in use.
             Kind::Models => ("model.list", if menu.provider.is_empty() { json!({}) } else { json!({ "name": menu.provider }) }),
             Kind::Sessions => ("session.list", json!({})),
-            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Helpers => return,
+            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Helpers | Kind::Hours | Kind::Dates => return,
         };
         self.act(action, fields);
     }
@@ -1031,6 +1034,14 @@ impl App {
             return;
         }
         self.recent.used(kind, &value);
+        if matches!(kind, Kind::Hours | Kind::Dates) {
+            // Before the settings are listed again, which say how it is now.
+            if let Err(why) = self.recent.write_as(kind, &value) {
+                self.say(format!("This is not kept for the next time: {why}."));
+            }
+            // The chats on the empty screen have dates too.
+            self.act("session.list", json!({}));
+        }
         if kind == Kind::Helpers {
             self.menu = None;
         } else if self.back.is_some() {
@@ -1065,12 +1076,13 @@ impl App {
                 self.draft.finish_word(from, Fill::Chip(chip));
             }
             Kind::Dirs => self.act("session.cwd", json!({ "path": value })),
-            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions => {}
+            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Hours | Kind::Dates => {}
             Kind::Config => {
-                if value == "helpers" {
-                    self.pick(Kind::Helpers);
-                } else {
-                    self.command(&value, "");
+                match value.as_str() {
+                    "helpers" => self.pick(Kind::Helpers),
+                    "time" => self.pick(Kind::Hours),
+                    "date" => self.pick(Kind::Dates),
+                    _ => self.command(&value, ""),
                 }
                 self.back = self.menu.as_ref().map(|_| Kind::Config);
             }
