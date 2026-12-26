@@ -474,17 +474,13 @@ fn cache_pill(buf: &mut Buffer, chat: Rect, end: u16, app: &mut App) {
     if !pointed {
         return;
     }
-    let name = &app.snap().provider;
-    let who = if name.is_empty() { "the provider" } else { name };
-    let about = match cache {
-        Cache::Gone => format!("It has been a while since the last reply, so {who} has probably dropped this chat from its cache. Your next message would send all {size} tokens again. Compacting first costs little extra, and every message after it is smaller."),
-        Cache::Ends(_) => format!("This chat is probably in the cache of {who} for a moment longer. After that, your next message sends all {size} tokens again."),
+    let (about, press) = match cache {
+        Cache::Gone => (format!("Next message re-sends all {size} tokens"), "Click to /compact first"),
+        Cache::Ends(_) => (format!("After that, all {size} tokens are re-sent"), "Click to /compact"),
     };
-    let width = PREVIEW.min(chat.width.saturating_sub(PAD));
+    let width = (columns(&about) as u16 + 4).min(chat.width.saturating_sub(PAD));
     let inner = (width as usize).saturating_sub(4);
-    let mut lines: Vec<Line> = wrap_text(&about, inner).into_iter().map(|line| Line::styled(line, Style::new().fg(theme::text()))).collect();
-    lines.push(Line::default());
-    lines.push(Line::styled("Click to type /compact for you", Style::new().fg(theme::amber())));
+    let lines = [Line::styled(dots(&about, inner), Style::new().fg(theme::text())), Line::styled(press, Style::new().fg(theme::amber()))];
     let height = lines.len() as u16 + 2;
     if inner < 12 || height > chat.height {
         return;
@@ -1694,7 +1690,7 @@ mod tests {
         let y = seen(&mut app, 120, 40).iter().position(|r| r.contains("Probable")).unwrap() as u16;
         mouse(&mut app, MouseEventKind::Moved, 14, y);
         seen(&mut app, 120, 40);
-        assert!(has(&mut app, 120, "Click to type /compact") && has(&mut app, 120, "probably dropped"));
+        assert!(has(&mut app, 120, "Click to /compact first") && has(&mut app, 120, "re-sends all 123k tokens"));
         click(&mut app, 14, y);
         assert_eq!(app.draft.plain().as_deref(), Some("/compact"));
         // Deleted or sent, what was being written is back.
