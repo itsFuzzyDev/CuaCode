@@ -77,6 +77,8 @@ pub enum Hit {
     /// A mark of the rail, by its place in it.
     Rail(usize),
     Newest,
+    /// The warning that the provider has let go of the chat. A press writes `/compact`.
+    Cache,
     /// The newest message that has not been read, which comes back to be changed.
     Recall,
     /// One of the chats the empty screen offers.
@@ -108,6 +110,11 @@ pub struct After {
     pub since: Instant,
     until: Option<Instant>,
 }
+
+/// What a press on the warning about the cache writes.
+const COMPACT: &str = "/compact";
+/// How long without a key or the pointer counts as having been away.
+const AWAY: Duration = Duration::from_secs(60);
 
 pub struct App {
     pub sess: Option<Session>,
@@ -152,6 +159,13 @@ pub struct App {
     pub strips: icons::Strips,
     /// The pill has a box of its own where there is room, and not the edge of the message's.
     pub boxed: bool,
+    /// What the screen last said about the cache, and since when a light goes over that.
+    cached: Option<Cache>,
+    lit: Option<Instant>,
+    /// When somebody last did anything here, the pointer too.
+    here: Instant,
+    /// The message that `/compact` was put in place of, until that is gone.
+    aside: Option<Value>,
     pub pictures: Pictures,
     /// How big a cell is in pixels, where the terminal says so.
     pub cell: Option<(u16, u16)>,
@@ -265,6 +279,10 @@ impl App {
             rail: Rail::default(),
             strips: icons::Strips::default(),
             boxed: false,
+            cached: None,
+            lit: None,
+            here: now,
+            aside: None,
             pictures: Pictures::default(),
             cell: None,
             flash: None,
@@ -454,6 +472,15 @@ impl App {
         if self.fresh.due().is_some_and(|at| at <= Instant::now()) {
             self.ask_figures();
         }
+        let cached = self.cache().0;
+        if cached != self.cached {
+            if cached == Some(Cache::Gone) {
+                self.lit = Some(now);
+            }
+            self.cached = cached;
+            drew = true;
+        }
+        self.unaside();
         self.think();
         drew
     }
@@ -696,6 +723,29 @@ impl App {
             || self.rail.moving
             || self.greeting()
             || self.calling().is_some()
+            || self.warning().is_some()
+    }
+
+    /// How long the light over the warning about the cache has been going, while it is. It
+    /// goes over it once when it comes up, and once when somebody is back: a screen nobody is
+    /// at stays still.
+    pub fn warning(&self) -> Option<Duration> {
+        self.lit.map(|at| at.elapsed()).filter(|since| *since < draw::crossing(draw::WARNING))
+    }
+
+    /// Somebody did something.
+    fn back_here(&mut self) {
+        if self.here.elapsed() >= AWAY && self.cached == Some(Cache::Gone) {
+            self.lit = Some(Instant::now());
+        }
+        self.here = Instant::now();
+    }
+
+    /// Bring back what was being written, once the command that took its place is gone.
+    fn unaside(&mut self) {
+        if self.draft.is_empty() && let Some(kept) = self.aside.take() {
+            self.draft.restore(&kept);
+        }
     }
 
     /// The name is lit once, when the screen opens.
@@ -1211,6 +1261,7 @@ impl App {
 
     pub fn key(&mut self, k: KeyEvent) {
         self.since_key = Instant::now();
+        self.back_here();
         let gr = altgr(k);
         let action = if gr { None } else { self.keys.action(k.code, k.modifiers) };
         if action == Some(Action::Quit) {
@@ -1531,6 +1582,7 @@ impl App {
     pub fn mouse(&mut self, m: MouseEvent) {
         let at = Position::new(m.column, m.row);
         let before = self.railing();
+        self.back_here();
         self.hover = Some(at);
         if self.railing() != before {
             self.rested = Instant::now();
@@ -1706,6 +1758,13 @@ impl App {
                 self.go_ask(ask);
             }
             Hit::Newest => self.follow(),
+            Hit::Cache => {
+                // What was being written waits, or it would be taken for a part of the command.
+                if !self.draft.is_empty() && self.draft.plain().as_deref() != Some(COMPACT) {
+                    self.aside = Some(self.draft.save());
+                }
+                self.draft.set(COMPACT);
+            }
             Hit::List => {}
             Hit::Close => self.opened = None,
             Hit::Update => match self.update {
@@ -1977,7 +2036,7 @@ impl App {
         let session = if self.log.spans().is_empty() { String::new() } else { self.snap().session_id.clone() };
         Restore {
             session,
-            draft: self.draft.save(),
+            draft: self.aside.clone().unwrap_or_else(|| self.draft.save()),
             place: if let Place::At(row, off) = self.place { Some((row, off)) } else { None },
             host: self.host.as_ref().map(|h| h.name.clone()).unwrap_or_default(),
             ..Restore::default()

@@ -2879,8 +2879,8 @@ fn status_line(snap: &Snapshot, width: usize, ms: u128, step: Option<String>) ->
     // Whether the provider still has a long chat, while nothing is using it.
     if !snap.state.busy() {
         let said = match cache_now(snap) {
-            Some(Cache::Gone) => "cache likely gone, good time to /compact".to_string(),
-            Some(Cache::Ends(mins)) => format!("cache likely gone in {mins}m"),
+            Some(Cache::Gone) => "probable cache miss, good time to /compact".to_string(),
+            Some(Cache::Ends(mins)) => format!("cache likely ends in {mins}m"),
             None => String::new(),
         };
         if !said.is_empty() {

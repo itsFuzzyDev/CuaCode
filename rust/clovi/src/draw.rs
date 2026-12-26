@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use cuacode::cache::Cache;
 use cuacode::models::{Can, UNKNOWN};
 use cuacode::setting::KEYS;
-use cuacode::steps;
+use cuacode::steps::{self, JOIN};
 use cuacode::transcript::{Row, wrap_text};
 use cuacode::version::News;
 use cuacode_term::Opened;
@@ -175,7 +175,10 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         rail_marks(buf, chat, across.right(), app);
     }
     if app.opened.is_none() && clear > 0 {
-        corner(buf, chat, app);
+        let end = corner(buf, chat, app);
+        if panel.is_none() && list.is_none() {
+            cache_pill(buf, chat, end, app);
+        }
     }
     if panel.is_some() {
         app.pictures.shut();
@@ -442,15 +445,66 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
     hyperlinks(buf, area, app.top, &app.chat.links);
 }
 
-/// A word in the empty row under the chat, just left of the rail.
-fn corner(buf: &mut Buffer, chat: Rect, app: &mut App) {
+/// The most columns the warning about the cache takes.
+pub const WARNING: u16 = 42;
+
+/// In the empty row over the message, from the left: how long the chat is and that the
+/// provider has probably let go of it. `end` is where that row is taken from. With the pointer
+/// on it there is more, over the chat.
+fn cache_pill(buf: &mut Buffer, chat: Rect, end: u16, app: &mut App) {
+    let Some(cache) = app.cache().0 else { return };
+    let size = whole(app.snap().context_used);
+    let said = match cache {
+        Cache::Gone => "Probable cache miss".to_string(),
+        Cache::Ends(mins) => format!("Cache likely ends in {mins}m"),
+    };
+    let x = chat.x + PAD;
+    let fits = |words: &String| x as usize + columns(words) < end as usize;
+    let Some(words) = [format!(" {size} context{JOIN}{said} "), format!(" {size}{JOIN}{said} ")].into_iter().find(fits) else { return };
+    let on = Rect { x, y: chat.bottom(), width: columns(&words) as u16, height: 1 };
+    let pointed = app.over == Some(Hit::Cache) && app.select.is_none();
+    let tone = if cache == Cache::Gone { theme::amber() } else { theme::gray() };
+    Clear.render(on, buf);
+    buf.set_style(on, Style::new().bg(if pointed { theme::marked() } else { theme::band() }));
+    put_runs(buf, x, on.y, &[(words, Style::new().fg(if pointed { theme::bright() } else { tone }))]);
+    if let Some(since) = app.warning().filter(|_| !pointed) {
+        shimmer(buf, on, theme::bright(), since);
+    }
+    app.hits.push((on, Hit::Cache));
+    if !pointed {
+        return;
+    }
+    let name = &app.snap().provider;
+    let who = if name.is_empty() { "the provider" } else { name };
+    let about = match cache {
+        Cache::Gone => format!("It has been a while since the last reply, so {who} has probably dropped this chat from its cache. Your next message would send all {size} tokens again. Compacting first costs little extra, and every message after it is smaller."),
+        Cache::Ends(_) => format!("This chat is probably in the cache of {who} for a moment longer. After that, your next message sends all {size} tokens again."),
+    };
+    let width = PREVIEW.min(chat.width.saturating_sub(PAD));
+    let inner = (width as usize).saturating_sub(4);
+    let mut lines: Vec<Line> = wrap_text(&about, inner).into_iter().map(|line| Line::styled(line, Style::new().fg(theme::text()))).collect();
+    lines.push(Line::default());
+    lines.push(Line::styled("Click to type /compact for you", Style::new().fg(theme::amber())));
+    let height = lines.len() as u16 + 2;
+    if inner < 12 || height > chat.height {
+        return;
+    }
+    let at = Rect { x, y: chat.bottom() - height, width, height };
+    boxed(buf, at, theme::line());
+    for (line, y) in lines.iter().zip(at.y + 1..) {
+        buf.set_line(at.x + 2, y, line, inner as u16);
+    }
+}
+
+/// A word in the empty row under the chat, just left of the rail. Returns where it starts.
+fn corner(buf: &mut Buffer, chat: Rect, app: &mut App) -> u16 {
     let more = app.place != Place::End && app.log.rows.len() > app.seen;
     let (word, hit) = match &app.flash {
         Some((word, _)) => (word.clone(), None),
         // Where a link goes, for as long as the pointer is on it.
         None if let Some(url) = app.pointed() => (url.to_string(), None),
         None if more => ("↓ new".to_string(), Some(Hit::Newest)),
-        None => return,
+        None => return chat.right(),
     };
     let said = format!(" {} ", dots(&word, chat.width.saturating_sub(4) as usize));
     let wide = columns(&said) as u16;
@@ -458,6 +512,7 @@ fn corner(buf: &mut Buffer, chat: Rect, app: &mut App) {
     Clear.render(at, buf);
     buf.set_string(at.x, at.y, said, Style::new().fg(theme::bright()).bg(theme::band()));
     app.hits.extend(hit.map(|hit| (at, hit)));
+    at.x
 }
 
 fn rail_marks(buf: &mut Buffer, chat: Rect, right: u16, app: &mut App) {
@@ -1107,27 +1162,10 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
             put(buf, x, y, &effort, theme::gray());
             hits.push((Rect { x, y, width: wide, height: 1 }, Hit::Effort));
         }
-        // Whether the provider still has this chat, at rest and where it fits.
-        let from = x + wide + 3;
-        let words = cache_words(app.cache().0).into_iter().find(|words| from as usize + columns(words) + 3 <= end as usize);
-        if let Some(words) = words {
-            let runs = words.split_inclusive(' ').map(|w| (w.to_string(), Style::new().fg(if w == "/compact" { theme::text() } else { theme::gray() })));
-            put_runs(buf, end - 3 - columns(words) as u16, y, &runs.collect::<Vec<_>>());
-        }
     }
     app.hits.extend(hits);
     let col = (col as u16).min(app.draft_width as u16);
     (!asking && app.opened.is_none()).then(|| Position::new(text + col, at.y + 1 + (row - first) as u16))
-}
-
-/// What to say about the cache, the longest first.
-fn cache_words(cache: Option<Cache>) -> Vec<&'static str> {
-    match cache {
-        Some(Cache::Gone) => vec!["cache likely gone, good time to /compact", "cache likely gone"],
-        Some(Cache::Ends(1)) => vec!["cache likely gone in 1m"],
-        Some(Cache::Ends(_)) => vec!["cache likely gone in 2m"],
-        None => Vec::new(),
-    }
 }
 
 fn columns_of(app: &App, stretch: (usize, usize)) -> usize {
@@ -1637,23 +1675,38 @@ mod tests {
     }
 
     /// A long chat says when the provider has probably let go of it, and nothing says so
-    /// while a reply is running.
+    /// while a reply is running. A press writes the command and keeps what was there.
     #[test]
-    fn a_long_chat_says_when_its_cache_is_likely_gone() {
+    fn a_long_chat_warns_of_a_cache_miss_and_writes_the_command() {
         let mut app = working();
-        let set = |app: &mut App, left: i64| app.still.cache_ends = if left == i64::MIN { 0 } else { crate::when::now() + left };
+        app.still.cache_ends = crate::when::now() - 5;
         let has = |app: &mut App, w: u16, said: &str| seen(app, w, 40).iter().any(|r| r.contains(said));
-        set(&mut app, -5);
         assert!(!has(&mut app, 120, "cache"), "it is being used right now");
         feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
-        assert!(has(&mut app, 120, "cache likely gone, good time to /compact   123k/1m"));
-        assert!(has(&mut app, 70, "cache likely gone   123k/1m") && !has(&mut app, 50, "cache"));
-        set(&mut app, 90);
-        assert!(has(&mut app, 120, "cache likely gone in 2m"));
+        app.after = None;
+        app.pump();
+        assert!(has(&mut app, 120, " 123k context · Probable cache miss") && has(&mut app, 36, " 123k · Probable cache miss"));
+        assert!(app.warning().is_some() && app.moving());
+        // The light goes over it once, and from then on nothing is drawn for it.
+        std::thread::sleep(crossing(WARNING));
+        assert!(app.warning().is_none() && !app.moving());
+        app.draft.set("and then the tests");
+        let y = seen(&mut app, 120, 40).iter().position(|r| r.contains("Probable")).unwrap() as u16;
+        mouse(&mut app, MouseEventKind::Moved, 14, y);
+        seen(&mut app, 120, 40);
+        assert!(has(&mut app, 120, "Click to type /compact") && has(&mut app, 120, "probably dropped"));
+        click(&mut app, 14, y);
+        assert_eq!(app.draft.plain().as_deref(), Some("/compact"));
+        // Deleted or sent, what was being written is back.
+        app.draft.set("");
+        app.pump();
+        assert_eq!(app.draft.plain().as_deref(), Some("and then the tests"));
+        app.still.cache_ends = crate::when::now() + 90;
+        assert!(has(&mut app, 120, "Cache likely ends in 2m"));
         assert!(app.due().is_some_and(|at| at <= Instant::now() + Duration::from_secs(60)), "it looks again by itself");
-        for left in [600, i64::MIN] {
-            set(&mut app, left);
-            assert!(!has(&mut app, 120, "cache"));
+        for ends in [crate::when::now() + 600, 0] {
+            app.still.cache_ends = ends;
+            assert!(!has(&mut app, 120, "ache "));
         }
     }
 
