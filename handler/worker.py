@@ -830,6 +830,8 @@ class Worker:
         # process's ipc and nothing else; passed through ctx because a tool handler
         # gets ctx and cannot import the worker it is running inside.
         self.ctx["ask_user"] = self.ask_user
+        # For a tool that asks something of its own: in bypass nobody wants to be asked.
+        self.ctx["permissions"] = self.mode
         # Which window the agent has its hands in, for a frontend that shows it, and what the
         # Stop on the desktop does. See `tools/_mac.py`.
         self.ctx["screen_event"] = lambda fields: self.ipc.send("status", fields)

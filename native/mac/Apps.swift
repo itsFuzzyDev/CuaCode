@@ -57,7 +57,7 @@ final class Front {
         c.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             guard let self, let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             if let want = self.working, !self.theirs(), let last = self.last, !last.isTerminated,
-               last.processIdentifier != app.processIdentifier, Apps.running(want)?.processIdentifier == app.processIdentifier {
+               last.processIdentifier != app.processIdentifier, Apps.copies(want).contains(where: { $0.processIdentifier == app.processIdentifier }) {
                 self.lock.lock(); self.back += 1; let often = self.back > 3; self.lock.unlock()
                 if !often {
                     AXUIElementSetAttributeValue(AXUIElementCreateApplication(last.processIdentifier), "AXFrontmost" as CFString, kCFBooleanTrue)
@@ -70,15 +70,33 @@ final class Front {
 }
 
 enum Apps {
-    static func running(_ name: String) -> NSRunningApplication? {
-        // By number too, for one of two copies of an app.
-        if name.hasPrefix("pid:"), let pid = pid_t(name.dropFirst(4)) { return NSRunningApplication(processIdentifier: pid) }
-        let want = name.lowercased().replacingOccurrences(of: ".app", with: "")
+    /// Every running copy of an app. Two profiles of a browser are two programs with one name.
+    static func copies(_ name: String) -> [NSRunningApplication] {
+        // By number too, for one of them.
+        if name.hasPrefix("pid:"), let pid = pid_t(name.dropFirst(4)) { return NSRunningApplication(processIdentifier: pid).map { [$0] } ?? [] }
+        let low = name.lowercased(), want = low.hasSuffix(".app") ? String(low.dropLast(4)) : low
         let all = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }
         func names(_ a: NSRunningApplication) -> [String] {
             [a.localizedName, a.bundleIdentifier, a.bundleURL?.deletingPathExtension().lastPathComponent].compactMap { $0?.lowercased() }
         }
-        return all.first { names($0).contains(want) } ?? all.first { a in a.activationPolicy == .regular && names(a).contains { $0.contains(want) } }
+        guard let first = all.first(where: { names($0).contains(want) }) ?? all.first(where: { a in a.activationPolicy == .regular && names(a).contains { $0.contains(want) } }) else { return [] }
+        return [first] + all.filter { $0.processIdentifier != first.processIdentifier && $0.activationPolicy == .regular && $0.bundleIdentifier != nil && $0.bundleIdentifier == first.bundleIdentifier }
+    }
+    /// The copy meant: the one with a window of this title, the one the agent is in, or the one
+    /// whose window is nearest the front, which is the one the person used last.
+    static func running(_ name: String, _ title: String? = nil) -> NSRunningApplication? {
+        let all = copies(name)
+        guard all.count > 1 else { return all.first }
+        if let title, !title.isEmpty, let app = all.first(where: { titled(title, here($0)) != nil }) { return app }
+        if let id = all[0].bundleIdentifier, let pid = mine.last[id], let app = all.first(where: { $0.processIdentifier == pid }), current(pid) != nil { return app }
+        return order().lazy.compactMap { w in all.first { $0.processIdentifier == w.pid } }.first ?? all.first
+    }
+    /// The windows on this desktop from the front to the back.
+    private static func order() -> [(id: UInt32, pid: pid_t)] {
+        (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { w in
+            guard w[kCGWindowLayer as String] as? Int == 0, let id = w[kCGWindowNumber as String] as? UInt32, let pid = w[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+            return (id, pid)
+        }
     }
 
     /// The program this one was started from: a terminal, or an app with one in it.
@@ -141,7 +159,7 @@ enum Apps {
     struct Held { let window: AXUIElement, id: UInt32 }
     /// What one chat may use. `made` are windows the agent opened, and what came up out of them.
     /// `may` are windows of the person's that they said yes to.
-    private struct Rights { var made: Set<UInt32> = [], may: Set<UInt32> = [], at: [pid_t: [Held]] = [:] }
+    private struct Rights { var made: Set<UInt32> = [], may: Set<UInt32> = [], at: [pid_t: [Held]] = [:], last: [String: pid_t] = [:] }
     private static var rights: [String: Rights] = [:]
     /// The chat that the request which is running came from. Only that one queue touches any of this.
     static var chat = ""
@@ -159,6 +177,7 @@ enum Apps {
     private static func hold(_ h: Held, _ pid: pid_t, made: Bool) {
         mine.at[pid, default: []].removeAll { $0.id == h.id }
         mine.at[pid, default: []].append(h)
+        if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier { mine.last[id] = pid }
         if made { mine.made.insert(h.id) } else if !mine.made.contains(h.id) { mine.may.insert(h.id) }
     }
     static func hold(_ t: Target) { hold(Held(window: t.window, id: t.id), t.pid, made: false) }
@@ -212,7 +231,7 @@ enum Apps {
     /// Whether the next thing done in this app would be done in a window of the person's that
     /// they have not been asked about.
     static func whose(_ name: String, _ title: String?) throws -> [String: Any] {
-        guard let app = running(name), app.processIdentifier != host else { return ["theirs": false] }
+        guard let app = running(name, title), app.processIdentifier != host else { return ["theirs": false] }
         let own = current(app.processIdentifier) != nil
         var out: [String: Any] = ["theirs": false, "own": own, "app": app.localizedName ?? name, "pid": Int(app.processIdentifier), "window": "", "id": app.bundleIdentifier ?? ""]
         let all = try list(app), named = title.map { !$0.isEmpty } ?? false
@@ -225,9 +244,36 @@ enum Apps {
         guard let h = named ? titled(title!, all) : focused(app, all) else { return out }
         out["theirs"] = !mine.made.contains(h.id) && !mine.may.contains(h.id)
         out["window"] = attr(h.window, "AXTitle") as? String ?? ""
+        out["wid"] = Int(h.id)
+        // More than one that could be meant, and only the person knows which.
+        let every = named ? [] : windows(name)
+        if every.count > 1 { out["choices"] = every.prefix(8).map { ["wid": Int($0.held.id), "title": $0.title] as [String: Any] }; out["copies"] = Set(every.map(\.pid)).count }
         // An app that shows a file as a tab puts it in a window that is there already.
         out["tabs"] = browser(app) || Target.isChromium(app.bundleURL, app.bundleIdentifier)
         return out
+    }
+
+    /// The windows of every copy of the app here, the front one first, each with a title of its own.
+    private static func windows(_ name: String) -> [(held: Held, pid: pid_t, title: String)] {
+        let place = Dictionary(order().enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var all = copies(name).flatMap { app in here(app).map { ($0, app.processIdentifier, attr($0.window, "AXTitle") as? String ?? "") } }
+        all.sort { place[$0.0.id] ?? .max < place[$1.0.id] ?? .max }
+        var seen: [String: Int] = [:]
+        return all.map { h, pid, title in
+            let short = title.isEmpty ? "A window without a name" : title.count > 70 ? title.prefix(69) + "\u{2026}" : title
+            seen[short, default: 0] += 1
+            return (h, pid, seen[short]! > 1 ? "\(short) (\(seen[short]!))" : short)
+        }
+    }
+    /// The one the person picked.
+    static func use(_ name: String, _ id: UInt32) throws {
+        guard let w = windows(name).first(where: { $0.held.id == id }) else { throw Failure("That window is gone. Look again.") }
+        hold(w.held, w.pid, made: false)
+    }
+    /// The titles of the app's other windows, so that the agent knows they are there.
+    static func others(_ t: Target) -> [String] {
+        guard let id = t.app.bundleIdentifier else { return [] }
+        return windows(id).filter { $0.held.id != t.id }.prefix(6).map(\.title)
     }
 
     static func browser(_ app: NSRunningApplication) -> Bool {
@@ -239,9 +285,9 @@ enum Apps {
 
     /// Opens the app, or something in it, and leaves the agent in the window it is in. With
     /// `fresh` that is a new one, for a person who wants theirs left alone.
-    static func begin(_ name: String, _ what: String?, fresh: Bool) throws {
+    static func begin(_ name: String, _ what: String?, fresh: Bool, near: String? = nil) throws {
         let what = what.flatMap { $0.isEmpty ? nil : $0 }
-        let was = running(name)
+        let was = running(name, near)
         if let was, was.processIdentifier == host { _ = try find(name, nil) }
         let open = try was.map { try !list($0).isEmpty || elsewhere($0) } ?? false
         guard let app = was, open else {
@@ -262,6 +308,12 @@ enum Apps {
         guard fresh || own else {
             // A window they said yes to. What is opened can be a tab in any of theirs.
             guard what != nil || here(app).isEmpty else { return }
+            // In a tab of its own in that very window, and not over the page they have there.
+            if let what, browser(app), let h = current(pid) ?? focused(app, here(app)) {
+                hold(h, pid, made: false)
+                try visit(what, in: Target(app: app, root: AXUIElementCreateApplication(pid), window: h.window, id: h.id), tab: true)
+                return
+            }
             _ = try start(name, what); usleep(300_000)
             if let h = focused(app, here(app)) { hold(h, pid, made: false) }
             return
@@ -277,14 +329,7 @@ enum Apps {
         }
         guard let what else { return }
         if isBrowser {
-            // Typed into the agent's window. macOS would hand it to whichever window it likes, and
-            // that can be the person's.
-            let url = what.contains("://") ? what : URL(fileURLWithPath: (what as NSString).expandingTildeInPath).absoluteString
-            let t = try target(name, window: nil, patience: 2), hands = Hands(t)
-            Elements.settle(t, patience: 2)
-            try hands.press("cmd+l"); usleep(150_000)
-            _ = try hands.type(url, into: nil)
-            try hands.press("return"); usleep(400_000)
+            try visit(what, in: try target(name, window: nil, patience: 2), tab: false)
             return
         }
         let before = Set(here(app).map(\.id))
@@ -293,6 +338,17 @@ enum Apps {
         else if fresh, !Target.isChromium(app.bundleURL, app.bundleIdentifier) {
             throw Failure("\(what) was opened, but not in a window of its own, so it is in one the person has. Look at that window by its title to go on. They are asked if you can use it.")
         }
+    }
+
+    /// Typed into this window. macOS would hand the address to whichever window it likes, and that
+    /// can be another one of the person's, or one in another profile.
+    private static func visit(_ what: String, in t: Target, tab: Bool) throws {
+        let url = what.contains("://") ? what : URL(fileURLWithPath: (what as NSString).expandingTildeInPath).absoluteString, hands = Hands(t)
+        Elements.settle(t, patience: 2)
+        if tab { try hands.press("cmd+t"); usleep(350_000) }
+        try hands.press("cmd+l"); usleep(150_000)
+        _ = try hands.type(url, into: nil)
+        try hands.press("return"); usleep(400_000)
     }
 
     private static func new(_ app: NSRunningApplication, not had: Set<UInt32>, _ seconds: Double) -> Held? {
@@ -314,7 +370,7 @@ enum Apps {
     /// The window to work in: the one named, the one the agent is in, or the one the app itself
     /// would type into.
     private static func find(_ name: String, _ title: String?) throws -> Target {
-        guard let app = running(name) else { throw Failure("\(name) is not open. app_open opens it, behind the person's own windows.") }
+        guard let app = running(name, title) else { throw Failure("\(name) is not open. app_open opens it, behind the person's own windows.") }
         let pid = app.processIdentifier, called = app.localizedName ?? name
         guard pid != host else { throw Failure("\(called) is where this chat is running, so it is left alone. The shell tool runs commands.") }
         let root = AXUIElementCreateApplication(pid)
@@ -325,7 +381,7 @@ enum Apps {
             pick = titled(title, all)
             if pick == nil {
                 throw Failure("\(called) has no window with \"\(title)\" in its title on this desktop. It has: "
-                              + all.map { "\"\(attr($0.window, "AXTitle") as? String ?? "")\"" }.joined(separator: ", "))
+                              + windows(name).prefix(8).map { "\"\($0.title)\"" }.joined(separator: ", "))
             }
         } else { pick = try current(pid) ?? focused(app, list(app)) }
         guard let pick else { throw Failure("\(called) has no window on this desktop. app_open gives it one.") }

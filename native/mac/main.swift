@@ -39,6 +39,7 @@ final class Worker {
         if stopped { throw Failure("Stopped by the person.") }
         guard let name = c["app"] as? String, !name.isEmpty else { throw Failure("Say which app.") }
         if op == "give back" { Apps.giveBack(name); return [:] }
+        if op == "use" { try Apps.use(name, UInt32(c["wid"] as? Int ?? 0)); return [:] }
         if op == "whose" { return try Apps.whose(name, c["window"] as? String) }
         // Until the turn is over: an app can come forward long after what made it, such as when a
         // page has loaded.
@@ -46,18 +47,25 @@ final class Worker {
         switch op {
         case "open":
             Front.shared.did(); defer { Front.shared.did() }
-            try Apps.begin(name, c["open"] as? String, fresh: c["fresh"] as? Bool ?? false)
+            try Apps.begin(name, c["open"] as? String, fresh: c["fresh"] as? Bool ?? false, near: c["near"] as? String)
             // Its window can be a moment behind the app, and what is in it a moment behind that.
             let t = try Apps.target(name, window: nil, patience: 10)
             if stopped { throw Failure("Stopped by the person.") }
             using(t); Elements.settle(t)
-            return try look(t, c)
+            return others(t, try look(t, c))
         case "look":
             let t = try Apps.target(name, window: c["window"] as? String); using(t)
-            return try look(t, c)
+            return others(t, try look(t, c))
         case "act": return try act(c, name)
         default: throw Failure("There is no \(op).")
         }
+    }
+
+    private func others(_ t: Target, _ out: [String: Any]) -> [String: Any] {
+        let all = Apps.others(t)
+        guard !all.isEmpty else { return out }
+        let says = "\(t.name) has other windows too: \(all.map { "\"\($0)\"" }.joined(separator: ", ")). To work in one, give words of its title as `window`."
+        return out.merging(["notes": [out["notes"] as? String ?? "", says].filter { !$0.isEmpty }.joined(separator: " ")]) { $1 }
     }
 
     private func using(_ t: Target) {
@@ -74,6 +82,9 @@ final class Worker {
     private func look(_ t: Target, _ c: [String: Any]) throws -> [String: Any] {
         Elements.rouse(t)
         var page = Elements.read(t)
+        // A browser makes its list of what is in a page only once somebody has asked for it.
+        let end = Date().addingTimeInterval(2.5)
+        while page.items.count < 5, Apps.browser(t.app), Date() < end, !stopped { usleep(150_000); page = Elements.read(t) }
         let size = t.frame.size, scale = min(1, 1500 / max(size.width, 1))
         var notes: [String] = []
         let read = c["read"] as? Bool ?? false

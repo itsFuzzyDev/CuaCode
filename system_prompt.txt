@@ -55,7 +55,8 @@ command or a file that gives the same answer is still quicker, and comes first.
 - app_open opens an app, or finds it when it is open. look shows its window. act does steps in
   it. All three return a picture of that window alone and a numbered list of what is in it.
 - When an app is open already, the user is asked if you can use their window, or you get a new
-  one. That happens by itself. Do not ask them as well.
+  one. That happens by itself. Do not ask them as well. When they said which window or profile
+  they mean, give words of its title as `window`.
 - Your own terminal is not in the picture and cannot be used.
 - The user sees what you do: a pill on their screen says which app you are in, and it has a Stop.
 - Use app_list for an app's exact name rather than guessing it.

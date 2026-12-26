@@ -311,9 +311,10 @@ app is in use and has Watch and Stop, and the frontend gets a live picture as
 `screen` status events. It needs Accessibility and Screen Recording for the
 terminal. A model that cannot see can work from the numbered lists.
 
-When an app is open already the user is asked once in a chat if their window can
-be used, for that chat or for 6 hours up to always. No means a new window. What
-was allowed for longer is in `apps.json` in the state directory, and `/settings`
+When an app is open already the user is asked if their window can be used, and
+which one when there are several, for that chat or for 6 hours up to always. No
+means a new window. In bypass mode only password apps and System Settings are
+asked about. What was allowed for longer is in `apps.json` in the state directory, and `/settings`
 in clovi takes it back under "Apps it can use".
 
 clovi sends a notification when a reply is finished and when the user has to

@@ -29,7 +29,8 @@ for line in sys.stdin:
     op, n = c["op"], c.get("id")
     if op == "status": say({"event": "using", "app": "pill: " + c["text"], "window": "", "w": 1, "h": 1}); continue
     if op == "halt": say({"event": "stop"}); continue
-    if op == "whose": say({"id": n, "ok": {"theirs": not own or c.get("window") == "Mail to Sam", "app": c["app"], "window": "Mail to Sam", "pid": 7, "id": {"Passwords": "com.apple.Passwords"}.get(c["app"], "org.test." + c["app"].lower()), "own": own, "tabs": c["app"] == "Firefox", "elsewhere": c["app"] == "Far"}}); continue
+    if op == "whose": say({"id": n, "ok": {"theirs": not own or c.get("window") == "Mail to Sam", "app": c["app"], "window": "Mail to Sam", "pid": 7, "wid": 70, **({"choices": [{"wid": 70, "title": "Home"}, {"wid": 71, "title": "Work: Calendar"}], "copies": 2 if c["app"] == "Twins" else 1} if c["app"] in ("Many", "Twins") and not c.get("window") else {}), "id": {"Passwords": "com.apple.Passwords"}.get(c["app"], "org.test." + c["app"].lower()), "own": own, "tabs": c["app"] == "Firefox", "elsewhere": c["app"] == "Far"}}); continue
+    if op == "use": own = True; say({"event": "using", "app": "picked " + str(c["wid"]), "window": "", "w": 1, "h": 1}); say({"id": n, "ok": {}}); continue
     if op == "give back": own = False; say({"id": n, "ok": {}}); continue
     if op == "release": halted = True; say({"event": "using", "app": "late", "window": "", "w": 1, "h": 1}); continue
     if c.get("app") == "Broken": say({"id": n, "error": "Broken has no window."}); continue
@@ -116,7 +117,7 @@ def test_only_a_plain_answer_is_remembered():
         except RuntimeError as e:
             assert said in str(e), e
             got = None
-        assert got is want and len(_mac._answers) == (want is not None), (said, got)
+        assert got is want and bool(_mac._answers) == (want is not None), (said, got)
 
 
 def asks(*answers):
@@ -298,6 +299,36 @@ def test_the_pill_is_told_what_is_thought_only_while_it_is_up():
     _mac.status("too late")
     for said, words in (("Let me check the flights. Then I will compare.", "Let me check the flights"), ("## Plan\n- a", "Plan"), ("", ""), ("x" * 200, ""), ("Done: all good", "Done")):
         assert _first_words(said) == words, (said, _first_words(said))
+
+
+def test_bypass_asks_nothing_but_about_passwords():
+    for mode, app, asks in (("bypass", "Firefox", 0), ("bypass", "Many", 0), ("off", "Passwords", 0), ("bypass", "Passwords", 1), ("ask", "Firefox", 1), ("auto", "Firefox", 1)):
+        helper()
+        c, asked, _ = ctx(_mac.YES, permissions=mode)
+        got = _mac.ask(c, "look", app=app)
+        assert not got["fresh"] and len(asked) == asks, (mode, app, asked)
+        assert asks or not _mac._answers, "another mode asks again"
+
+
+def test_with_several_windows_the_person_says_which():
+    helper()
+    ask, seen = asks("Work: Calendar")
+    told = []
+    c = {"ask_user": ask, "session_dir": str(TMP / "one"), "screen_event": told.append}
+    assert not _mac.ask(c, "look", app="Many")["fresh"]
+    assert seen == [("Which Many window can I use?", ["Home", "Work: Calendar", _mac.ANY, _mac.NO])], seen
+    assert told[0]["app"] == "picked 71" and _mac._answers == {(str(TMP / "one"), "window", 71): True}
+    # In words, as they are typed or spoken.
+    for said, window in (("calendar", 71), ("Home.", 70), ("yes", 70)):
+        helper()
+        ask, _ = asks({"answer": said})
+        assert not _mac.ask({"ask_user": ask, "session_dir": str(TMP / "one")}, "look", app="Many")["fresh"]
+        assert _mac._answers == {(str(TMP / "one"), "window", window): True}, (said, _mac._answers)
+    # Two profiles: for longer would be for both.
+    helper()
+    ask, seen = asks(_mac.NO)
+    c = {"ask_user": ask, "session_dir": str(TMP / "one")}
+    assert _mac.ask(c, "look", app="Twins")["fresh"] is True and seen[0][1] == ["Home", "Work: Calendar", _mac.NO]
 
 
 def test_a_step_is_understood_however_it_is_written():

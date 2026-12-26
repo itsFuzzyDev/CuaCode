@@ -143,9 +143,10 @@ HELPER = Helper()
 
 
 YES, LONGER, NO = "Yes, for this chat", "Yes, for longer", "No, open a new one"
+ANY = "Any of them, for longer"
 _YES = {"yes", "y", "yeah", "yep", "sure", "ok", "okay", "go ahead", "yes for this chat", "for this chat", "this chat", "yes use it", "use it", "use mine"}
 _NO = {"no", "n", "nope", "no open a new one", "open a new one", "new one", "new window", "open a new window"}
-_answers = {}       # (session, process of the app) -> may its open window be used, in this chat
+_answers = {}       # (session, a window, or the process for a no to all) -> may it be used, in this chat
 _lent = {}          # the same -> the app's identifier, where it is used because of a longer answer
 
 
@@ -165,11 +166,13 @@ def ask(ctx, op: str, **args) -> dict:
     # shows files as tabs would put it in theirs.
     alone = op == "open" and what and "://" not in what and not found.get("tabs")
     # One on another desktop cannot be used from here, so asking for it would be for nothing.
+    found = {**found, "named": bool(args.get("window")), "ask": args.get("app")}
     if not alone and not found.get("elsewhere") and _allowed(ctx, found): return HELPER.ask(ctx, op, **args)
     if found.get("own") and args.get("window"):
         raise RuntimeError(f"\"{found.get('window')}\" is the person's own window and they want it left alone. "
                            "Leave out `window` to go on in yours")
     new = {k: v for k, v in args.items() if k in ("app", "open", "picture", "zoom", "read", "keep")}
+    if args.get("window"): new["near"] = args["window"]     # in the copy of the app that one is of
     got = HELPER.ask(ctx, "open", **new, fresh=True)
     if op == "act":
         # Its steps were for the other window.
@@ -191,28 +194,54 @@ def _allowed(ctx, found: dict) -> bool:
     unless they have said yes for longer."""
     get = ctx.get if hasattr(ctx, "get") else lambda k: None
     key, name, app = _key(ctx, found), found["app"], found.get("id") or ""
-    if key in _answers: return _answers[key]
+    # A yes is for one window. A no to all of them is for the app.
+    window = (key[0], "window", found.get("wid"))
+    for k in ((window,) if found.get("named") else (window, key)):
+        if k in _answers: return _answers[k]
     if apps.allowed(app):
         _lent[key] = app
         return True
+    # Bypass is for not being asked. What passwords and System Settings hold is asked about even
+    # so, as bypass does for what cannot be undone. Nothing is remembered: the mode can change.
+    if get("permissions") == "off" or get("permissions") == "bypass" and apps.longer(app): return True
     put = get("ask_user")
     if not callable(put): return False      # with nobody there to ask, theirs is left alone
-    options = [YES, LONGER, NO] if apps.longer(app) else [YES, NO]
-    got = put(f"Can I use your open {name} window?", options, found.get("window") or "")
+    # Asked for another copy of the app, a longer yes would be one for that copy too.
+    longer = apps.longer(app) and found.get("copies", 1) < 2
+    several = [] if found.get("named") else found.get("choices") or []
+    if several:
+        got = put(f"Which {name} window can I use?", [c["title"] for c in several] + ([ANY] if longer else []) + [NO], "")
+    else:
+        got = put(f"Can I use your open {name} window?", [YES, LONGER, NO] if longer else [YES, NO], found.get("window") or "")
     plain = _plain(got)
-    if plain in _YES: _answers[key] = True
-    elif plain in _NO or got.get("error") == "declined": _answers[key] = False
-    elif got.get("choice") == LONGER:
+    picked = next((c for c in several if got.get("choice") == c["title"]), None) or _meant(plain, several)
+    if picked:
+        HELPER.ask(ctx, "use", app=found.get("ask") or name, wid=picked["wid"])
+        _answers[(key[0], "window", picked["wid"])] = True
+        return True
+    # A yes to which one is the one they used last.
+    if plain in _YES: _answers[window] = True
+    elif plain in _NO or got.get("error") == "declined":
+        _answers[window] = False
+        if not found.get("named"): _answers[key] = False
+    elif got.get("choice") in (LONGER, ANY):
         # Said out loud it is for this chat: speech is misheard, and this would outlast it.
-        if got.get("voice"): _answers[key] = True
-        else: return _for_longer(put, key, name, app)
+        if got.get("voice"): _answers[window] = True
+        else: return _for_longer(put, key, window, name, app)
     # Neither: a cancel, or an answer with more in it than a yes. Nothing is remembered.
     elif plain: raise RuntimeError(f"asked if you can use their open {name} window, the person said: {got.get('answer')!r}. Nothing was done")
     else: raise RuntimeError(got.get("error") or "the person did not answer, and nothing was done")
-    return _answers[key]
+    return _answers[window]
 
 
-def _for_longer(put, key: tuple, name: str, app: str) -> bool:
+def _meant(plain: str, several: list):
+    """The one window whose title has these words, for an answer that was typed or spoken."""
+    if not plain or plain in _YES or plain in _NO: return None
+    has = [c for c in several if plain in _plain({"answer": c["title"]})]
+    return has[0] if len(has) == 1 else None
+
+
+def _for_longer(put, key: tuple, window: tuple, name: str, app: str) -> bool:
     got = put(f"For how long can I use your {name} windows?", list(apps.TIMES), "You can take it back in the settings, under Apps it can use.", typed=False)
     picked = got.get("choice")
     if picked in apps.TIMES and not got.get("voice"):
@@ -220,11 +249,11 @@ def _for_longer(put, key: tuple, name: str, app: str) -> bool:
         _lent[key] = app
         return True
     if _plain(got) in _NO:
-        _answers[key] = False
+        _answers[window] = _answers[key] = False
         return False
     # They had said yes before this, so without a time it is a yes for this chat.
     if picked or got.get("error") == "declined":
-        _answers[key] = True
+        _answers[window] = True
         return True
     raise RuntimeError(got.get("error") or f"asked for how long you can use their {name} windows, the person said: {got.get('answer')!r}. Nothing was done")
 
