@@ -59,6 +59,7 @@ use ratatui::{Frame, Terminal};
 use cuacode::attach;
 use cuacode::hosts::{self, Host};
 use cuacode::session::{self, Session, Snapshot};
+use cuacode::setting::{self, Setting};
 use cuacode::steps;
 use cuacode::transcript::{Mood, Row, Transcript};
 use cuacode::version;
@@ -1587,13 +1588,14 @@ impl App {
             }
             if text == "/permissions" || text.starts_with("/permissions ") {
                 let arg = text["/permissions".len()..].trim().to_lowercase();
+                let (arg, here) = setting::scoped(&arg);
                 self.input.clear();
                 self.caret = 0;
-                match arg.as_str() {
+                match arg {
                     // On its own it is the question, and the list is the answer.
                     "" => self.pick(Kind::Permissions),
                     mode @ ("ask" | "auto" | "bypass" | "off") => {
-                        self.act("permission.mode", serde_json::json!({ "mode": mode }));
+                        self.set(Setting::Permissions, mode, "", here);
                     }
                     other => self.say(format!("There is no permission mode called {other}. Choose ask, auto, bypass or off.")),
                 }
@@ -2323,7 +2325,8 @@ impl App {
                     open.move_sel(1);
                 }
             }
-            KeyCode::Enter | KeyCode::Tab => self.choose(),
+            KeyCode::Enter => self.choose(false),
+            KeyCode::Tab => self.choose(true),
             // The filter is the tail of the line, so one character comes off
             // both. Taking the trigger itself off is what closes the menu.
             KeyCode::Backspace => {
@@ -2394,8 +2397,9 @@ impl App {
     /// Put the chosen row on the line or send it, whichever the row is for.
     ///
     /// The trigger and the filter go either way, so what is left is the thing
-    /// itself -- and for a picker, nothing at all.
-    fn choose(&mut self) {
+    /// itself -- and for a picker, nothing at all. `here` is tab, which makes a setting
+    /// this chat's alone and is enter everywhere else.
+    fn choose(&mut self, here: bool) {
         let Some((kind, anchor, item)) = self.menu.as_ref().and_then(|open| {
             open.chosen().map(|item| (open.kind, open.anchor, item.clone()))
         }) else {
@@ -2415,13 +2419,13 @@ impl App {
             // the line, and the line is left as it was.
             Kind::Providers => {
                 self.menu = None;
-                self.act("provider.use", serde_json::json!({ "name": value }));
+                self.set(Setting::Provider, &value, "", here);
             }
             Kind::Models => {
                 let provider =
                     self.menu.as_ref().map(|open| open.provider.clone()).unwrap_or_default();
                 self.menu = None;
-                self.act("provider.set", serde_json::json!({ "name": provider, "model": value }));
+                self.set(Setting::Model, &value, &provider, here);
             }
             // Carrying on with an older conversation. The worker replays it and
             // the screen fills in from that, so nothing goes on the line.
@@ -2447,7 +2451,7 @@ impl App {
             // A picker is a switch, so nothing about it goes on the line.
             Kind::Permissions => {
                 self.menu = None;
-                self.act("permission.mode", serde_json::json!({ "mode": value }));
+                self.set(Setting::Permissions, &value, "", here);
             }
             // The one picker that replaces the worker instead of talking to it.
             // An empty value is this machine, which is where a screen starts.
@@ -2510,6 +2514,11 @@ impl App {
                 self.menu = None;
             }
         }
+    }
+
+    fn set(&mut self, setting: Setting, value: &str, provider: &str, here: bool) {
+        let (action, fields) = setting.choose(value, provider, here);
+        self.act(action, fields);
     }
 
     /// Open one of the lists a command reaches rather than a trigger. It is a

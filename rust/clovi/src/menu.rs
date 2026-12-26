@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use cuacode::hosts::Host;
 use cuacode::session::Snapshot;
+use cuacode::setting::{ALONE, Setting};
 use cuacode::steps;
 use serde_json::{Value, json};
 
@@ -51,6 +52,17 @@ impl Kind {
             Kind::Hosts => "Choose a computer",
             Kind::Config => "Settings",
             Kind::Helpers => "Helper models",
+        }
+    }
+
+    /// The setting its rows are values of.
+    pub fn setting(self) -> Option<Setting> {
+        match self {
+            Kind::Providers => Some(Setting::Provider),
+            Kind::Models => Some(Setting::Model),
+            Kind::Efforts => Some(Setting::Effort),
+            Kind::Permissions => Some(Setting::Permissions),
+            _ => None,
         }
     }
 
@@ -255,6 +267,13 @@ impl Menu {
     pub fn chosen(&self) -> Option<&Item> {
         self.item(self.at)
     }
+
+    /// Whether choosing this row sets something, for this chat or for all of them. A
+    /// provider for a side job only leads on to its models.
+    pub fn sets(&self) -> bool {
+        let leads_on = self.role.is_some() && self.kind == Kind::Providers && self.chosen().is_some_and(|i| !i.value.is_empty());
+        self.kind.setting().is_some() && !leads_on
+    }
 }
 
 /// How well a row matches: its tier, how scattered the match is, and which characters of
@@ -388,12 +407,13 @@ pub fn commands(reply: &Value) -> Vec<Item> {
 pub fn currently(items: &mut [Item], snap: &Snapshot) {
     for item in items {
         let now = match item.value.as_str() {
-            "provider" => snap.provider.clone(),
-            "model" => snap.model.clone(),
-            "effort" => snap.effort.to_lowercase(),
-            "permissions" => snap.mode.clone(),
+            "provider" => Setting::Provider,
+            "model" => Setting::Model,
+            "effort" => Setting::Effort,
+            "permissions" => Setting::Permissions,
             _ => continue,
-        };
+        }
+        .now(snap);
         if !now.is_empty() {
             // The choices are in the list it opens.
             let what = item.hint.split(':').next().unwrap_or("");
@@ -543,8 +563,12 @@ impl Role {
             let first = ROLES[0].named(helpers);
             return if ROLES.iter().all(|role| role.named(helpers) == first) { first } else { ("", "") };
         }
-        let row = rows(helpers, "helpers").find(|r| text(r, "role") == self.key).unwrap_or(&Value::Null);
+        let row = self.row(helpers);
         (text(row, "provider"), text(row, "model"))
+    }
+
+    fn row<'a>(&self, helpers: &'a Value) -> &'a Value {
+        rows(helpers, "helpers").find(|r| text(r, "role") == self.key).unwrap_or(&Value::Null)
     }
 
     /// A list made for the chat, as the choice this job has.
@@ -597,12 +621,15 @@ pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, about: &About) -> 
 /// The side jobs and who does each.
 pub fn helpers(helpers: &Value) -> Vec<Item> {
     let row = |role: &Role| {
-        let hint = match role.named(helpers) {
+        let mut hint = match role.named(helpers) {
             _ if role.key == EVERY.key => "use one model for all four".to_string(),
             ("", _) => format!("automatic, {}", role.unset),
             (who, "") => who.to_string(),
             (who, model) => format!("{model} ({who})"),
         };
+        if role.row(helpers).get("own") == Some(&json!(true)) {
+            hint = format!("{hint}, {ALONE}");
+        }
         Item::new(role.label, hint, role.key)
     };
     ROLES.iter().chain([&EVERY]).map(row).collect()
@@ -610,10 +637,10 @@ pub fn helpers(helpers: &Value) -> Vec<Item> {
 
 fn settings(snap: &Snapshot, folder: &str) -> Vec<Item> {
     vec![
-        Item::new("Provider", &snap.provider, "provider"),
-        Item::new("Model", &snap.model, "model"),
-        Item::new("Effort", snap.effort.to_lowercase(), "effort"),
-        Item::new("Permissions", &snap.mode, "permissions"),
+        Item::new("Provider", Setting::Provider.now(snap), "provider"),
+        Item::new("Model", Setting::Model.now(snap), "model"),
+        Item::new("Effort", Setting::Effort.now(snap), "effort"),
+        Item::new("Permissions", Setting::Permissions.now(snap), "permissions"),
         Item::new("Folder", folder, "cwd"),
     ]
 }

@@ -199,7 +199,7 @@ def trigger(settings: dict, cfg: dict = None) -> int:
     and wins, so a 300k and a 180k model need not share one count.
     """
     from handler import config
-    cfg = cfg if cfg is not None else config.load()
+    cfg = cfg if cfg is not None else config.current()
     name = settings.get("provider", "")
     model = settings.get("model") or config.model_for(name, cfg)
     override = config.local_param(name, model, "compact", cfg)
@@ -500,7 +500,7 @@ def compactor(cfg: dict = None) -> dict:
     """Which provider and model write the sections. Blank means the conversation's own.
     The note is always the conversation's own model's: see note()."""
     from handler import config
-    cfg = cfg if cfg is not None else config.load()
+    cfg = cfg if cfg is not None else config.current()
     got = cfg.get("compactor")
     got = got if isinstance(got, dict) else {}
     return {"provider": str(got.get("provider") or ""), "model": str(got.get("model") or "")}
@@ -538,7 +538,7 @@ def _note_room(who: dict) -> int:
     """Characters of conversation the note's writer can be shown: half its window."""
     from handler import config
     from handler.agent import providers
-    name = who["provider"] or config.load().get("active") or "ollama"
+    name = who["provider"] or config.current().get("active") or "ollama"
     try: window = config.context_window(name, who["model"] or config.model_for(name))
     except Exception as e:
         faults.note(f"the context window of {name}", e, "the note is written from less of the chat")

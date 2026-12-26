@@ -47,6 +47,10 @@ ALIASES = {"compress": "compact"}
 # space in it, and every other command keeps the word rule.
 PATHS = frozenset({"cwd"})
 
+# Said after the argument, the choice is for this chat and no other: `/model x -s`.
+THIS_CHAT = "-s"
+SCOPED = frozenset({"provider", "model", "vision", "effort"})
+
 _ALL = frozenset(name for name, _, _ in COMMANDS) | frozenset(ALIASES)
 _BLOCKING = frozenset(name for name, _, blocking in COMMANDS if blocking) | frozenset(ALIASES)
 
@@ -66,6 +70,12 @@ def _argument(text: str, k: int) -> tuple[str, int]:
     while end < n and not text[end].isspace():
         end += 1
     return text[k:end], end
+
+
+def scoped(arg: str) -> tuple[str, bool]:
+    """A command's argument, and whether it was only meant for this chat."""
+    head, _, last = arg.rpartition(" ")
+    return (head, True) if last == THIS_CHAT else (arg, False)
 
 
 def listing() -> list:
@@ -119,6 +129,10 @@ def parse(text: str) -> Result:
                         k += 1
                     if k < n and (name in PATHS or text[k].isalnum() or text[k] in "._:"):
                         arg, k = _argument(text, k)
+                        # Handed on with the argument, for `scoped` to take off again.
+                        rest = text[k:].lstrip()
+                        if name in SCOPED and rest.split(None, 1)[:1] == [THIS_CHAT]:
+                            arg, k = f"{arg} {THIS_CHAT}", n - len(rest) + len(THIS_CHAT)
                 (blocking if name in _BLOCKING else parallel).append((name, arg))
                 i = k
                 continue
@@ -146,6 +160,12 @@ if __name__ == "__main__":
         assert names(r) == [] and r.text == said, (said, r)
     r = parse(" /effort high /provider fr explain X")
     assert names(r) == [("effort", "high"), ("provider", "fr")] and r.text.strip() == "explain X", r
+    r = parse("/model gpt-5 -s /effort high")
+    assert names(r) == [("model", "gpt-5 -s"), ("effort", "high")] and r.text.strip() == "", r
+    assert scoped("gpt-5 -s") == ("gpt-5", True) and scoped("gpt-5") == ("gpt-5", False)
+    # One that starts with it is another word, and `/cwd` takes no such thing.
+    assert names(parse("/model gpt-5 -sx")) == [("model", "gpt-5")]
+    assert names(parse("/cwd /tmp -s")) == [("cwd", "/tmp")]
     assert names(parse("/context")) == [("context", "")]
     assert names(parse("/usage plus rest")) == [("usage", "")] and "rest" in parse("/usage plus rest").text
     # A slash glued to a word, a path, or an unknown name is prose.

@@ -91,6 +91,11 @@ def _size(text: str) -> float:
         return 0
 
 
+# The side jobs, as a sentence names them.
+SIDE_JOBS = {"vision": "images", "steps": "step names", "compactor": "chat summaries",
+             "permission": "auto approvals"}
+
+
 class Refused(ValueError):
     """A /command that did nothing, with the whole sentence that says why."""
 
@@ -108,20 +113,17 @@ class Worker:
         # is not there.
         self.detached = detached
         self.ctx = terminal_ctx(ipc.terminal_info)
-        self.settings = config.settings()
+        # Set by `permission.mode` without a scope, for every chat this process opens.
+        self.standing_mode = ""
         # A session exists from boot: its folder is born with the first record and an
-        # unused one is dropped on exit. Effort starts at the account default.
-        self.sess = Session.create(provider=self.settings["provider"],
-                                   model=self.settings.get("model", ""),
-                                   effort_level=config.default_effort())
+        # unused one is dropped on exit.
+        self.sess = Session.create()
+        self.settle()
         self.messages = self.sess.messages()
         # Set at boot and on every swap: /compact runs at the prompt with no turn in
         # flight, and a fold that could only find the session mid-turn would answer
         # "nothing to fold" to the one command that exists to fold on demand.
         self.ctx["session"] = self.sess
-        # ask | auto | bypass | off, for calls a tool declares need asking; a frontend
-        # re-declares it once it is up.
-        self.mode = "off" if detached else config.permission_mode()
         # The last round's cost, read by /context: one round, not a running total.
         self.last_turn = {}
         # Set when a turn is cancelled, spent on the next one. It has to travel between
@@ -140,21 +142,108 @@ class Worker:
         # The ready line carries the session id, so a frontend can tie its live row to
         # the record committed later, plus the mode and settings for the header.
         ipc.send("status", {"state": "ready", "session_id": self.sess.id,
-                            "mode": self.mode, **self.settings_fields()})
+                            **self.settings_fields()})
+
+    # ---- what this chat runs on ----
+
+    def settle(self) -> bool:
+        """Apply this chat's own settings, and the config file's for the rest.
+
+        Runs at boot, on every swap, after every choice and before every turn. Returns whether
+        anything changed. The caller rebuilds `messages`."""
+        config.follow(self.sess.own)
+        before = (getattr(self, "settings", None), self.sess.effort, getattr(self, "mode", ""))
+        self.settings = config.settings()
+        self.sess.runs_on(self.settings["provider"], self.settings.get("model", ""), config.default_effort())
+        # ask | auto | bypass | off, for calls a tool declares need asking. A detached worker
+        # keeps `off`: a gate there would wait for a person who is not attached.
+        self.mode = ("off" if self.detached else
+                     self.sess.own.get("mode") or self.standing_mode or config.permission_mode())
+        return before != (self.settings, self.sess.effort, self.mode)
+
+    def _keep(self, here: bool, **choice) -> str:
+        """Save a choice on this chat, or remove the chat's own so that it follows the file.
+        Returns how the notice says which."""
+        own = {k: v for k, v in self.sess.own.items() if k not in choice}
+        self.sess.set_own({**own, **choice} if here else own)
+        self.settle()
+        # A model swap can turn vision off, and a history holding screenshots fails every
+        # request after. Records keep the blobs.
+        self.messages = self.sess.messages()
+        return "for this chat only" if here else "for all chats"
+
+    def choose_provider(self, name: str, here: bool = False) -> str:
+        if here:
+            providers.get(name)          # raises on unknown
+            model = config.entry(name, config.load()).get("model") or ""
+        else:
+            config.use(name)
+            model = ""
+        where = self._keep(here, provider=name, model=model)
+        return f"Provider set to {name} {where}, using {self.model_name()}"
+
+    def choose_model(self, model: str, here: bool = False, provider: str = "") -> str:
+        provider = provider or self.settings["provider"]
+        if here: providers.get(provider)
+        else:
+            config.update(provider, model=model)
+            # This chat can be on another provider than the rest. The model needs that provider.
+            if config.load().get("active") != provider: config.use(provider)
+        return f"Model set to {model} {self._keep(here, provider=provider, model=model)}"
+
+    def choose_effort(self, level: str, here: bool = False) -> str:
+        # Refused rather than approximated: every other rung lands on the nearest thing the
+        # model has, but "off" has to mean off.
+        if reason := config.effort_block(level): raise Refused(reason)
+        if here: config.check_effort(level)
+        else: config.set_default_effort(level)
+        return f"Effort set to {level or 'automatic'} {self._keep(here, effort=level)}"
+
+    def choose_mode(self, mode: str, here: bool = False) -> str:
+        if self.detached: raise Refused("Permissions stay off on this computer, because nobody is there to answer.")
+        if mode not in config.MODES:
+            raise Refused(f"There is no permission mode called {mode}. Choose ask, auto, bypass or off.")
+        if not here: config.set_permission_mode(mode)
+        self.standing_mode = ""
+        return f"Permissions set to {mode} {self._keep(here, mode=mode)}"
+
+    def choose_helper(self, roles: list, name: str, model: str = "", here: bool = False) -> str:
+        """Give side jobs to a model. All of them are checked before any is given."""
+        who = [(role, *config.helper(role, name, model)) for role in roles]
+        mine = dict(self.sess.own.get("helpers") or {})
+        for role, provider, model in who:
+            mine.pop(role, None)
+            if here: mine[role] = {"provider": provider, "model": model}
+            else: config.set_helper(role, provider, model)
+        own = {k: v for k, v in self.sess.own.items() if k != "helpers"}
+        self.sess.set_own({**own, "helpers": mine} if mine else own)
+        self.settle()
+        jobs = " and ".join(filter(None, [", ".join(SIDE_JOBS[r] for r in roles[:-1]), SIDE_JOBS[roles[-1]]]))
+        said = f"set to {model or name if name else 'automatic'}"
+        return f"{jobs[0].upper()}{jobs[1:]} {said} {'for this chat only' if here else 'for all chats'}"
+
+    def model_name(self) -> str:
+        return self.settings.get("model") or config.model_for(self.settings["provider"]) or "no model"
 
     # ---- what the header says ----
 
     def settings_fields(self) -> dict:
-        """Who is answering, how hard it thinks, how much window it has. Read off the
-        session, not the config: a conversation reopened from disk answers with its own
-        provider and model.
-        """
+        """Who is answering, how hard it thinks, what it asks about, how much window it has,
+        and which of those are set for this chat only."""
         out = {"provider": self.sess.provider, "model": self.sess.meta.get("model", ""),
-               "effort": self.sess.effort}
+               "effort": self.sess.effort, "mode": self.mode, "own": self.own_names()}
         # No window beats a window somebody invented.
         if window := config.context_window(self.sess.provider, self.sess.meta.get("model", "")):
             out["context_max"] = window
         return out
+
+    def own_names(self) -> list:
+        """The settings this chat has for itself. A model is saved with its provider, so the
+        provider counts only when the other chats use a different one."""
+        own = self.sess.own
+        shared = config.load().get("active") or "ollama"
+        return [k for k in ("provider", "model", "effort", "mode")
+                if k in own and not (k == "provider" and own[k] == shared)]
 
     def remember_turn(self, chunk: dict) -> dict:
         """What the round that just generated cost, remembered for /context."""
@@ -349,36 +438,21 @@ class Worker:
 
     def run_inline(self, name, arg) -> str:
         """Run one inline command, returning the notice line to show the user."""
+        arg, here = inline.scoped(arg)
         if name == "provider":
-            if not arg:
-                return f"The provider is {self.settings['provider']}, with {self.settings.get('model', 'no model')}"
-            self.settings = config.settings(config.use(arg))
-            self.sess.set_provider(self.settings["provider"])
-            self.messages = self.sess.messages()
-            return f"Switched to {self.settings['provider']}, with {self.settings.get('model', 'no model')}"
+            if not arg: return f"The provider is {self.settings['provider']}, with {self.model_name()}"
+            return self.choose_provider(arg, here)
         if name == "model":
-            if not arg:
-                return f"The model is {self.settings.get('model', 'no model')}, from {self.settings['provider']}"
-            config.update(self.settings["provider"], model=arg)
-            self.settings = config.settings()
-            self.sess.set_model(arg)
-            # A model swap can turn vision off; rebuild history or the next request
-            # fails on the screenshots it still holds.
-            self.messages = self.sess.messages()
-            return f"Switched to {arg}"
+            if not arg: return f"The model is {self.model_name()}, from {self.settings['provider']}"
+            return self.choose_model(arg, here)
         if name == "vision":
             if not arg:
                 return f"Images go to {config.vision_helper()[0] or 'any provider that can see them'}"
-            config.set_vision_helper(arg)
-            return f"Images now go to {arg}"
+            return self.choose_helper(["vision"], arg, here=here)
         if name == "effort":
             if not arg:
                 return f"The effort is {self.sess.effort}"
-            if reason := config.effort_block(arg):
-                raise Refused(reason)
-            self.sess.set_effort(arg)
-            config.set_default_effort(self.sess.effort)
-            return f"Effort set to {self.sess.effort}"
+            return self.choose_effort(arg, here)
         if name == "cwd":
             said = self.set_cwd_here(arg)
             if arg and not said.startswith("Now working"): raise Refused(said)
@@ -479,8 +553,9 @@ class Worker:
 
     # ---- sessions ----
 
-    def new_session(self, effort: str = "") -> None:
-        """A fresh conversation, and everything that has to follow the swap."""
+    def new_session(self) -> None:
+        """A fresh conversation, and everything that has to follow the swap. It starts on the
+        config file, whatever the last one had for itself."""
         recall.forget(self.sess.id)
         instructions.forget(self.sess.id)
         # Nothing from the last conversation is read in this one. load_session gets
@@ -491,10 +566,9 @@ class Worker:
         # add_spend, and whatever it has billed so far has nowhere else to land.
         self.sess.commit()
         self.drop_empty()
-        self.sess = Session.create(provider=self.settings["provider"],
-                                   model=self.settings.get("model", ""),
-                                   effort_level=effort or self.sess.effort,
-                                   frontend=self.ctx.get("term_program") or "")
+        self.sess = Session.create(frontend=self.ctx.get("term_program") or "")
+        self.settle()
+        self.sess.meta["origin"] = self.sess.provider
         self.messages = self.sess.messages()
         self.ctx["session"] = self.sess
         naming.set_live(self.sess)
@@ -512,7 +586,9 @@ class Worker:
         # subagent is this session's, and this is its last door out.
         self.sess.commit()
         self.drop_empty()
-        self.sess, self.messages = loaded, loaded.messages()
+        self.sess = loaded
+        self.settle()
+        self.messages = self.sess.messages()
         self.ctx["session"] = self.sess
         naming.set_live(self.sess)
         # The pid follows the session: a peer has to stop believing a worker
@@ -574,14 +650,11 @@ class Worker:
             return self._result_of(stop, since)
         # Config is re-read every turn: the user edits it by hand, and a model changed
         # behind our back must not survive until restart.
-        before = (self.settings.get("vision", True), self.settings.get("model", ""))
-        self.settings = config.settings()
-        now = (self.settings.get("vision", True), self.settings.get("model", ""))
-        if now != before:
+        if self.settle():
             # The history was rendered for the old answer, so it is rebuilt before
             # anything is sent.
-            self.sess.set_model(now[1])
             self.messages = self.sess.messages()
+            yield "status", self.settings_fields()
         # A blocking inline command is the whole answer and stops the turn; a
         # read-only one is shown and the rest still goes. Neither reaches the model.
         text, notices = self.inline(text)

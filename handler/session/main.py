@@ -53,20 +53,27 @@ class Session:
     def effort(self) -> str:
         """How hard the model should think in this conversation.
 
-        A property of the conversation, not of the account, like provider and model: reopening gets the
-        depth it was run at. Blank means the provider's own default."""
+        Blank means the provider's own default."""
         return self.meta.get("effort") or ""
 
-    def set_effort(self, level: str):
-        """Validated here, not at request time: a typo silently meaning "no
-        thinking" is worse than a rejected setting."""
-        level = level or ""
-        if level and level not in effort.LADDER:
-            raise ValueError(f"There is no effort level called {level}. Choose one of {', '.join(effort.LADDER)}.")
-        self.meta["effort"] = level
-        # Same condition as set_provider: nothing is written before a round has
-        # committed, so an abandoned session leaves no directory.
+    @property
+    def own(self) -> dict:
+        """The settings chosen for this chat only: `provider` with `model`, `effort`, `mode` and
+        `helpers`. For a key that is not here the chat uses the config file."""
+        return self.meta.get("own") or {}
+
+    def set_own(self, own: dict):
+        self.meta["own"] = own
+        # Nothing is written before a round has committed, so an abandoned session
+        # leaves no directory.
         if self._records: store.write_json(self.dir / "meta.json", self.meta)
+
+    def runs_on(self, provider: str, model: str, level: str):
+        """What the next round is sent to. Records are canonical, so messages() rebuilds the
+        whole history in that provider's dialect, images and all.
+
+        In memory until the next commit: opening an old chat to read it is not a change to it."""
+        self.meta.update(provider=provider, model=model, effort=level)
 
     @property
     def blobs_dir(self) -> Path: return self.dir / "blobs"
@@ -355,19 +362,6 @@ class Session:
         """Where the pre-fold history is archived. A path, not a mkdir: a session
         that never folded leaves no empty directory behind."""
         return self.dir / "archive"
-
-    def set_model(self, model: str):
-        """Which model this conversation is on. Recorded so a reopened session can
-        say what wrote it."""
-        self.meta["model"] = model
-        if self._records: store.write_json(self.dir / "meta.json", self.meta)
-
-    def set_provider(self, name: str):
-        """Point the conversation at another provider. Records are canonical, so
-        messages() rebuilds the whole history in the new dialect, images and all."""
-        self.meta["provider"] = name
-        if self._records: store.write_json(self.dir / "meta.json", self.meta)
-
 
 
 if __name__ == "__main__":

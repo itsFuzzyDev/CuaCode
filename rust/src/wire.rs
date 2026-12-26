@@ -158,6 +158,9 @@ pub struct Payload {
     pub mode: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The settings this chat has for itself, by their names here.
+    #[serde(default)]
+    pub own: Option<Vec<String>>,
     /// Who a `peer_waiting` says is waiting. Absent when the worker carried no
     /// name, which stays absent rather than becoming an empty one here.
     #[serde(rename = "peer_name", default)]

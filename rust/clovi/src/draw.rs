@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use cuacode::setting::KEYS;
 use cuacode::steps;
 use cuacode::transcript::{Row, wrap_text};
 use cuacode::version::News;
@@ -733,8 +734,9 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
             let across = "─".repeat(at.width as usize);
             put(buf, at.x, at.y, &across, theme::line());
             rows.y += 3;
-            let keys = if menu.len() > menu.rows { "enter to choose, esc to close, type to search" } else { "enter to choose, esc to close" };
-            put(buf, edge, at.bottom() - 1, &dots(keys, room), theme::gray());
+            let choose = if menu.sets() { KEYS } else { "enter to choose" };
+            let search = if menu.len() > menu.rows { ", type to search" } else { "" };
+            put(buf, edge, at.bottom() - 1, &dots(&format!("{choose}, esc to close{search}"), room), theme::gray());
         } else {
             rows.y += 2.min(at.height);
         }
@@ -794,7 +796,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
             let shown = dots(&item.hint, (at.right() - PAD).saturating_sub(hint) as usize);
             put(buf, hint, y, &shown, if on { theme::text() } else { theme::gray() });
             if menu.kind == Kind::Config && item.value == "effort" {
-                meter(buf, hint + columns(&shown) as u16 + 1, y, &item.hint);
+                meter(buf, hint + columns(&shown) as u16 + 1, y, item.hint.split(',').next().unwrap_or(""));
             }
         }
         hits.push((Rect { y, height: 1, ..at }, Hit::Row(n)));
@@ -852,8 +854,8 @@ fn dial_rows(buf: &mut Buffer, at: Rect, menu: &Menu, plan: &DialPlan, going: Du
     for (line, y) in said.iter().zip(first..) {
         put(buf, edge, y, line, theme::text());
     }
-    let keys = "\u{2190} \u{2192} to change, enter to set, esc to close";
-    put(buf, edge, at.bottom() - 1, &dots(keys, room), theme::gray());
+    let keys = format!("\u{2190} \u{2192} to change, {KEYS}, esc to close");
+    put(buf, edge, at.bottom() - 1, &dots(&keys, room), theme::gray());
 }
 
 /// A small effort meter after the word in the settings: one bar for each level above
@@ -1441,6 +1443,30 @@ mod tests {
         let rows = seen(&mut unknown, 100, 40);
         let row = rows.iter().find(|r| r.contains("Effort")).unwrap();
         assert!(row.contains("turbo") && !row.contains('▂') && !row.contains('█'), "{rows:#?}");
+    }
+
+    /// Lists of settings show both keys, and the settings page marks what is for this chat only.
+    #[test]
+    fn a_setting_is_for_all_chats_or_for_this_one() {
+        let open = |app: &mut App, typed: &str| {
+            typed.chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+            app.key(KeyCode::Enter.into());
+        };
+        let mut app = effort_picker();
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains(KEYS)), "the dial");
+        app.key(KeyCode::Esc.into());
+        open(&mut app, "/permissions");
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains(KEYS)), "a list");
+        app.key(KeyCode::Esc.into());
+        app.still.own = vec!["model".into(), "effort".into()];
+        open(&mut app, "/settings");
+        let rows = seen(&mut app, 100, 40);
+        let row = |name: &str| rows.iter().find(|r| r.trim_start_matches([' ', '>']).starts_with(name)).unwrap_or_else(|| panic!("{rows:#?}"));
+        assert!(row("Model").contains("this chat only") && !row("Provider").contains("this chat only"));
+        // The meter is after the words and still knows the level.
+        assert!(row("Effort").contains("high, this chat only ▂▄▆█"));
+        // This list only opens others.
+        assert!(!rows.iter().any(|r| r.contains(KEYS)));
     }
 
     /// The rows of the chat alone: the pill under it and the rail beside it go on moving.

@@ -140,13 +140,40 @@ def save(cfg: dict) -> dict:
     os.chmod(path(), 0o600)
     return cfg
 
+# The open chat's own settings, as `Session.own` holds them. A worker has one chat open at
+# a time.
+_own: dict = {}
+
+def follow(own: dict) -> None:
+    """Put this chat's own settings over the file for every reader. Writes nothing."""
+    global _own
+    _own = copy.deepcopy(own or {})
+
+def current() -> dict:
+    """The file with the open chat's own settings over it. Readers use this.
+
+    Never save it. A writer starts from load(), or one chat's choice is written for all.
+    """
+    cfg, own = load(), _own
+    if name := own.get("provider"):
+        cfg["active"] = name
+        entries = cfg.setdefault("providers", {})
+        entries[name] = {**(entries.get(name) or {}), "model": own.get("model") or ""}
+    if "effort" in own: cfg["effort"] = own["effort"]
+    for role, who in (own.get("helpers") or {}).items():
+        cfg[role] = {**(cfg[role] if isinstance(cfg.get(role), dict) else {}), **who}
+    if own.get("mode"):
+        cfg["permission"] = {**(cfg["permission"] if isinstance(cfg.get("permission"), dict) else {}),
+                             "mode": own["mode"]}
+    return cfg
+
 def entry(name: str, cfg: dict = None) -> dict:
-    return ((cfg or load()).get("providers") or {}).get(name) or {}
+    return ((cfg or current()).get("providers") or {}).get(name) or {}
 
 def settings(cfg: dict = None) -> dict:
     """The settings dict generate() takes. Model is omitted when unset so the
     provider's own default applies."""
-    cfg = cfg or load()
+    cfg = cfg or current()
     name = cfg.get("active") or "ollama"
     e = entry(name, cfg)
     out = {"provider": name}
@@ -165,15 +192,20 @@ def settings(cfg: dict = None) -> dict:
 def default_effort(cfg: dict = None) -> str:
     """The rung a new conversation starts on. Blank means the provider's own
     default, which is what an account that never set one gets."""
-    level = ((cfg or load()).get("effort") or "").strip()
+    level = ((cfg or current()).get("effort") or "").strip()
     return level if level in effort.LADDER else ""
+
+def check_effort(level: str) -> str:
+    """A typo silently meaning "no thinking" is worse than a rejected setting."""
+    level = (level or "").strip()
+    if level and level not in effort.LADDER:
+        raise ValueError(f"There is no effort level called {level}. Choose one of {', '.join(effort.LADDER)}.")
+    return level
 
 def set_default_effort(level: str) -> dict:
     """Remember the rung, so the next session opens on it. Written whenever a level is
     chosen: a default that has to be set twice is a default nobody set."""
-    level = (level or "").strip()
-    if level and level not in effort.LADDER:
-        raise ValueError(f"There is no effort level called {level}. Choose one of {', '.join(effort.LADDER)}.")
+    level = check_effort(level)
     cfg = load()
     if cfg.get("effort") == level: return cfg
     cfg["effort"] = level
@@ -204,19 +236,27 @@ def permission_mode(cfg: dict = None) -> str:
     call to the user; auto hands them to a small model; bypass asks nothing either but keeps the
     irreversible calls and puts those to the user; off never asks. Unknown values land on ask.
     """
-    p = (cfg or load()).get("permission")
+    p = (cfg or current()).get("permission")
     if isinstance(p, dict):
         mode = (p.get("mode") or "ask").strip().lower()
     else:
         mode = (p or "ask").strip().lower()
     return mode if mode in MODES else "ask"
 
+def set_permission_mode(mode: str) -> dict:
+    """The mode every chat asks by, unless it has one of its own. Who decides in auto stays."""
+    if mode not in MODES: raise ValueError(f"There is no permission mode called {mode}. Choose one of {', '.join(MODES)}.")
+    cfg = load()
+    was = cfg.get("permission")
+    cfg["permission"] = {**(was if isinstance(was, dict) else {"provider": "", "model": ""}), "mode": mode}
+    return save(cfg)
+
 def permission_decider(cfg: dict = None) -> tuple:
     """(provider, model) named to decide tool calls in auto mode. ("", "") inherits the active
     provider's own model.
         "permission": {"mode": "auto", "provider": "ollama", "model": "gemma4:31b"}
     """
-    p = (cfg or load()).get("permission")
+    p = (cfg or current()).get("permission")
     if not isinstance(p, dict): return "", ""
     return (p.get("provider") or "").strip(), (p.get("model") or "").strip()
 
@@ -350,7 +390,7 @@ def effort_block(level: str, name: str = None, model: str = None, cfg: dict = No
     reason: accepting it and sending the lowest rung the model has would make the one setting that
     promises "do not think" the one that silently does not keep its promise.
     """
-    cfg = cfg or load()
+    cfg = cfg or current()
     name = name or cfg.get("active") or "ollama"
     model = model or model_for(name, cfg)
     p = providers.get(name)
@@ -382,7 +422,7 @@ def vision_helper(cfg: dict = None) -> tuple:
     {"provider": ..., "model": ...}. The model override matters because the model that looks is often not the one
     holding the conversation; without it naming that provider is impossible, its configured model being blind.
     """
-    v = (cfg or load()).get("vision")
+    v = (cfg or current()).get("vision")
     if isinstance(v, dict):
         return (v.get("provider") or "").strip(), (v.get("model") or "").strip()
     return (v or "").strip(), ""
@@ -395,7 +435,7 @@ def steps_helper(cfg: dict = None) -> tuple:
     at a small one is the whole point. Unset falls back to `vision`, which is the
     other model this file already names for work that is not the conversation.
     """
-    cfg = cfg or load()
+    cfg = cfg or current()
     v = cfg.get("steps")
     if isinstance(v, dict):
         return (v.get("provider") or "").strip(), (v.get("model") or "").strip()
@@ -411,7 +451,7 @@ HELPERS = ("vision", "steps", "compactor", "permission")
 def helpers(cfg: dict = None) -> list[dict]:
     """Who does each side job, as the file has it. Blank is nobody named, which means
     something else for each: whichever can see, the vision helper, the conversation's own."""
-    cfg = cfg or load()
+    cfg = cfg or current()
     out = []
     for role in HELPERS:
         named = cfg.get(role)
@@ -421,32 +461,32 @@ def helpers(cfg: dict = None) -> list[dict]:
                     "model": (named.get("model") or "").strip()})
     return out
 
-def set_helper(role: str, name: str, model: str = "") -> dict:
-    """Give a side job to a model, or take it back with a blank name. Refused here, where
-    someone is looking at the setting, rather than when the job next comes up."""
+def helper(role: str, name: str, model: str = "") -> tuple:
+    """(provider, model) for a side job, once it is known that they can do it. A blank name
+    is nobody. Refused here, where someone is looking at the setting: a helper that cannot
+    see or cannot be reached would otherwise fail hours later, inside a tool call."""
     if role not in HELPERS: raise ValueError(f"unknown helper: {role!r} (have {list(HELPERS)})")
-    if role == "vision": return set_vision_helper(name, model)
     name, model = (name or "").strip(), (model or "").strip()
-    if name:
-        providers.get(name)               # raises on unknown, before anything is written
-        if not _reachable(name): raise ValueError(f"{name} cannot be reached. Add an API key for it, or start it if it runs on this computer.")
+    if not name: return "", ""
+    providers.get(name)                   # raises on unknown, before anything is written
+    if not _reachable(name): raise ValueError(f"{name} cannot be reached. Add an API key for it, or start it if it runs on this computer.")
+    if role == "vision" and not can_see(name, model=model):
+        raise ValueError(f"{model or model_for(name)} from {name} cannot see images. Choose a model that can.")
+    return name, model
+
+def set_helper(role: str, name: str, model: str = "") -> dict:
+    """Give a side job to a model, or take it back with a blank name."""
+    if role == "vision": return set_vision_helper(name, model)
+    name, model = helper(role, name, model)
     cfg = load()
     # The mode beside the one that decides is a different setting, and stays.
     keep = {"mode": permission_mode(cfg)} if role == "permission" else {}
-    cfg[role] = {**keep, "provider": name, "model": model if name else ""}
+    cfg[role] = {**keep, "provider": name, "model": model}
     return save(cfg)
 
 def set_vision_helper(name: str, model: str = None) -> dict:
-    """Name the provider that looks at images, or "" to go back to auto. Checked here rather than at use
-    time: a helper that cannot see or cannot be reached would otherwise fail hours later, inside a tool
-    call, and refusing it while someone is looking at the setting is the same information at a useful moment.
-    """
-    name, model = (name or "").strip(), (model or "").strip()
-    if name:
-        providers.get(name)               # raises on unknown, before anything is written
-        if not _reachable(name): raise ValueError(f"{name} cannot be reached. Add an API key for it, or start it if it runs on this computer.")
-        if not can_see(name, model=model):
-            raise ValueError(f"{model or model_for(name)} from {name} cannot see images. Choose a model that can.")
+    """Name the provider that looks at images, or "" to go back to auto."""
+    name, model = helper("vision", name, model)
     cfg = load()
     cfg["vision"] = {"provider": name, "model": model} if (name and model) else name
     return save(cfg)
@@ -456,7 +496,7 @@ def lookers(cfg: dict = None) -> list[tuple]:
     the named helper may carry a model override and the rest use whatever they are configured with. An
     empty model means "the one this provider already uses".
     """
-    cfg = cfg or load()
+    cfg = cfg or current()
     named, named_model = vision_helper(cfg)
     active = cfg.get("active") or "ollama"
     out, seen = [], set()
@@ -586,7 +626,7 @@ def update(name: str, model: str = None, key: str = None, vision=None, params: d
 def listing(cfg: dict = None) -> list[dict]:
     """Everything a frontend needs to render a picker. Never the key itself:
     this crosses the IPC wire and ends up in logs."""
-    cfg = cfg or load()
+    cfg = cfg or current()
     active = cfg.get("active") or "ollama"
     out = []
     for name in sorted(providers.PROVIDERS):

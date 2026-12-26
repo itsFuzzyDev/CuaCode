@@ -15,6 +15,7 @@ use ratatui::text::{Line, Span};
 
 use cuacode::hosts::Host;
 use cuacode::session::Snapshot;
+use cuacode::setting::{KEYS, Setting};
 use cuacode::transcript::{Row, Transcript};
 
 use crate::view::{call_ink, call_lead, call_result, clip, clip_runs, columns, ink, runs_width, thought_name, Run};
@@ -235,10 +236,10 @@ impl Now {
     pub fn of(snap: Option<&Snapshot>) -> Now {
         let Some(snap) = snap else { return Now::default() };
         Now {
-            provider: snap.provider.clone(),
-            model: snap.model.clone(),
-            effort: snap.effort.clone(),
-            mode: snap.mode.clone(),
+            provider: Setting::Provider.now(snap),
+            model: Setting::Model.now(snap),
+            effort: Setting::Effort.now(snap),
+            mode: Setting::Permissions.now(snap),
             used: snap.context_used,
             max: snap.context_max,
             compacting: snap.compacting.clone(),
@@ -957,6 +958,11 @@ impl Menu {
                 Style::new().fg(ink::quiet()),
             )));
         }
+        // Enter and tab differ in these lists.
+        if matches!(self.kind, Kind::Providers | Kind::Models | Kind::Permissions) {
+            out.push(Line::default());
+            out.push(alone(KEYS, ink::quiet(), width));
+        }
         out
     }
 }
@@ -1545,6 +1551,23 @@ mod tests {
         assert_eq!(reply.items[0].hint, "10-03 08:54  021026-cuacode-rs");
         // A stamp that is not a stamp leaves no room for invention.
         assert_eq!(stamp("whenever"), "");
+    }
+
+    /// The keys are shown only where enter and tab differ.
+    #[test]
+    fn a_list_of_settings_says_who_each_key_is_for() {
+        let says = |mut menu: Menu| {
+            menu.fill(named(&["a", "b"]));
+            menu.lines(80).iter().any(|l| l.to_string().contains(KEYS))
+        };
+        for kind in [Kind::Providers, Kind::Models, Kind::Permissions] {
+            assert!(says(Menu::open_apart(kind)), "{kind:?}");
+        }
+        assert!(!says(Menu::open_apart(Kind::Sessions)) && !says(Menu::open(Kind::Commands, 0)));
+        let snap = Snapshot { model: "m".into(), own: vec!["model".into()], ..Snapshot::default() };
+        let mut item = Item::new("model", "", "/model");
+        value(&mut item, &Now::of(Some(&snap)));
+        assert_eq!(item.hint, "m, this chat only");
     }
 
     /// A picker's filter is its own. Typing at one must not put characters on

@@ -27,6 +27,8 @@ pub struct Snapshot {
     pub provider: String,
     pub model: String,
     pub effort: String,
+    /// Which of `provider`, `model`, `effort` and `mode` were set for this chat alone.
+    pub own: Vec<String>,
 
     pub msgs: i64,
     pub turns: i64,
@@ -305,6 +307,9 @@ impl Session {
         }
         if let Some(s) = &p.effort {
             self.snap.effort = s.clone();
+        }
+        if let Some(own) = &p.own {
+            self.snap.own = own.clone();
         }
         if let Some(s) = &p.provider {
             self.snap.provider = s.clone();

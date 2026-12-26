@@ -21,7 +21,7 @@ from handler.agent import compact, inline, providers
 from handler.agent.background import JOBS
 from tools.loader import registry
 from handler.session import store
-from handler.worker import terminal_ctx
+from handler.worker import Refused, terminal_ctx
 from integrations.memory import naming
 from tools.loader import wire_result
 
@@ -302,13 +302,31 @@ def _background_kill(w, env):
 
 def _permission_mode(w, env):
     mode = (env.data.get("mode") or "ask").lower()
-    if mode not in config.MODES: mode = "ask"
-    # A detached worker keeps `off`: a gate here would wait for a person who is not
-    # attached and cannot be, which is the hang the flag exists to prevent. The reply
-    # carries what was actually set, so no screen shows a mode that nothing honours.
-    if w.detached: mode = "off"
-    w.mode = mode
-    w.ipc.reply(env, "status", {"state": "permission", "mode": mode})
+    if (here := _here(env)) is not None:
+        _said(w, env, w.choose_mode(mode, here))
+    else:
+        # A program set this for the worker it started. It covers every chat the worker
+        # opens, and is not written to the config.
+        w.standing_mode = mode if mode in config.MODES else "ask"
+        w.sess.set_own({k: v for k, v in w.sess.own.items() if k != "mode"})
+        w.settle()
+    # What was actually set, so no screen shows a mode that nothing honours.
+    w.ipc.reply(env, "status", {"state": "permission", "mode": w.mode, "own": w.own_names()})
+
+
+def _here(env):
+    """Who a choice is for: True for this chat only, False for all chats, None when the
+    envelope has no scope."""
+    scope = env.data.get("scope")
+    if scope is None: return None
+    if scope not in ("chat", "all"): raise ValueError(f"scope is chat or all, not {scope!r}")
+    return scope == "chat"
+
+
+def _said(w, env, notice: str):
+    """Show the choice in the chat, when the envelope had a scope."""
+    if _here(env) is not None:
+        w.ipc.reply(env, "token", {"state": "notice", "token": notice, "tone": "good"})
 
 
 def _detail(w, env):
@@ -455,27 +473,23 @@ def _project_move(w, env):
 # ---- providers ----
 
 def _provider_use(w, env):
-    w.settings = config.settings(config.use(env.data.get("name", "")))
-    # Records are canonical, so the history rebuilds in the new dialect and the
-    # model comes with the provider.
-    w.sess.set_provider(w.settings["provider"])
-    w.sess.set_model(w.settings.get("model", ""))
-    w.messages = w.sess.messages()
+    _said(w, env, w.choose_provider(env.data.get("name", ""), bool(_here(env))))
     w.ipc.reply(env, "status", {"state": "provider", **w.settings_fields(),
                                 "msg_count": len(w.messages)})
 
 
 def _provider_set(w, env):
     data = env.data
-    name = data.get("name", "")
-    config.update(name, model=data.get("model"), key=data.get("api_key"),
-                  vision=data.get("vision"), params=data.get("params"),
-                  effort_map=data.get("effort_map"), model_params=data.get("model_params"))
+    name, model, here = data.get("name", ""), data.get("model"), _here(env)
+    # A model chosen for a chat, or for all of them, rather than an entry being written.
+    if model and (here is not None or name == w.settings["provider"]):
+        _said(w, env, w.choose_model(model, bool(here), name))
+        model = None
+    rest = {"key": data.get("api_key"), **{k: data.get(k) for k in ("vision", "params", "effort_map", "model_params")}}
+    if model or any(v is not None for v in rest.values()): config.update(name, model=model, **rest)
     if name == w.settings.get("provider"):
-        w.settings = config.settings()
-        if data.get("model"): w.sess.set_model(data["model"])
-        # A model swap can turn vision off, and a history holding screenshots fails
-        # every request after. Records keep the blobs.
+        # `vision` may have changed, and the history has the images or not depending on it.
+        w.settle()
         w.messages = w.sess.messages()
         w.ipc.reply(env, "status", w.settings_fields())
     # Reply from listing(), never the request: echoing env.data puts the key in the log.
@@ -503,16 +517,19 @@ def _model_list(w, env):
 def _vision_use(w, env):
     # A role, not a provider setting: set here rather than through provider.set.
     # Validated on the spot, or it fails later in a tool call.
-    config.set_vision_helper(env.data.get("name", ""), env.data.get("model"))
+    w.choose_helper(["vision"], env.data.get("name", ""), env.data.get("model") or "")
     w.ipc.reply(env, "providers", _providers_payload())
 
 
 def _helpers(w, env):
-    w.ipc.reply(env, "helpers", {"helpers": config.helpers()})
+    mine = w.sess.own.get("helpers") or {}
+    w.ipc.reply(env, "helpers", {"helpers": [{**h, "own": h["role"] in mine} for h in config.helpers()]})
 
 
 def _helper_use(w, env):
-    config.set_helper(env.data.get("role", ""), env.data.get("name", ""), env.data.get("model", ""))
+    # `roles` gives several jobs to one model, as one choice.
+    roles = env.data.get("roles") or [env.data.get("role", "")]
+    _said(w, env, w.choose_helper(roles, env.data.get("name", ""), env.data.get("model", ""), bool(_here(env))))
     _helpers(w, env)
 
 
@@ -524,19 +541,9 @@ def _session_fields(w) -> dict:
 
 
 def _session_effort(w, env):
-    # Session state, not provider state: the depth belongs to this conversation and
-    # travels with it on reload.
-    effort = env.data.get("effort", "")
-    # Refused rather than approximated: every other rung lands on the nearest thing
-    # the model has, but "off" has to mean off.
-    if reason := config.effort_block(effort):
-        w.ipc.reply(env, "status", {"state": "error", "error": reason})
-        return
-    w.sess.set_effort(effort)
-    # ...and remembered as the level the next conversation opens on.
-    config.set_default_effort(w.sess.effort)
+    _said(w, env, w.choose_effort(env.data.get("effort", ""), bool(_here(env))))
     w.ipc.reply(env, "status", {"state": "effort", "effort": w.sess.effort,
-                                "session_id": w.sess.id})
+                                "session_id": w.sess.id, "own": w.own_names()})
 
 
 def _session_cwd(w, env):
@@ -655,7 +662,7 @@ TABLE = {
     "background": Command(_background, "move the running command to the background"),
     "background.list": Command(_background_list, "every job, or those in `state`", fields=("state",)),
     "background.kill": Command(_background_kill, "end one job", fields=("job",)),
-    "permission.mode": Command(_permission_mode, "ask | auto | bypass | off", fields=("mode",)),
+    "permission.mode": Command(_permission_mode, "ask | auto | bypass | off", fields=("mode", "scope")),
     "tool.detail": Command(_detail, "one call in full: args and result", direct=True, fields=("index",)),
     "context.report": Command(_context_report, "what the context window is full of", direct=True),
     "usage.report": Command(_usage_report, "tokens and rounds over `days`", direct=True, fields=("days",)),
@@ -666,13 +673,13 @@ TABLE = {
     "dir.list": Command(_dirs, "one directory for the /cwd menu", direct=True, fields=("dir",)),
     "provider.list": Command(_providers, "providers, their models and whether they can see", direct=True),
     "model.list": Command(_model_list, "what a provider says it offers", fields=("name",)),
-    "provider.use": Command(_provider_use, "point the conversation at another provider", fields=("name",)),
+    "provider.use": Command(_provider_use, "point the conversation at another provider", fields=("name", "scope")),
     "provider.set": Command(_provider_set, "write a provider's settings",
-                            fields=("name", "model", "api_key", "vision", "params", "effort_map", "model_params")),
+                            fields=("name", "model", "api_key", "vision", "params", "effort_map", "model_params", "scope")),
     "vision.use": Command(_vision_use, "name the provider that looks at pictures", fields=("name", "model")),
     "helper.list": Command(_helpers, "which model does each side job", direct=True),
     "helper.use": Command(_helper_use, "give a side job to a model, or take it back with no name",
-                          fields=("role", "name", "model")),
+                          fields=("role", "roles", "name", "model", "scope")),
     "session.list": Command(_sessions, "every conversation, newest first", direct=True),
     "session.new": Command(_session_new, "start a fresh conversation"),
     "session.load": Command(_session_load, "reopen one, then replay it", fields=("id",)),
@@ -680,7 +687,7 @@ TABLE = {
     "session.archive": Command(_session_archive, "move one out of every listing", fields=("id",)),
     "session.pin": Command(_session_pin, "pin or unpin one", fields=("id", "on")),
     "session.rename": Command(_session_rename, "name one by hand", fields=("id", "title")),
-    "session.effort": Command(_session_effort, "how hard this conversation thinks", fields=("effort",)),
+    "session.effort": Command(_session_effort, "how hard this conversation thinks", fields=("effort", "scope")),
     "session.cwd": Command(_session_cwd, "where the next conversation stands", fields=("path",)),
     "project.list": Command(_project_list, "promoted directories, pins, names and icons"),
     "project.add": Command(_project_add, "promote a directory", fields=("dir",)),
@@ -712,8 +719,8 @@ def _answer(w, env, handler):
     except SystemExit:
         raise
     except Exception as e:
-        w.ipc.reply(env, "status", {"state": "error", "action": action,
-                                    "error": f"That did not work. {e}"})
+        said = str(e) if isinstance(e, Refused) else f"That did not work. {e}"
+        w.ipc.reply(env, "status", {"state": "error", "action": action, "error": said})
 
 
 def serve(w):

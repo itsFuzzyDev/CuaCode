@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use cuacode::hosts::{self, Host};
 use cuacode::session::{self, Session, Snapshot};
+use cuacode::setting::{self, Setting, scoped};
 use cuacode::steps;
 use cuacode::transcript::{How, Mood, Row, Transcript};
 use cuacode::version::{self, News};
@@ -336,9 +337,6 @@ impl App {
         let mut app = App::live(host, home, start, None)?;
         app.draft.restore(&kept.draft);
         app.back_to = kept.place.map(|(row, off)| Place::At(row, off));
-        if app.host.is_none() && !kept.mode.is_empty() {
-            app.act("permission.mode", json!({ "mode": kept.mode }));
-        }
         app.restored = Some(file);
         app.flash(format!("✓ Updated to {}", number()));
         Ok(app)
@@ -776,8 +774,10 @@ impl App {
                     self.act("session.new", json!({}));
                 }
             }
-            ("permissions", "ask" | "auto" | "bypass" | "off") => self.act("permission.mode", json!({ "mode": arg })),
-            ("permissions", _) => self.pick(Kind::Permissions),
+            ("permissions", _) => match scoped(arg) {
+                (mode @ ("ask" | "auto" | "bypass" | "off"), here) => self.set(Setting::Permissions, mode, "", here),
+                _ => self.pick(Kind::Permissions),
+            },
             ("provider", "") => self.pick(Kind::Providers),
             ("model", "") => self.pick(Kind::Models),
             ("effort", "") => self.pick(Kind::Efforts),
@@ -791,6 +791,11 @@ impl App {
                 }
             }
         }
+    }
+
+    fn set(&mut self, setting: Setting, value: &str, provider: &str, here: bool) {
+        let (action, fields) = setting.choose(value, provider, here);
+        self.act(action, fields);
     }
 
     /// Whether the chat can be left. Says why not.
@@ -975,8 +980,8 @@ impl App {
         }
     }
 
-    /// Take the row the list is on. `run` is enter, and without it a command is only
-    /// written out, ready for what follows it.
+    /// Take the row the list is on. `run` is enter, and without it, which is tab, a command
+    /// is only written out, ready for what follows it, and a setting is for this chat only.
     fn choose(&mut self, run: bool) {
         let Some(menu) = &self.menu else { return };
         let (kind, anchor, provider) = (menu.kind, menu.anchor, menu.provider.clone());
@@ -1006,9 +1011,8 @@ impl App {
                 return;
             }
             let (name, model) = if kind == Kind::Models { (provider, value) } else { (String::new(), String::new()) };
-            for key in role.keys() {
-                self.act("helper.use", json!({ "role": key, "name": name, "model": model }));
-            }
+            let roles: Vec<_> = role.keys().collect();
+            self.act("helper.use", json!({ "roles": roles, "name": name, "model": model, "scope": setting::scope(!run) }));
             self.close_menu();
             return;
         }
@@ -1019,6 +1023,10 @@ impl App {
             self.close_menu();
         } else {
             self.menu = None;
+        }
+        if let Some(setting) = kind.setting() {
+            self.set(setting, &value, &provider, !run);
+            return;
         }
         let from = anchor.unwrap_or(0);
         match kind {
@@ -1041,10 +1049,7 @@ impl App {
                 self.draft.finish_word(from, Fill::Chip(chip));
             }
             Kind::Dirs => self.act("session.cwd", json!({ "path": value })),
-            Kind::Providers => self.act("provider.use", json!({ "name": value })),
-            Kind::Models => self.act("provider.set", json!({ "name": provider, "model": value })),
-            Kind::Efforts => self.act("session.effort", json!({ "effort": value })),
-            Kind::Permissions => self.act("permission.mode", json!({ "mode": value })),
+            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions => {}
             Kind::Config => {
                 if value == "helpers" {
                     self.pick(Kind::Helpers);
@@ -1872,7 +1877,6 @@ impl App {
             draft: self.draft.save(),
             place: if let Place::At(row, off) = self.place { Some((row, off)) } else { None },
             host: self.host.as_ref().map(|h| h.name.clone()).unwrap_or_default(),
-            mode: self.snap().mode.clone(),
         }
     }
 

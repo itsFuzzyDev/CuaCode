@@ -15,6 +15,7 @@ pub mod console;
 pub mod doctor;
 pub mod hosts;
 pub mod session;
+pub mod setting;
 pub mod steps;
 pub mod transcript;
 pub mod version;

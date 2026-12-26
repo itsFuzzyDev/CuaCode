@@ -245,7 +245,6 @@ pub struct Restore {
     pub draft: Value,
     pub place: Option<(usize, usize)>,
     pub host: String,
-    pub mode: String,
 }
 
 impl Restore {
@@ -257,7 +256,7 @@ impl Restore {
         open.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-        let body = json!({ "session": self.session, "draft": self.draft, "place": self.place, "host": self.host, "mode": self.mode });
+        let body = json!({ "session": self.session, "draft": self.draft, "place": self.place, "host": self.host });
         let written = open.open(&path).and_then(|mut f| f.write_all(body.to_string().as_bytes()));
         written.map(|()| path.clone()).map_err(|e| format!("{}: {e}", path.display()))
     }
@@ -267,7 +266,7 @@ impl Restore {
         let v: Value = serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
         let text = |key: &str| v[key].as_str().unwrap_or("").to_string();
         let place = v["place"][0].as_u64().zip(v["place"][1].as_u64()).map(|(a, b)| (a as usize, b as usize));
-        Ok(Restore { session: text("session"), draft: v["draft"].clone(), place, host: text("host"), mode: text("mode") })
+        Ok(Restore { session: text("session"), draft: v["draft"].clone(), place, host: text("host") })
     }
 }
 

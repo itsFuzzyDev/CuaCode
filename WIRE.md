@@ -44,7 +44,7 @@ The first line out is always:
 ```json
 {"type":"status","data":{"state":"ready","session_id":"20261106-103000-ab12",
   "mode":"ask","provider":"ollama","model":"deepseek-v4.1-flash","effort":"max",
-  "context_max":1048576}}
+  "own":[],"context_max":1048576}}
 ```
 
 Wait for it before sending anything. `state: ready` is not repeated.
@@ -64,13 +64,32 @@ There are four groups:
 - **settings** — `provider.*`, `model.list`, `vision.use`, and `helper.list` /
   `helper.use`: which model looks at images, names steps, summarizes
   the old parts of a compacted chat and approves.
-  `helper.use` takes `role`, `name` (the provider, blank for nobody) and `model`.
+  `helper.use` takes `role`, `name` (the provider, blank for nobody) and `model`, or
+  `roles` to give several jobs to one model.
 - **the menus** — `command.list`, `skill.list`, `fs.list`, `fs.find`, `dir.list`,
   `provider.list`, `session.list`, `tool.detail`, `context.report`,
   `usage.report`. These are `direct`: the loop is inside a turn for its whole
   length, so anything a person needs to draw *during* one is answered on the
   reader thread instead. `--wire` prints `answers_mid_run` for each. `fs.find` with
   `ahead` is for a menu nobody has opened yet: it asks git and does not search the folder.
+
+### For one chat, or for all of them
+
+`provider.use`, `provider.set` with a `model`, `session.effort`, `permission.mode` and
+`helper.use` take a `scope`:
+
+- `"all"` writes `config.json`. Chats that are already open use it from their next turn. A
+  chat with its own value keeps that, except the chat the command came from, which drops it.
+- `"chat"` saves the value with this chat and leaves `config.json` alone. The chat still has
+  it when it is reopened. A new chat does not get it.
+
+A command with a `scope` is answered with a `notice` as well. The header fields carry `own`,
+a list of the settings this chat has for itself, out of `provider`, `model`, `effort` and
+`mode`. Each row of `helpers` has a true or false `own`.
+
+Without a `scope` the choice is for all chats and there is no notice. `permission.mode` is
+different: without a `scope` it covers every chat this worker opens until it exits, and
+`config.json` does not change.
 
 An action that is not in the table is answered, not ignored:
 
@@ -210,7 +229,8 @@ Both ceilings leave a conversation that can be resumed: send another `chat`, or
 `session.load` it later. Nothing is rewound.
 
 `text` can also open with inline commands: `/provider fr` switches provider and
-ends the turn with `status: idle` and no generation; `/usage` answers and the
+ends the turn with `status: idle` and no generation; `/provider fr -s` switches it for
+this chat only, which `/model`, `/effort` and `/vision` take too; `/usage` answers and the
 rest of the message still goes. A `/name` after any other word is prose and goes
 to the model as typed. `command.list` is the list.
 
