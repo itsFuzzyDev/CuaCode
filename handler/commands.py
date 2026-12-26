@@ -134,7 +134,7 @@ def replay(w, env):
                                        **({"tokens": turn["out"]} if turn["out"] else {})})
         turn = None
 
-    for r in w.sess.records():
+    for r in w.sess.history():
         t = r.get("t")
         if t == "user" and not r.get("note"):
             close()
@@ -145,9 +145,9 @@ def replay(w, env):
             if turn: turn["how"] = r.get("how") or ""
             close()
         elif t == "compact":
-            # The records this replaced are gone, the first turn's ending included, so a
-            # later turn must not be charged for its time or tokens.
-            turn = None
+            # With no archive to read, the first turn's ending is gone, and a later turn must
+            # not be charged for its time or tokens.
+            if not w.sess.meta.get("compactions"): turn = None
             w.ipc.reply(env, "token", {"state": "notice", "token": "Earlier messages were compacted",
                                        **({"compacted": r["shown"]} if r.get("shown") else {})})
         elif t == "peer":
@@ -520,18 +520,7 @@ def _helper_use(w, env):
 
 def _session_fields(w) -> dict:
     return {"state": "session", "session_id": w.sess.id, **w.settings_fields(),
-            **w.context_fields(last_measured(w.sess.records())), "msg_count": len(w.messages)}
-
-
-def last_measured(records: list) -> dict:
-    """What the window held at the last round the provider billed, or nothing when a
-    compaction has happened since: that figure is about a chat that is gone."""
-    compacted = max((r.get("ts") or "" for r in records if r.get("t") == "compact"), default="")
-    for r in reversed(records):
-        if r.get("t") == "assistant" and (u := r.get("u")):
-            if (r.get("ts") or "") < compacted: return {}
-            return {"input": u.get("in") or 0, "output": u.get("out") or 0}
-    return {}
+            **w.context_fields(context.last_measured(w.sess.records())), "msg_count": len(w.messages)}
 
 
 def _session_effort(w, env):
@@ -628,7 +617,7 @@ def _shrink(value, limit: int = 20_000):
 def tool_detail(session, index: int) -> dict:
     """One call in full, arguments and result, read from the records."""
     calls, results = [], []
-    for r in session.records():
+    for r in session.history():
         if r.get("t") == "assistant": calls.extend(r.get("calls") or [])
         elif r.get("t") == "tool": results.append(r)
     if not 0 <= index < len(results):

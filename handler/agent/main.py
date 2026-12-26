@@ -279,13 +279,17 @@ def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop
     `messages` is the list the caller goes on sending, so it is rewritten in place, from
     the records, which are what a reload is built from.
     """
-    from handler import gate
+    from handler import context, gate
     from handler.agent import compact as c
     sess, steps = _compact_plan(used, limit, ctx)
     if not steps: return None
     records, jobs = sess.records(), len(steps["sections"]) + 1
     what = {"folded": steps["folded"], "freed": steps["freed"], "of": jobs}
     yield {"type": "compacting", "stage": "start", "done": 0, **what}
+    # If this fails the notice says how much was freed instead.
+    was = None
+    try: was = context.size(sess, messages, ctx)
+    except Exception as e: faults.note("the size of the context", e, "the notice says how much was freed instead")
     try:
         n, archive = sess.next_archive()
         old = c.load_sections(sess.dir)
@@ -327,6 +331,10 @@ def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop
         c.save_sections(sess.dir, {"state": state, "sections": sections})
         sess.rewrite(c.fold(records, steps["end"], steps), fold=steps)
         messages[:] = sess.messages()
+        if was:
+            # The record has this same dict, and is written again for a reopened chat.
+            shown.update(context.shrunk(was, messages))
+            sess.save_shown()
         # A file whose text went with the old messages has to be read again before it is
         # edited, whatever the model thinks it remembers.
         base = (ctx.get("cwd") if hasattr(ctx, "get") else "") or str(Path.home())
@@ -338,7 +346,11 @@ def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop
         yield {"type": "compacting", "stage": "done", "done": 0, **what}
         raise
     yield {"type": "compacting", "stage": "done", "done": jobs, **what}
-    text = f"Compacted the chat, which freed about {usage.amount(shown['freed'])} tokens"
+    text = "Compacted the chat, "
+    if was:
+        of = f"/{usage.amount(shown['window'])}" if shown["window"] else ""
+        text += f"{usage.amount(shown['used'])}{of} → ~{usage.amount(shown['now'])}{of}"
+    else: text += f"{usage.amount(shown['freed'])} tokens freed"
     if failed: text += f". {failed} of {len(wrote)} older parts could not be summarized"
     if "error" in note: text += ". A new summary could not be written, so the one from before was kept"
     return {"text": text, "shown": shown}

@@ -1,4 +1,4 @@
-import hashlib, os
+import hashlib, json, os
 from pathlib import Path
 
 from handler import gate, usage
@@ -23,6 +23,7 @@ class Session:
         self._records = records   # committed, on disk, still blob-split
         self._pending = []        # this run, not yet committed
         self._mark = 0
+        self._told = (0, [], set())   # history() up to that many compactions
 
     @classmethod
     def create(cls, provider: str = "ollama", model: str = "", effort_level: str = "",
@@ -265,6 +266,23 @@ class Session:
         Frontends rebuilding a conversation read these rather than messages(): the same shape whichever
         provider wrote them, and they still carry the thinking and tool results the dialects drop."""
         return list(self._records) + list(self._pending)
+
+    def history(self) -> list[dict]:
+        """Every record since the first message, in the order it happened, for a screen.
+
+        records() is what the model has: after a compaction that is the summary with the
+        messages it kept behind it, though they were said before it was made."""
+        n = len(self.meta.get("compactions") or [])
+        if not n: return self.records()
+        if self._told[0] != n:
+            told = store.before_last_compaction(self.dir)
+            self._told = (n, told, {json.dumps(r, sort_keys=True, default=str) for r in told})
+        _, told, known = self._told
+        return told + [r for r in self.records() if json.dumps(r, sort_keys=True, default=str) not in known]
+
+    def save_shown(self):
+        """Write the records again, for what the compact record says about itself."""
+        store.write_jsonl(self.dir / "messages.jsonl", self._records)
 
     def messages(self) -> list[dict]:
         """Provider-shaped conversation history, system prompt excluded."""

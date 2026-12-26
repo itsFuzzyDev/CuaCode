@@ -596,14 +596,17 @@ pub fn cost(secs: Option<f64>, tools: usize, tokens: Option<(i64, bool)>) -> Vec
     out
 }
 
-/// `Compacted the chat, 274k tokens freed, 24 of your messages kept`.
+/// `Compacted the chat, 123k/1m → ~50k/1m`. The second is an estimate until the next reply
+/// is counted.
 pub fn compacted(did: &Compacted) -> String {
     let mut out = vec!["Compacted the chat".to_string()];
-    out.extend(did.freed.filter(|n| *n > 0).map(|n| format!("{} tokens freed", amount(n))));
-    out.extend(did.said.filter(|n| *n > 0).map(|n| match n {
-        1 => "your message kept".to_string(),
-        _ => format!("{n} of your messages kept"),
-    }));
+    let of = did.window.filter(|n| *n > 0).map_or(String::new(), |n| format!("/{}", amount(n)));
+    if let (Some(used), Some(now)) = (did.used, did.now) {
+        let about = if did.guess { "~" } else { "" };
+        out.push(format!("{about}{}{of} \u{2192} ~{}{of}", amount(used), amount(now)));
+    } else {
+        out.extend(did.freed.filter(|n| *n > 0).map(|n| format!("{} tokens freed", amount(n))));
+    }
     if did.stale {
         out.push("summary not updated".to_string());
     }

@@ -54,6 +54,12 @@ def test_one_asked_for_by_hand():
     assert stages[-1]["step"] == stages[-1]["steps"] > 0, "a done that did it says so"
     told = [d for _, d in SENT if d.get("compacted")]
     assert len(told) == 1 and told[0]["compacted"]["note"] == "THE NOTE" and told[0]["compacted"]["said"] == 1, told
+    # What the context went from and to, in the chat and on the record it reopens from. The
+    # prompt and the tools are still sent, so what is left is more than its messages.
+    did = told[0]["compacted"]
+    assert did["used"] > did["now"] > compact.tokens(w.messages), did
+    kept = store.read_jsonl(w.sess.dir / "messages.jsonl")[0]["shown"]
+    assert (kept["used"], kept["now"]) == (did["used"], did["now"])
     assert len(w.messages) < before and "THE NOTE" in str(w.messages[0]["content"])
     assert store.read_jsonl(w.sess.dir / "messages.jsonl")[0]["t"] == "compact"
 

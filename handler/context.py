@@ -197,6 +197,40 @@ def _tool_parts(provider_name: str, vision: bool) -> tuple[dict, list, int]:
     return per, rows, len(reg)
 
 
+def last_measured(records: list) -> dict:
+    """What the window held at the last round the provider billed, or nothing when a
+    compaction has happened since: that figure is about a chat that is gone."""
+    compacted = max((r.get("ts") or "" for r in records if r.get("t") == "compact"), default="")
+    for r in reversed(records):
+        if r.get("t") == "assistant" and (u := r.get("u")):
+            if (r.get("ts") or "") < compacted: return {}
+            return {"input": u.get("in") or 0, "output": u.get("out") or 0}
+    return {}
+
+
+def size(sess, messages: list, ctx=None) -> dict:
+    """How full the context is before a compaction, for shrunk()."""
+    from handler import config
+    was = last_measured(sess.records())
+    rep = report(sess, config.settings(), ctx, messages=messages,
+                 last={"input": was.get("input"), "out_tokens": was.get("output")})
+    return {"used": rep["used"], "window": rep["window"], "guess": not rep["calibrated"], "raw": _raw(messages),
+            "chat": sum(p["tokens"] for p in rep["parts"] if p["key"] in ("messages", "images"))}
+
+
+def shrunk(was: dict, messages: list) -> dict:
+    """`used` before a compaction and `now` after it, of `window`. Only the messages shrink.
+    The prompt and the tools stay the same size."""
+    gone = was["chat"] * (1 - _raw(messages) / max(was["raw"], 1))
+    return {"used": was["used"], "now": max(round(was["used"] - gone), 0), "window": was["window"],
+            "guess": was["guess"]}
+
+
+def _raw(messages: list) -> int:
+    clean, images = strip_images(messages)
+    return tokens(clean) + images * IMAGE_TOKENS
+
+
 def report(sess, settings: dict, ctx=None, messages: list = None, last: dict = None) -> dict:
     """The whole readout, as one reply. measured is the prompt size the provider last charged for: with one,
     the estimates are scaled to it and the categories add up to something real; without one they are estimates

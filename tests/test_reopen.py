@@ -87,7 +87,7 @@ def test_an_ending_never_reaches_a_model():
 
 
 def test_how_full_a_reopened_chat_is():
-    said = commands.last_measured
+    said = context.last_measured
     rounds = [{"t": "assistant", "ts": at(4), "u": {"in": 900, "out": 30}}, {"t": "assistant", "ts": at(9), "u": {"in": 1000, "out": 12}}]
     assert said(rounds) == {"input": 1000, "output": 12}
     assert said([{"t": "compact", "ts": at(5)}, *rounds]) == {"input": 1000, "output": 12}
@@ -112,6 +112,36 @@ def test_a_compacted_history_claims_nothing_for_the_turn_whose_records_are_gone(
     shown = {"freed": 9000, "said": 4, "note": "the job"}
     got = replayed([{"t": "compact", "ts": at(12), "text": "x", "shown": shown}])
     assert got[0].get("compacted") == shown, "a reopened chat cannot say what its compaction kept"
+
+
+def test_a_compacted_chat_reopens_as_it_was():
+    """Every message, and each compaction where it happened. On disk the record of one is in
+    front of the messages it kept."""
+    def step(n): return [{"t": "assistant", "ts": at(n), "content": f"c{n}", "calls": [{"name": "shell", "args": {"n": n}}]},
+                         {"t": "tool", "ts": at(n), "name": "shell", "result": {"n": n}}]
+    def compact(n): return {"t": "compact", "ts": at(n), "text": "a note", "shown": {"note": f"k{n}"}}
+    sess = Session.create()
+    sess._pending = [{"t": "user", "ts": at(0), "text": "first"}, *step(1), *step(2), *step(3)]
+    sess.commit()
+    # Twice, each keeping the step before it, and then a step that is not on disk yet.
+    sess.rewrite([compact(4), *step(3)])
+    sess._pending = step(5) + step(6)
+    sess.commit()
+    sess.rewrite([compact(7), *step(6)])
+    sess._pending = step(8)
+    out = []
+    commands.replay(SimpleNamespace(sess=sess, ipc=SimpleNamespace(reply=lambda env, kind, data: out.append(data))), None)
+    said = [d["token"] if d["state"] == "content" else d["compacted"]["note"] for d in out if d["state"] in ("content", "notice")]
+    assert said == ["c1", "c2", "c3", "k4", "c5", "c6", "k7", "c8"], said
+    # A step opens on its own call, however long ago it was.
+    drawn = [d["index"] for d in out if d["state"] == "tool_output"]
+    assert drawn == list(range(6)), drawn
+    assert [commands.tool_detail(sess, n)["args"]["n"] for n in drawn] == [1, 2, 3, 5, 6, 8]
+    # The model still has only what is left.
+    assert [r["t"] for r in sess.records()] == ["compact", "assistant", "tool", "assistant", "tool"]
+    # From when the folder had another name.
+    (sess.dir / "archive").rename(sess.dir / "folds")
+    assert Session.open(sess.id).history() == sess.history()[:-2]
 
 
 def test_a_peer_message_reopens_without_the_tag_the_model_reads():
@@ -151,7 +181,7 @@ def test_a_picture_reopens_with_where_it_is():
     ref, out = blobs.put(root, "aGk="), []
     records = [{"t": "user", "text": "look", "images": [{"name": "a.png", "b64": ref}, {"name": "b.png", "b64": {"$blob": "gone"}}]},
                {"t": "user", "text": "x", "said": [{"text": "one"}, {"text": "two", "images": ["c.png"]}], "images": [{"name": "c.png", "b64": ref}]}]
-    sess = SimpleNamespace(provider="ollama", records=lambda: records, _records=records, blobs_dir=root, meta={}, id="s", step_names=dict)
+    sess = SimpleNamespace(provider="ollama", history=lambda: records, records=lambda: records, _records=records, blobs_dir=root, meta={}, id="s", step_names=dict)
     for i, r in enumerate(records): r["ts"] = at(i)
     commands.replay(SimpleNamespace(sess=sess, ipc=SimpleNamespace(reply=lambda env, kind, data: out.append(data))), None)
     file = str(root / f"{ref['$blob']}.b64")

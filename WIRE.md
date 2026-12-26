@@ -105,7 +105,9 @@ Send `chat`. What comes back, in this order:
 2. `token` events, streamed:
    - `{"state":"notice"}` — a `/command`'s answer, or a runtime block put in
      front of the model. `token` is the text. With `compacted` it is what a compaction
-     did, live and on a replay: `freed` (tokens), `said` (the person's messages kept),
+     did, live and on a replay: `used` tokens of the context before and `now` after, of
+     `window` (`now` is always an estimate, `used` only with `guess`), `freed` (tokens),
+     `said` (the person's messages kept),
      `sections` and how many of them `failed` to be summarized, `before` and `after`
      (records), the `note` the model goes on from, and `stale` when that note is an old one.
    - `{"state":"user"}` — only on a replay, never on a live turn: the client

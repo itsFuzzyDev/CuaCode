@@ -83,8 +83,12 @@ impl Token {
 pub struct Compacted {
     /// Tokens, near enough.
     pub freed: Option<i64>,
-    /// The person's messages that are still there word for word.
-    pub said: Option<i64>,
+    /// Tokens in the context before and after, and how many fit.
+    pub used: Option<i64>,
+    pub now: Option<i64>,
+    pub window: Option<i64>,
+    /// `used` is an estimate too.
+    pub guess: bool,
     pub sections: Option<i64>,
     /// Sections nobody could summarize.
     pub failed: Option<i64>,

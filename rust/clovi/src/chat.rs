@@ -1028,11 +1028,11 @@ mod tests {
     fn a_compaction_is_one_line_that_opens_on_the_note() {
         let log = log(&[
             r#"{"type":"token","id":"a","data":{"state":"user","token":"hi"}}"#,
-            r###"{"type":"token","id":"a","data":{"state":"notice","token":"Compacted the chat, which freed about 274k tokens","compacted":{"freed":273604,"said":24,"sections":13,"failed":1,"note":"## Goal\nRip out the old CSS","stale":false}}}"###,
+            r###"{"type":"token","id":"a","data":{"state":"notice","token":"Compacted the chat, which freed about 274k tokens","compacted":{"freed":273604,"used":397407,"now":105500,"window":1048576,"sections":13,"failed":1,"note":"## Goal\nRip out the old CSS","stale":false}}}"###,
             r#"{"type":"token","id":"a","data":{"state":"content","token":"Hello."}}"#,
         ]);
         let said = |all| Chat::build(&log, &Look { all, ..Look::default() }, 90).lines.iter().map(|l| text(&l.line).trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
-        let line = "Compacted the chat, 274k tokens freed, 24 of your messages kept";
+        let line = "Compacted the chat, 397k/1m → ~106k/1m";
         assert_eq!(said(false), ["> hi".to_string(), format!("▸ {line}"), "● Hello.".into()]);
         let open = said(true);
         assert_eq!(open[1], format!("▾ {line}"));

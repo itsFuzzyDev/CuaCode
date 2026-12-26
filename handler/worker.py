@@ -913,7 +913,7 @@ class Worker:
                     name = chunk.get("name")
                     # Taken before the record is added: this is the index the call is
                     # filed under, and what tool.detail is asked for.
-                    idx = sum(1 for r in self.sess.records() if r.get("t") == "tool")
+                    idx = sum(1 for r in self.sess.history() if r.get("t") == "tool")
                     self.sess.add_tool(name, result)
                     # The row gets the tool's own brief; the body it leaves out is in
                     # the record and in `messages`, where the model reads it.

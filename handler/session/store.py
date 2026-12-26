@@ -81,10 +81,26 @@ def dropped(before: list[dict], after: list[dict]) -> list[dict]:
     kept = {json.dumps(r, sort_keys=True, default=str) for r in after}
     return [r for r in before if json.dumps(r, sort_keys=True, default=str) not in kept]
 
+def _archives(d: Path) -> list[list[dict]]:
+    """The conversation as it stood before each compaction, in order. `folds/` is what the
+    folder was called before."""
+    found = [p for name in ("folds", "archive") for p in (d / name).glob("*.jsonl")]
+    return [read_jsonl(p) for p in sorted(found, key=lambda p: p.name)]
+
+def before_last_compaction(d: Path) -> list[dict]:
+    """The whole conversation as it was said, up to the last compaction, with each earlier
+    one where it happened. Empty when it was never compacted.
+
+    An archive is the list as it stood: the compact record first, then the messages that were
+    kept, then what was said since. The kept ones are in the archive before it too, so what
+    an archive adds is the compaction and what came after."""
+    lists = _archives(d)
+    return [r for old, new in zip([[], *lists], lists) for r in dropped(new, old)]
+
 def archived(d: Path, live: list[dict]) -> list[dict]:
     """Every record compaction took out of this conversation, oldest first. Each archive is
     the whole list as it stood, so what one dropped is what the next does not have."""
-    lists = [read_jsonl(p) for p in sorted((d / "archive").glob("*.jsonl"))] + [live]
+    lists = _archives(d) + [live]
     return [r for old, new in zip(lists, lists[1:]) for r in dropped(old, new)]
 
 def append_jsonl(p: Path, records: list[dict]):
