@@ -10,6 +10,7 @@
 //! run on, and `version` is which build this is and whether origin has moved past it.
 
 pub mod attach;
+pub mod cache;
 pub mod code;
 pub mod console;
 pub mod doctor;

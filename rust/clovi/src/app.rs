@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use cuacode::hosts::{self, Host};
+use cuacode::cache::Cache;
 use cuacode::models::Models;
 use cuacode::session::{self, Session, Snapshot};
 use cuacode::setting::{self, Setting, scoped};
@@ -466,6 +467,7 @@ impl App {
             self.fresh.due().filter(|_| self.figures_open().is_some()),
             // An ending on the screen that is about to be old enough for its date.
             self.chat.dated.map(|at| at - when::now()).filter(|&left| left > 0).map(|left| Instant::now() + Duration::from_secs(left as u64)),
+            self.cache().1.map(|left| Instant::now() + Duration::from_secs(left as u64)),
             self.pending.as_ref().map(|_| self.since_key + ASK_AFTER),
             self.hover.map(|_| self.rested + REST).filter(|at| *at > Instant::now()),
             matches!(self.update, Some(Step::Offered(_))).then(|| {
@@ -662,6 +664,12 @@ impl App {
             return Some(Pill::Working);
         }
         self.after.as_ref().map(|a| a.pill.clone())
+    }
+
+    /// Whether the provider still has this chat, and the seconds until that changes. A reply
+    /// that is running is using it.
+    pub fn cache(&self) -> (Option<Cache>, Option<i64>) {
+        if self.running() { (None, None) } else { cuacode::cache::at(self.snap().cache_ends, when::now()) }
     }
 
     /// Whether something was asked for and is on its way.

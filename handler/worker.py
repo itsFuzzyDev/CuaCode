@@ -16,7 +16,9 @@ run last, and nothing said so.
 import os, time
 from functools import partial
 
-from handler import config, context, environment, faults, gate, peers, usage, version
+from urllib.parse import urlsplit
+
+from handler import cachelife, config, context, environment, faults, gate, peers, usage, version
 from handler.agent import compact, inline, stepname
 from handler.agent.main import compacting, failure, generate
 from tools.loader import registry
@@ -231,7 +233,8 @@ class Worker:
         """Who is answering, how hard it thinks, what it asks about, how much window it has,
         and which of those are set for this chat only."""
         out = {"provider": self.sess.provider, "model": self.sess.meta.get("model", ""),
-               "effort": self.sess.effort, "mode": self.mode, "own": self.own_names()}
+               "effort": self.sess.effort, "mode": self.mode, "own": self.own_names(),
+               **self.cache_fields()}
         # No window beats a window somebody invented.
         if window := config.context_window(self.sess.provider, self.sess.meta.get("model", "")):
             out["context_max"] = window
@@ -268,6 +271,21 @@ class Worker:
             out["context_max"] = window
             out["context_left"] = max(window - used, 0)
         return out
+
+    def cache_now(self) -> dict:
+        """When the provider probably lets go of this chat's prompt. See cachelife."""
+        name, model = self.sess.provider, self.sess.meta.get("model", "")
+        p = providers.get(name)
+        base = getattr(p, "base_url", None) or f"https://api.{getattr(p, 'name', '')}.com"
+        return cachelife.standing(self.sess.records(), name, model, urlsplit(base).hostname or "")
+
+    def cache_fields(self) -> dict:
+        """The same for the frontend, as a time so that it can count down by itself. 0 is that
+        there is nothing to say."""
+        try: return {"cache_ends": self.cache_now().get("ends", 0)}
+        except Exception as e:
+            faults.note("working out how long the cache lasts", e, "the hint about it is left out")
+            return {"cache_ends": 0}
 
     def announce_title(self, env=None):
         """Tell the frontend what this conversation is called, if that changed.
@@ -549,7 +567,9 @@ class Worker:
     def fold_fields(ev: dict) -> dict:
         """A `compacting` chunk as the screen is sent it."""
         return {"state": "compacting", "stage": ev.get("stage", ""), "folded": ev.get("folded", 0),
-                "freed": ev.get("freed", 0), "step": ev.get("done", 0), "steps": ev.get("of", 0)}
+                "freed": ev.get("freed", 0), "step": ev.get("done", 0), "steps": ev.get("of", 0),
+                # What was cached was the longer chat.
+                **({"cache_ends": 0} if ev.get("stage") == "done" else {})}
 
     # ---- sessions ----
 
@@ -631,6 +651,7 @@ class Worker:
         cannot read that off a stream of text.
         """
         policy = policy or {}
+        began = store.now_iso()
         allow = policy.get("tools")
         try: max_rounds = int(policy.get("max_rounds") or 0)
         except (TypeError, ValueError): max_rounds = 0
@@ -1030,6 +1051,9 @@ class Worker:
         # After everything the turn recorded, a rewound round included.
         self.sess.add_end(stopped)
         self.sess.commit()
+        cachelife.learn(self.sess.records(), began)
+        cachelife.prepare(lambda: ipc.send("status", {"state": "cache", **self.cache_fields()}))
+        yield "status", {"state": "cache", **self.cache_fields()}
         if stopped == "max_rounds":
             # Said as a done, with the reason: the rounds that ran are whole and the
             # conversation is resumable, so this is a ceiling reached, not a failure.

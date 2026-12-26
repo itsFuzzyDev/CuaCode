@@ -72,6 +72,9 @@ There are four groups:
   and whether it `sees` images, `thinks` and has `tools`, each null or 0 when nobody knows.
   `recent` is what this chat, all chats and the latest chats are on, `recommended` the best of
   the others, `default` the model all chats are on, `efforts` the levels.
+  `cache_ends`, beside the settings, after every turn and as `{"state":"cache"}`, is when the
+  provider has probably let go of this chat's prompt, in seconds since 1970. It is 0 for a
+  chat under 100k tokens and where there is nothing to go by. See `handler/cachelife.py`.
 - **the menus** — `command.list`, `skill.list`, `fs.list`, `fs.find`, `dir.list`,
   `provider.list`, `session.list`, `tool.detail`, `context.report`,
   `usage.report`. These are `direct`: the loop is inside a turn for its whole

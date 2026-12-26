@@ -58,6 +58,7 @@ use ratatui::{Frame, Terminal};
 
 use cuacode::attach;
 use cuacode::hosts::{self, Host};
+use cuacode::cache::Cache;
 use cuacode::models::Models;
 use cuacode::session::{self, Session, Snapshot};
 use cuacode::setting::{self, Setting};
@@ -2805,6 +2806,12 @@ fn switch_refusal(snap: Option<&Snapshot>) -> Option<&'static str> {
 }
 
 
+/// Whether the provider still has a long chat, where there is something to say about it.
+fn cache_now(snap: &Snapshot) -> Option<Cache> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+    cuacode::cache::at(snap.cache_ends, now.as_secs() as i64).0
+}
+
 /// The window the conversation has filled, as `12k of 200k`, in the wire's own
 /// numbers. A window the worker never reported leaves the count alone rather than
 /// inventing a denominator for it, and a conversation that has used nothing says
@@ -2868,6 +2875,17 @@ fn status_line(snap: &Snapshot, width: usize, ms: u128, step: Option<String>) ->
     }
     if let Some(window) = context_words(snap) {
         facts.push((2, vec![Span::styled(window, quiet)]));
+    }
+    // Whether the provider still has a long chat, while nothing is using it.
+    if !snap.state.busy() {
+        let said = match cache_now(snap) {
+            Some(Cache::Gone) => "cache likely gone, good time to /compact".to_string(),
+            Some(Cache::Ends(mins)) => format!("cache likely gone in {mins}m"),
+            None => String::new(),
+        };
+        if !said.is_empty() {
+            facts.push((1, vec![Span::styled(said, quiet)]));
+        }
     }
     // A gate that is standing open is a fact you must not have to go looking for, so
     // it is said in the mode's own words. The gate's default says nothing: it is
@@ -3062,6 +3080,7 @@ fn run(mut app: App) -> io::Result<()> {
     // is drawn against, and it has to be kept here rather than in the screen's state:
     // it is the loop's own pace, not something either frontend draws.
     let mut said: Option<Instant> = None;
+    let mut cache = None;
 
     let result = loop {
         // Asked every pass, and it costs one console call: a mode found changed is
@@ -3086,7 +3105,9 @@ fn run(mut app: App) -> io::Result<()> {
         // in flight is drawn when the worker speaks or a key is pressed, which is
         // the whole of what can change it then.
         let moving = app.animating();
-        if arrived || moving {
+        // What is said of the cache changes by the clock alone.
+        let was = std::mem::replace(&mut cache, app.sess.as_ref().and_then(|s| cache_now(&s.snap)));
+        if arrived || moving || cache != was {
             paint(&mut term, &mut app)?;
         }
 

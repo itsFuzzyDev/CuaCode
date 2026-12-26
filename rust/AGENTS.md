@@ -71,6 +71,7 @@ file.
   `ssh` is handed the worker, and the one command that reads a file out of a box's
   own state root.
 - `src/session.rs` - the conversation's state, folded from events, plus sending.
+- `src/cache.rs` - when a long chat's prompt is likely no longer cached, as the screen says it.
 - `src/models.rs` - the list of models: the group each is in, what it can do, and the
   effort chosen with one.
 - `src/setting.rs` - a provider, model, effort or permission mode chosen for one chat or for

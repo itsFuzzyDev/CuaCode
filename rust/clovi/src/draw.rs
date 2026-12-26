@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use cuacode::cache::Cache;
 use cuacode::models::{Can, UNKNOWN};
 use cuacode::setting::KEYS;
 use cuacode::steps;
@@ -1106,10 +1107,27 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
             put(buf, x, y, &effort, theme::gray());
             hits.push((Rect { x, y, width: wide, height: 1 }, Hit::Effort));
         }
+        // Whether the provider still has this chat, at rest and where it fits.
+        let from = x + wide + 3;
+        let words = cache_words(app.cache().0).into_iter().find(|words| from as usize + columns(words) + 3 <= end as usize);
+        if let Some(words) = words {
+            let runs = words.split_inclusive(' ').map(|w| (w.to_string(), Style::new().fg(if w == "/compact" { theme::text() } else { theme::gray() })));
+            put_runs(buf, end - 3 - columns(words) as u16, y, &runs.collect::<Vec<_>>());
+        }
     }
     app.hits.extend(hits);
     let col = (col as u16).min(app.draft_width as u16);
     (!asking && app.opened.is_none()).then(|| Position::new(text + col, at.y + 1 + (row - first) as u16))
+}
+
+/// What to say about the cache, the longest first.
+fn cache_words(cache: Option<Cache>) -> Vec<&'static str> {
+    match cache {
+        Some(Cache::Gone) => vec!["cache likely gone, good time to /compact", "cache likely gone"],
+        Some(Cache::Ends(1)) => vec!["cache likely gone in 1m"],
+        Some(Cache::Ends(_)) => vec!["cache likely gone in 2m"],
+        None => Vec::new(),
+    }
 }
 
 fn columns_of(app: &App, stretch: (usize, usize)) -> usize {
@@ -1616,6 +1634,27 @@ mod tests {
         let rows = seen(&mut app, 100, 40);
         assert_eq!(rows.iter().filter(|r| r.contains("HOST_KEY")).count(), 1, "{rows:#?}");
         assert!(rows.iter().any(|r| r.contains("╭") && r.contains(" No API key ")), "{rows:#?}");
+    }
+
+    /// A long chat says when the provider has probably let go of it, and nothing says so
+    /// while a reply is running.
+    #[test]
+    fn a_long_chat_says_when_its_cache_is_likely_gone() {
+        let mut app = working();
+        let set = |app: &mut App, left: i64| app.still.cache_ends = if left == i64::MIN { 0 } else { crate::when::now() + left };
+        let has = |app: &mut App, w: u16, said: &str| seen(app, w, 40).iter().any(|r| r.contains(said));
+        set(&mut app, -5);
+        assert!(!has(&mut app, 120, "cache"), "it is being used right now");
+        feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+        assert!(has(&mut app, 120, "cache likely gone, good time to /compact   123k/1m"));
+        assert!(has(&mut app, 70, "cache likely gone   123k/1m") && !has(&mut app, 50, "cache"));
+        set(&mut app, 90);
+        assert!(has(&mut app, 120, "cache likely gone in 2m"));
+        assert!(app.due().is_some_and(|at| at <= Instant::now() + Duration::from_secs(60)), "it looks again by itself");
+        for left in [600, i64::MIN] {
+            set(&mut app, left);
+            assert!(!has(&mut app, 120, "cache"));
+        }
     }
 
     /// The settings say how times are written, and a choice shows at once: on the row it was

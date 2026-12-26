@@ -16,7 +16,7 @@ import os, re, subprocess, sys, threading, time
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
-from handler import account, config, context, models, peers, usage
+from handler import account, cachelife, config, context, models, page as pages, peers, usage
 from handler.agent import compact, inline, providers
 from handler.agent.background import JOBS
 from tools.loader import registry
@@ -354,7 +354,9 @@ def _context_report(w, env):
         # A copy, because a reply that is running goes on adding to it.
         rep = context.report(w.sess, w.settings, w.ctx, messages=list(w.messages), last=dict(w.last_turn))
         limit = compact.trigger({**w.settings, "effort": w.sess.effort})
-        return {**rep, "compact_at": limit, "page": context.page(rep, limit)}
+        about = cachelife.said(w.cache_now())
+        rows = context.page(rep, limit) + ([pages.GAP, pages.say(about, "quiet")] if about else [])
+        return {**rep, "compact_at": limit, "page": rows}
     _aside(w, env, "context", "what is using the context", build)
 
 
@@ -557,6 +559,7 @@ def _session_load(w, env):
     # conversation starts arriving.
     w.ipc.reply(env, "status", _session_fields(w))
     w.announce_title(env)
+    cachelife.prepare(lambda: w.ipc.send("status", {"state": "cache", **w.cache_fields()}))
     replay(w, env)
     w.ipc.reply(env, "token", {"state": "done", "token": "done", "status": "done",
                                "msg_count": len(w.messages)})

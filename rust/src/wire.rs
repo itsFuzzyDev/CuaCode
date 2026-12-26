@@ -129,6 +129,9 @@ pub struct Payload {
     pub context_used: Option<i64>,
     #[serde(rename = "context_max", default)]
     pub context_max: Option<i64>,
+    /// When the provider probably lets go of this chat's prompt, in seconds since 1970.
+    #[serde(default)]
+    pub cache_ends: Option<i64>,
     #[serde(default)]
     pub phase: Option<String>,
     #[serde(rename = "out_tokens", default)]
