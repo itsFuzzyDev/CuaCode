@@ -677,6 +677,17 @@ impl Chat {
 
     fn other(&mut self, log: &Transcript, look: &Look, row: usize, live: bool, width: usize) {
         match &log.rows[row] {
+            // One line that opens on the note the model goes on from, which is what to look
+            // at when it goes on wrong.
+            Row::Notice { head, .. } if log.compacted(row).is_some() => {
+                self.one(row, Some(Press::Toggle(row)), vec![(head.clone(), fg(theme::gray()))], width);
+                self.mark(look.is_open(row), theme::gray());
+                if let Some(did) = log.compacted(row).filter(|_| look.is_open(row)) {
+                    for runs in formatted(&steps::compacted_page(did), fg(theme::soft()), width.saturating_sub(self.margin + 2)) {
+                        self.wrapped(row, self.margin + 2, None, &runs, width);
+                    }
+                }
+            }
             // The answer to a command is read, not glanced at. Anything the runtime says
             // while a turn is running is one line of it until it is opened.
             Row::Notice { head, .. } => {
@@ -992,6 +1003,21 @@ mod tests {
         let line = "+ Also sent: 1 memory, 2 earlier chats, 1 unread project doc";
         assert_eq!(said(false), ["> hi", line, "● Hello."]);
         assert_eq!(said(true), ["> hi", line, "a note", "one", "two", "README.md", "● Hello."]);
+    }
+
+    #[test]
+    fn a_compaction_is_one_line_that_opens_on_the_note() {
+        let log = log(&[
+            r#"{"type":"token","id":"a","data":{"state":"user","token":"hi"}}"#,
+            r###"{"type":"token","id":"a","data":{"state":"notice","token":"Compacted the chat, which freed about 274k tokens","compacted":{"freed":273604,"said":24,"sections":13,"failed":1,"note":"## Goal\nRip out the old CSS","stale":false}}}"###,
+            r#"{"type":"token","id":"a","data":{"state":"content","token":"Hello."}}"#,
+        ]);
+        let said = |all| Chat::build(&log, &Look { all, ..Look::default() }, 90).lines.iter().map(|l| text(&l.line).trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+        let line = "Compacted the chat, 274k tokens freed, 24 of your messages kept";
+        assert_eq!(said(false), ["> hi".to_string(), format!("▸ {line}"), "● Hello.".into()]);
+        let open = said(true);
+        assert_eq!(open[1], format!("▾ {line}"));
+        assert!(open.iter().any(|l| l.contains("1 of 13")) && open.iter().any(|l| l.contains("Rip out the old CSS")), "{open:?}");
     }
 
     #[test]

@@ -520,7 +520,7 @@ pub struct Role {
 pub const ROLES: [Role; 4] = [
     Role { key: "vision", label: "Images", unset: "whichever can see" },
     Role { key: "steps", label: "Step names", unset: "same as for images" },
-    Role { key: "compactor", label: "Compaction", unset: "same as the chat" },
+    Role { key: "compactor", label: "Old chat summaries", unset: "same as the chat" },
     Role { key: "permission", label: "Auto approvals", unset: "same as the chat" },
 ];
 

@@ -69,8 +69,8 @@ impl Face {
 
 /// What is going on, in the words of the first of these that is true.
 pub fn doing(log: &Transcript, snap: Option<&Snapshot>, retry: Option<&str>) -> String {
-    if snap.is_some_and(|s| s.compacting == "start") {
-        return "Compacting the chat".into();
+    if let Some(words) = snap.and_then(Snapshot::compacting_words) {
+        return words;
     }
     if let Some(retry) = retry {
         return retry.into();

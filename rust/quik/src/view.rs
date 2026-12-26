@@ -387,7 +387,6 @@ enum Kind {
     Answer,
     Peer,
     Notice,
-    Fold,
     Error,
 }
 
@@ -520,30 +519,19 @@ pub fn pieces(
                         kind = Kind::Peer;
                     }
                     // A notice is one quiet line: the runtime words a turn rode in
-                    // on, and the one-line mark a fold leaves behind. It has no mark
+                    // on, and the one-line mark a compaction leaves behind. It has no mark
                     // and no count behind it, because the payload never reached the
                     // screen and a "+3 lines" on something that cannot open is a
                     // promise the rows cannot keep.
-                    Row::Notice { head, .. } => match compaction(head) {
-                        Some(words) => {
-                            out.push(Held { row: i, head: i, piece: plain(
-                                NOTE_LEAD,
-                                Style::new(),
-                                &words,
-                                Style::new().fg(ink::quiet()),
-                            ) });
-                            kind = Kind::Fold;
-                        }
-                        None => {
-                            out.push(Held { row: i, head: i, piece: plain(
-                                NOTE_LEAD,
-                                Style::new(),
-                                head,
-                                Style::new().fg(ink::quiet()),
-                            ) });
-                            kind = Kind::Notice;
-                        }
-                    },
+                    Row::Notice { head, .. } => {
+                        out.push(Held { row: i, head: i, piece: plain(
+                            NOTE_LEAD,
+                            Style::new(),
+                            head,
+                            Style::new().fg(ink::quiet()),
+                        ) });
+                        kind = Kind::Notice;
+                    }
                     // The answer is the model's own text, so it is the one head that is
                     // read as markdown. Its dot is white whatever else is true: this is
                     // what the run was for, and the one row that is not a step towards it.
@@ -1032,44 +1020,6 @@ fn thought(index: usize, head: usize, text: &str, name: &str, width: usize) -> V
         });
     }
     out
-}
-
-/// A fold's one line, off the sentence the worker sends when it makes one
-/// (`CONTRACT.md` section 7: `14 records  3 sections  2.1k freed`, quiet, no lead).
-///
-/// The numbers are the worker's own and are read out of its sentence: `compacted 412
-/// records to 9 - 138,204 chars freed - 7 sections in archive/01.jsonl - the
-/// original is in archive/ on this session`. Nothing is invented -- a part the
-/// sentence does not carry is left out, and a sentence that is not a fold is drawn
-/// as it was written by the caller.
-///
-/// ponytail: a sentence parse, because the only fold a frontend ever sees is this
-/// notice. Give the wire a fold token (records, freed, sections) and this function
-/// is four fields and a format.
-fn compaction(head: &str) -> Option<String> {
-    let rest = head.strip_prefix("compacted ")?;
-    let before = |key: &str| -> Option<u64> {
-        let at = rest.find(key)?;
-        rest[..at].split_whitespace().last()?.replace(',', "").parse().ok()
-    };
-    let records = before(" records")?;
-    let mut facts = vec![format!("{records} {}", if records == 1 { "record" } else { "records" })];
-    if let Some(n) = before(" sections") {
-        facts.push(format!("{n} {}", if n == 1 { "section" } else { "sections" }));
-    }
-    if let Some(n) = before(" chars freed") {
-        facts.push(format!("{} freed", kchars(n)));
-    }
-    Some(facts.join("  "))
-}
-
-/// A count of characters as a line says it: `138k`, `2.1k`, `900`.
-fn kchars(n: u64) -> String {
-    match n {
-        0..=999 => n.to_string(),
-        1000..=9999 => format!("{:.1}k", n as f64 / 1000.0),
-        _ => format!("{}k", n / 1000),
-    }
 }
 
 /// The verbs of a run, in the order they were run, each said once: `read, edit`.
@@ -1725,7 +1675,7 @@ pub fn keys(map: &Keymap) -> Opened {
             group: "the mouse",
             key: "double click".to_string(),
             also: String::new(),
-            what: "a call in full, or a thinking opened",
+            what: "a call in full, a thinking opened, or what a compaction kept",
         },
     ]);
     // The widest key, capped: a chord is short, and the cap is what keeps a page

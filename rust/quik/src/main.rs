@@ -59,6 +59,7 @@ use ratatui::{Frame, Terminal};
 use cuacode::attach;
 use cuacode::hosts::{self, Host};
 use cuacode::session::{self, Session, Snapshot};
+use cuacode::steps;
 use cuacode::transcript::{Row, Transcript};
 use cuacode::version;
 use cuacode::wire::{self, Event, State};
@@ -71,6 +72,7 @@ use view::{ink, Drawn};
 use cuacode_term::Opened;
 use cuacode_term::ask::{ASK_AFTER, Ask, Press, answered, needs_you};
 use cuacode_term::input::{altgr, paths_as_images};
+use cuacode_term::markdown::formatted;
 use cuacode_term::launch::{Start, flag, frame_size, opening_message, print_colours, print_frame_text, probe_keys, start_of};
 #[cfg(target_os = "windows")]
 use cuacode_term::winpaste;
@@ -877,8 +879,8 @@ impl App {
         if let Some(name) = &sess.snap.peer_waiting {
             return Some(waiting_words(name));
         }
-        if !sess.snap.compacting.is_empty() && sess.snap.compacting != "done" {
-            return Some("compacting".to_string());
+        if let Some(words) = sess.snap.compacting_words() {
+            return Some(words.to_lowercase());
         }
         if sess.snap.state == State::Tools
             && let Some(words) = in_flight(&self.log.rows)
@@ -1655,6 +1657,13 @@ impl App {
 
     /// Where a call can be opened: the row under the pointer, if it is a call.
     fn open(&mut self, i: usize) {
+        if let Some(did) = self.log.compacted(i) {
+            let page = steps::compacted_page(did);
+            let lines = formatted(&page, Style::new().fg(ink::text()), self.detail_room());
+            let lines = lines.into_iter().map(|runs| Line::from(runs.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>()));
+            self.opened = Some(view::Opened { title: "what the chat goes on from".into(), lines: lines.collect(), scroll: 0 });
+            return;
+        }
         // The row is what the panel is built from, so it is taken out of the log
         // first: the log cannot be borrowed while the screen is being written to.
         let row = match self.log.rows.get(i) {
@@ -1681,7 +1690,7 @@ impl App {
     /// double click a row with, and it is the only way to reach a call that is
     /// not the newest.
     fn open_calls(&mut self) {
-        let items = menu::calls(&self.log.rows);
+        let items = menu::calls(&self.log);
         if items.is_empty() {
             self.say("no call in this conversation to open".into());
             return;
@@ -1780,7 +1789,7 @@ impl App {
                         // does the useful thing for what it landed on. The step's own
                         // first row is the step -- that is the line that folds it --
                         // and a thought under it is the thought.
-                        if matches!(self.log.rows.get(row), Some(Row::Tool { .. })) {
+                        if matches!(self.log.rows.get(row), Some(Row::Tool { .. })) || self.log.compacted(row).is_some() {
                             self.open(row);
                         } else if row != head {
                             self.toggle_thought(row);
@@ -2133,7 +2142,7 @@ impl App {
             // marks as acting now is what changed. The calls are the frontend's
             // own rows, so they are filled as they are read.
             Kind::Calls => {
-                open.fill(menu::calls(&self.log.rows));
+                open.fill(menu::calls(&self.log));
                 true
             }
             _ => false,
@@ -5493,6 +5502,22 @@ mod tests {
         assert!(rows.contains("permissions"), "this screen's own verb: {rows}");
         assert!(rows.contains("model"), "the worker's list is the menu: {rows}");
         assert!(rows.contains("usage"), "{rows}");
+    }
+
+    /// A compaction is one line, and the note the model goes on from is behind it, by the
+    /// same two ways a call is opened.
+    #[test]
+    fn a_compaction_opens_on_the_note() {
+        let mut app = App::new(None);
+        app.feed(wire::parse(r###"{"type":"token","id":"a","data":{"state":"notice","token":"Compacted the chat, which freed about 274k tokens","compacted":{"freed":273604,"said":24,"sections":13,"failed":1,"note":"## Goal\nRip out the old CSS","stale":false}}}"###).unwrap());
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        let rows: Vec<String> = app.menu.as_ref().expect("no menu").lines(80).iter().map(Line::to_string).collect();
+        assert!(rows[0].contains("Compacted the chat") && rows[0].contains("274k tokens freed"), "{rows:?}");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let page: Vec<String> = app.opened.as_ref().expect("nothing opened").lines.iter().map(Line::to_string).collect();
+        assert!(page.iter().any(|l| l.contains("Rip out the old CSS")), "{page:?}");
     }
 
     /// ctrl-o opens the calls: the conversation's own rows, newest first, so a

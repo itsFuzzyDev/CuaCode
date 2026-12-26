@@ -15,7 +15,7 @@ use ratatui::text::{Line, Span};
 
 use cuacode::hosts::Host;
 use cuacode::session::Snapshot;
-use cuacode::transcript::Row;
+use cuacode::transcript::{Row, Transcript};
 
 use crate::view::{call_ink, call_lead, call_result, clip, clip_runs, columns, ink, runs_width, thought_name, Run};
 
@@ -334,8 +334,8 @@ pub fn modes(now: &str) -> Vec<Item> {
 /// The head is drawn by `view::call_lead`, the same function the row in the
 /// conversation is drawn by, colours and all: a list of calls that read one way
 /// here and another way in the transcript would be two ideas of what a call is.
-pub fn calls(rows: &[Row]) -> Vec<Item> {
-    rows.iter()
+pub fn calls(log: &Transcript) -> Vec<Item> {
+    log.rows.iter()
         .enumerate()
         .rev()
         .filter_map(|(i, row)| match row {
@@ -362,6 +362,11 @@ pub fn calls(rows: &[Row]) -> Vec<Item> {
                 Some(Item::painted(format!("\u{25cf} "), Style::new().fg(ink::done()), said,
                                    "thinking".to_string(), i.to_string())
                     .tinted(ink::done()))
+            }
+            Row::Notice { head, .. } if log.compacted(i).is_some() => {
+                let (what, bought) = head.split_once(", ").unwrap_or((head, ""));
+                let said = vec![(what.to_string(), Style::new().fg(ink::quiet()))];
+                Some(Item::painted("\u{25cf} ".to_string(), Style::new().fg(ink::quiet()), said, bought.to_string(), i.to_string()))
             }
             _ => None,
         })
@@ -1459,7 +1464,7 @@ mod tests {
         ] {
             log.apply(&cuacode::wire::parse(line).unwrap());
         }
-        let items = calls(&log.rows);
+        let items = calls(&log);
         assert_eq!(items.len(), 1);
         // The label is the runs as one string, so what the filter reads is what
         // the screen draws.
@@ -1496,7 +1501,7 @@ mod tests {
         ] {
             log.apply(&cuacode::wire::parse(line).unwrap());
         }
-        let items = calls(&log.rows);
+        let items = calls(&log);
         let mut menu = Menu::open_apart(Kind::Calls);
         menu.fill(items);
         let row = &menu.lines(60)[0];
