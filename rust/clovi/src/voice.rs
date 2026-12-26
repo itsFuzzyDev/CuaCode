@@ -67,6 +67,7 @@ pub fn decide(said: &str, send: bool, now: &Now) -> Do {
             // An answer that is half typed is not thrown away for this one.
             _ if !ask.typed.is_empty() => Do::Write,
             Some(n) => Do::Pick(n),
+            None if !ask.words => Do::Write,
             None => Do::Answer,
         },
         Some(_) if words == "no" => Do::Refuse,

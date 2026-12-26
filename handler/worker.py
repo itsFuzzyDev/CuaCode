@@ -13,7 +13,7 @@ module-level names (`SETTINGS`, `sess`, `messages`, `ctx`, `LAST_TURN`,
 conversation a function was talking about therefore depended on which branch had
 run last, and nothing said so.
 """
-import os, sys, threading, time
+import os, re, sys, threading, time
 from functools import partial
 
 from urllib.parse import urlsplit
@@ -70,6 +70,13 @@ def _tilde(path: str) -> str:
     """A path the way a person writes it, from home when it is under it."""
     home = os.path.expanduser("~")
     return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+def _first_words(text: str) -> str:
+    """The first sentence of what was said before a call, when it is short enough to read in passing."""
+    line = next((l.strip(" #*-`>") for l in (text or "").splitlines() if l.strip(" #*-`>")), "")
+    line = re.split(r"(?<=[.!?:])\s", line)[0].rstrip(".:")
+    return line if len(line) <= 60 else ""
 
 
 def _size(text: str) -> float:
@@ -309,7 +316,13 @@ class Worker:
 
     # ---- who answers a permission ----
 
-    def ask_user(self, question: str, options: list, detail: str = "", n: int = 1, of: int = 1) -> dict:
+    @staticmethod
+    def _on_pill(text: str):
+        # Not imported for it: without an app in use there is no pill.
+        mac = sys.modules.get("tools._mac")
+        if text and mac: mac.status(text)
+
+    def ask_user(self, question: str, options: list, detail: str = "", n: int = 1, of: int = 1, typed: bool = True) -> dict:
         """Put a question to the user and wait, without ending the turn.
 
         The same envelope a permission uses, with `question`, `options` and `detail`
@@ -326,6 +339,8 @@ class Worker:
                    "options": options, "n": n, "of": of,
                    "args": {"question": question, "options": options}}
         if detail: payload["detail"] = detail
+        # Only what is listed makes sense for some, and a box to type in is then one more thing to read.
+        if not typed: payload["typed"] = False
         # No timeout, deliberately, and the same as a permission asks. A question the
         # person walked away from is still a question when they come back: expiring it
         # would either fail the call under them or, worse, let the model decide what
@@ -871,7 +886,12 @@ class Worker:
                            # Who the calls that need asking go to, per mode.
                            ask=self.gate(),
                            auto=self.auto_decide if self.mode == "auto" else None)
-            live = stepname.Live(ipc.send, text)
+            def named(type_, data, *rest):
+                # The same few words that name a thought in the chat are on the pill, for
+                # somebody who is in another app.
+                self._on_pill(data.get("token") if data.get("state") == "step_name" else "")
+                return ipc.send(type_, data, *rest)
+            live = stepname.Live(named, text)
             for chunk in gen:
                 typ = chunk.get("type")
                 if typ == "thinking": live.feed(chunk.get("text") or "")
@@ -898,7 +918,8 @@ class Worker:
                     # A step just closed: its thought and the calls it made are the
                     # whole input a small model needs to name it, and the calls are
                     # about to run, which is the room the naming has.
-                    stepname.maybe_name(ipc.send, chunk.get("thinking", ""),
+                    self._on_pill(_first_words(chunk.get("content", "")))
+                    stepname.maybe_name(named, chunk.get("thinking", ""),
                                         chunk.get("tool_calls") or [], text,
                                         keep=partial(self.sess.name_step, chunk.get("thinking", "")),
                                         called=live.over())

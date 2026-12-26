@@ -27,6 +27,7 @@ def say(o): print(json.dumps(o), flush=True)
 for line in sys.stdin:
     c = json.loads(line)
     op, n = c["op"], c.get("id")
+    if op == "status": say({"event": "using", "app": "pill: " + c["text"], "window": "", "w": 1, "h": 1}); continue
     if op == "halt": say({"event": "stop"}); continue
     if op == "whose": say({"id": n, "ok": {"theirs": not own or c.get("window") == "Mail to Sam", "app": c["app"], "window": "Mail to Sam", "pid": 7, "id": {"Passwords": "com.apple.Passwords"}.get(c["app"], "org.test." + c["app"].lower()), "own": own, "tabs": c["app"] == "Firefox", "elsewhere": c["app"] == "Far"}}); continue
     if op == "give back": own = False; say({"id": n, "ok": {}}); continue
@@ -56,7 +57,7 @@ def helper():
 
 def ctx(answer=None, **more):
     asked, told = [], []
-    def ask(question, options, detail="", n=1, of=1):
+    def ask(question, options, detail="", n=1, of=1, typed=True):
         asked.append((question, options, detail))
         return {"choice": answer} if answer else {"error": "declined"}
     return {"ask_user": ask, "screen_event": told.append, "session_dir": str(TMP / "chat"), **more}, asked, told
@@ -121,8 +122,9 @@ def test_only_a_plain_answer_is_remembered():
 def asks(*answers):
     """Answers the questions one after the other, and says what they were."""
     left, seen = list(answers), []
-    def ask(question, options, detail="", n=1, of=1):
+    def ask(question, options, detail="", n=1, of=1, typed=True):
         seen.append((question, options))
+        assert typed is (options[0] != "6 hours"), "a time is picked and not typed"
         got = left.pop(0)
         return {"choice": got} if isinstance(got, str) else got
     return ask, seen
@@ -280,6 +282,49 @@ def test_each_system_gets_its_own_tools_and_prompt():
                 assert prompt.count(f"<{section}>") == prompt.count(f"</{section}>") == 1, (name, section)
             assert ("screenshot with region" in prompt) == (name == "Linux")
     finally: platform.system = real
+
+
+def test_the_pill_is_told_what_is_thought_only_while_it_is_up():
+    from handler.worker import _first_words
+    helper()
+    _mac.status("nobody sees this")
+    c, _, told = ctx(_mac.YES)
+    _mac.ask(c, "look", app="Firefox")
+    _mac.status("Comparing two flights")
+    end = time.monotonic() + 3
+    while told[-1]["app"] != "pill: Comparing two flights" and time.monotonic() < end: time.sleep(0.02)
+    assert [t["app"] for t in told] == ["Firefox", "pill: Comparing two flights"], told
+    _mac.release()
+    _mac.status("too late")
+    for said, words in (("Let me check the flights. Then I will compare.", "Let me check the flights"), ("## Plan\n- a", "Plan"), ("", ""), ("x" * 200, ""), ("Done: all good", "Done")):
+        assert _first_words(said) == words, (said, _first_words(said))
+
+
+def test_a_step_is_understood_however_it_is_written():
+    step = loader.load_tools(ROOT / "tools")["act"].handler.__globals__["_step"]
+    for said, means in (({"text": "Hello", "into": "7"}, {"type": "Hello", "into": 7}),
+                        ({"type": "text", "text": "Hello", "into": 7}, {"type": "Hello", "into": 7}),
+                        ({"type": "type", "value": "Hello"}, {"type": "Hello"}),
+                        ({"action": "type", "text": "Hello"}, {"type": "Hello"}),
+                        ({"type": "Hello there"}, {"type": "Hello there"}),
+                        ({"text": "text"}, {"type": "text"}),
+                        ({"type": "text", "text": "12"}, {"type": "12"}),
+                        ({"type": "click", "click": 12}, {"click": 12}),
+                        ({"type": "click", "target": "[10, 20]"}, {"click": [10, 20]}),
+                        ({"type": "double_click", "target": 3}, {"click": 3, "count": 2}),
+                        ({"type": "key", "key": "cmd+s"}, {"key": "cmd+s"}),
+                        ({"type": "wait", "ms": 300}, {"wait": 300}),
+                        ({"scroll": [0, 400]}, {"scroll": [0, 400]})):
+        assert step(said) == means, (said, step(said))
+    for unclear in ({"type": "text", "into": 7}, {"type": "text"}, {"into": 7}, {}, {"type": "Hello", "key": "return"}, {"click": 3, "text": "Hello"}):
+        try: got = step(unclear)
+        except ValueError: continue
+        raise AssertionError((unclear, got))
+    helper()
+    c, _, _ = ctx(_mac.YES)
+    run = loader.load_tools(ROOT / "tools")["act"].handler
+    got = run({"app": "Firefox", "steps": [{"click": 1}, {"type": "text", "into": 2}]}, c)
+    assert got["error"].startswith("Step 2 is not clear") and "what to type" in got["error"], got
 
 
 if __name__ == "__main__":

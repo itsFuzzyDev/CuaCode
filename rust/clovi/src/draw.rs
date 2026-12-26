@@ -718,7 +718,7 @@ fn ask_panel(ask: &mut Ask, width: usize, room: usize) -> Panel {
             ]));
         }
     }
-    if ask.is_question() {
+    if ask.is_question() && ask.words {
         let on = ask.on_custom();
         if ask.typed.is_empty() {
             foot.push(Line::from(vec![Span::styled(if on { "> " } else { "  " }, white), Span::styled("Type an answer", gray)]));
@@ -1445,6 +1445,40 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         let app = told("adds", typed, "and that", true);
         assert_eq!(app.draft.plain().unwrap(), "fix this and that now");
         assert!(!sent(&app) && app.flash.is_some());
+    }
+
+    #[test]
+    fn a_question_with_only_its_own_answers_has_no_row_to_type_in_and_follows_at_once() {
+        let ask = |id: &str, options: &[&str], typed: bool| wire::parse(&json!({ "type": "permission", "id": id, "data": { "kind": "question", "name": "ask_user", "question": "How long?", "options": options, "typed": typed } }).to_string()).unwrap();
+        let mut app = working();
+        // The first one waits for the hands to rest.
+        app.key(KeyCode::Left.into());
+        app.feed(ask("a", &["Yes", "For longer"], true));
+        app.pump();
+        assert!(app.prompt.is_none());
+        app.prompt = app.pending.take();
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("Type an answer")));
+        app.key(KeyCode::Down.into());
+        app.key(KeyCode::Enter.into());
+        // The one that goes on from it does not.
+        app.feed(ask("b", &["6 hours", "Always"], false));
+        app.pump();
+        assert!(app.prompt.is_some(), "it is there at once");
+        assert!(!seen(&mut app, 100, 40).iter().any(|r| r.contains("Type an answer")));
+        // The same enter again is not an answer to it, and neither is a letter.
+        for key in [KeyCode::Enter, KeyCode::Char('x'), KeyCode::Backspace] {
+            app.key(key.into());
+        }
+        assert!(app.prompt.as_ref().is_some_and(|ask| ask.typed.is_empty() && ask.picked == 0));
+        (0..5).for_each(|_| app.key(KeyCode::Down.into()));
+        assert_eq!(app.prompt.as_ref().unwrap().picked, 1, "the last one is the end of the list");
+        std::thread::sleep(Duration::from_millis(420));
+        app.key(KeyCode::Enter.into());
+        assert!(app.prompt.is_none());
+        // A permission never comes up under the enter that answered a question.
+        app.feed(wire::parse(&json!({ "type": "permission", "id": "c", "data": { "kind": "permission", "name": "shell", "args": { "command": "ls" } } }).to_string()).unwrap());
+        app.pump();
+        assert!(app.prompt.is_none() && app.pending.is_some());
     }
 
     #[test]

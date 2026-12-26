@@ -319,7 +319,8 @@ Before the agent uses a window the person has open it asks, as a question like a
 answer for longer than the chat is kept by the worker. `app.list` answers with
 `{"state":"apps","apps":[{"id":"org.mozilla.firefox","name":"Firefox","left":"5 hours left"}]}`,
 and `app.forget` with an `id` takes one back and answers the same. Both answer while a turn
-runs, and are an error anywhere but on a Mac. An answer to a question that was given out loud
+runs, and are an error anywhere but on a Mac. A question with `"typed": false` takes only the
+answers it lists. An answer to a question that was given out loud
 has `"voice": true`, whether it was picked or in words, and never lasts longer than the chat.
 
 ## What the wire does not carry

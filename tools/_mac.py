@@ -117,6 +117,14 @@ class Helper:
                 if m.get("error"): raise RuntimeError(m["error"])
                 return m.get("ok") or {}
 
+    def status(self, text: str):
+        """What the agent is thinking about, for the pill. Only where one is up, and nobody waits
+        for it."""
+        proc = self._proc
+        if not text or proc is None or proc.poll() is not None or not (self._shown and self._shown.get("on")): return
+        try: self._write({"op": "status", "text": text[:80]})
+        except OSError: pass
+
     def release(self):
         """The turn is over: what is still being done stops, the pill goes, and the live picture
         with it. Said even when nothing was shown yet, since that can be a moment away."""
@@ -205,7 +213,7 @@ def _allowed(ctx, found: dict) -> bool:
 
 
 def _for_longer(put, key: tuple, name: str, app: str) -> bool:
-    got = put(f"For how long can I use your {name} windows?", list(apps.TIMES), "You can take it back in the settings, under Apps it can use.")
+    got = put(f"For how long can I use your {name} windows?", list(apps.TIMES), "You can take it back in the settings, under Apps it can use.", typed=False)
     picked = got.get("choice")
     if picked in apps.TIMES and not got.get("voice"):
         apps.allow(app, name, picked)
@@ -222,6 +230,9 @@ def _for_longer(put, key: tuple, name: str, app: str) -> bool:
 
 
 def release(): HELPER.release()
+
+
+def status(text: str): HELPER.status(text)
 
 
 def sees(ctx) -> bool:

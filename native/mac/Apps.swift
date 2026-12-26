@@ -166,6 +166,8 @@ enum Apps {
     static func adopt(_ id: UInt32, from t: Target) {
         if let h = here(t.app).first(where: { $0.id == id }) { hold(h, t.pid, made: mine.made.contains(t.id)) }
     }
+    /// Whether the app is still starting, when windows come up that no step asked for.
+    static func starting(_ t: Target) -> Bool { t.app.launchDate.map { Date().timeIntervalSince($0) < 6 } ?? false }
     static func allowed(_ t: Target) -> Bool { mine.may.contains(t.id) }
 
     /// The app's windows on this desktop.
@@ -244,8 +246,16 @@ enum Apps {
         let open = try was.map { try !list($0).isEmpty || elsewhere($0) } ?? false
         guard let app = was, open else {
             // Nothing of the person's is open in it, so what comes up is the agent's.
-            let got = try start(name, what)
-            if let h = new(got, not: [], 15) { hold(h, got.processIdentifier, made: true) }
+            let got = try start(name, what), pid = got.processIdentifier
+            guard var h = new(got, not: [], 15) else { return }
+            // An app that starts can bring back what the person had open the last time. The file
+            // that was asked for can be a moment behind that.
+            if let what, !what.contains("://") {
+                let file = URL(fileURLWithPath: (what as NSString).expandingTildeInPath).deletingPathExtension().lastPathComponent, end = Date().addingTimeInterval(4)
+                func its(_ h: Held) -> Bool { (attr(h.window, "AXTitle") as? String ?? "").localizedCaseInsensitiveContains(file) }
+                while !its(h), Date() < end, !stopping() { if let own = here(got).first(where: its) { h = own } else { usleep(80_000) } }
+            }
+            hold(h, pid, made: true)
             return
         }
         let pid = app.processIdentifier, own = current(pid).map { mine.made.contains($0.id) } ?? false

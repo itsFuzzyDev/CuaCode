@@ -15,7 +15,7 @@ final class Pill: NSObject {
     private var shape = CGSize(width: 900, height: 620), moved = false
 
     private let excuse = NSTextField(wrappingLabelWithString: "")
-    private var more = NSTextField(labelWithString: ""), greeting = false, ending = 0, hidden = Date.distantPast, edge: NSPanel?, using = "", goal = NSRect.zero
+    private var more = NSTextField(labelWithString: ""), greeting = false, ending = 0, hidden = Date.distantPast, edge: NSPanel?, using = "", doing = "", widest: CGFloat = 0, goal = NSRect.zero
 
     private let high: CGFloat = 38, wide: CGFloat = 440
 
@@ -75,6 +75,15 @@ final class Pill: NSObject {
         }
     }
 
+    /// What is being done or thought about right now, for somebody who is not at the chat.
+    func say(_ text: String) {
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard line != doing, panel?.isVisible == true, ending == 0 else { return }
+        doing = line
+        // Under the large one it is too much to read at once.
+        if !greeting { lay(animated: true) }
+    }
+
     private func greet() {
         greeting = true
         glow()
@@ -114,7 +123,7 @@ final class Pill: NSObject {
     func hide() {
         guard let p = panel, p.isVisible, ending == 0 else { return }
         ending = Int.random(in: 1...Int.max); let mine = ending
-        greeting = false; watching = false; hidden = Date()
+        greeting = false; watching = false; hidden = Date(); doing = ""; widest = 0
         if let edge { dim(edge) }
         lay(animated: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [self] in
@@ -130,10 +139,16 @@ final class Pill: NSObject {
     private func lay(animated: Bool, first: Bool = false) {
         guard let p = panel, let screen = p.screen ?? NSScreen.main else { return }
         let over = ending != 0, large = greeting && !watching
-        words.stringValue = over ? "CuaCode is done" : large ? "CuaCode is using your computer" : "CuaCode is using \(using)"
+        words.stringValue = over ? "CuaCode is done" : large ? "CuaCode is using your computer" : doing.isEmpty ? "CuaCode is using \(using)" : doing
         words.font = .systemFont(ofSize: large ? 17 : 13, weight: large ? .semibold : .medium)
         more.stringValue = "Working in \(using) in the background"
         words.sizeToFit(); more.sizeToFit()
+        if !over, !large {
+            // As wide as the widest so far: a pill that changes its size with every word is a thing
+            // that keeps moving at the edge of somebody's eye.
+            widest = max(widest, min(words.frame.width.rounded(.up), 300))
+            words.setFrameSize(NSSize(width: widest, height: words.frame.height))
+        }
         let bar: CGFloat = large ? 66 : high, left: CGFloat = large ? 66 : 38
         let small = over ? left + words.frame.width + 18
             : left + max(words.frame.width, large ? more.frame.width : 0) + 18 + watch.frame.width + 14 + stop.frame.width + 18

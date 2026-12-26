@@ -378,8 +378,8 @@ fraction of one. So the fewest calls win.
 </text_entry>
 
 <text_entry os="darwin">
-{"type": "text", "into": 7} clicks the field and types in it. Add "replace": true when there is
-something in it already. A shortcut is {"key": "cmd+s"}, and {"menu": "File > Save"} is surer in
+{"text": "Hello Sam", "into": 7} clicks the field and types Hello Sam. Add "replace": true when
+there is something in it already. A shortcut is {"key": "cmd+s"}, and {"menu": "File > Save"} is surer in
 an app that is behind others.
 </text_entry>
 

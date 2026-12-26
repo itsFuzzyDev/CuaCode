@@ -142,6 +142,9 @@ pub struct App {
     pub prompt: Option<Ask>,
     pub pending: Option<Ask>,
     since_key: Instant,
+    /// The key that answered the last question, and when the one that is open came up.
+    answered: Option<Instant>,
+    asked: Instant,
     /// Bytes for the terminal itself, written between two frames.
     pub mark: Vec<String>,
     /// What there is to tell somebody who is in another app.
@@ -295,6 +298,8 @@ impl App {
             pending: None,
             fresh: Fresh::default(),
             since_key: now,
+            answered: None,
+            asked: now,
             mark: Vec::new(),
             notices: Notices::default(),
             testing: None,
@@ -514,8 +519,9 @@ impl App {
             self.flash = None;
             drew = true;
         }
-        if self.prompt.is_none() && self.pending.is_some() && self.since_key.elapsed() >= ASK_AFTER {
+        if self.prompt.is_none() && self.pending.is_some() && (self.since_key.elapsed() >= ASK_AFTER || self.goes_on()) {
             self.prompt = self.pending.take();
+            self.asked = Instant::now();
             drew = true;
         }
         if self.fresh.due().is_some_and(|at| at <= Instant::now()) {
@@ -573,7 +579,7 @@ impl App {
             // An ending on the screen that is about to be old enough for its date.
             self.chat.dated.map(|at| at - when::now()).filter(|&left| left > 0).map(|left| Instant::now() + Duration::from_secs(left as u64)),
             self.cache().1.map(|left| Instant::now() + Duration::from_secs(left as u64)),
-            self.pending.as_ref().map(|_| self.since_key + ASK_AFTER),
+            self.pending.as_ref().map(|_| if self.goes_on() { Instant::now() } else { self.since_key + ASK_AFTER }),
             self.notices.due(self.unfinished()),
             // The next whole second of it.
             self.testing.zip(self.test_in()).map(|(at, left)| at - Duration::from_secs(left - 1)),
@@ -768,6 +774,13 @@ impl App {
             }
             _ => None,
         };
+    }
+
+    /// Whether the question that waits goes on from the one just answered. The last key was the
+    /// answer to that, and no word of a message is on its way. Never so for a permission: those
+    /// always wait for the hands to rest.
+    fn goes_on(&self) -> bool {
+        self.pending.as_ref().is_some_and(|ask| ask.is_question() && !ask.words) && self.answered == Some(self.since_key)
     }
 
     /// Take a question down without an answer: what asked it is gone.
@@ -1637,6 +1650,10 @@ impl App {
             return self.perform(action);
         }
         if let Some(ask) = &mut self.prompt {
+            // The same enter that answered the one before it, held down or pressed twice.
+            if self.answered.is_some() && k.code == KeyCode::Enter && !ask.words && self.asked.elapsed() < TWICE {
+                return;
+            }
             if let Pressed::Answer(body) = ask.key(k) {
                 self.answer(body);
             }
@@ -1670,6 +1687,7 @@ impl App {
 
     fn answer(&mut self, body: Value) {
         let Some(ask) = self.prompt.take() else { return };
+        self.answered = Some(self.since_key);
         self.notices.answered(&ask.id);
         if let Some(Err(e)) = self.sess.as_mut().map(|s| s.reply(&ask.id, "permission", body)) {
             self.say(e);

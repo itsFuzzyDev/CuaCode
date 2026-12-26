@@ -132,7 +132,7 @@ final class Worker {
             let now = names(t); defer { windows = now }
             // Without the agent's own window in the list the person has gone to another desktop,
             // and every window there would look new.
-            guard byStep, now.contains(where: { $0.0 == t.id }), let new = now.first(where: { n in !windows.contains { $0.0 == n.0 } }) else { return nil }
+            guard byStep, !Apps.starting(t), now.contains(where: { $0.0 == t.id }), let new = now.first(where: { n in !windows.contains { $0.0 == n.0 } }) else { return nil }
             came = new.0
             return new.1
         }
@@ -142,6 +142,7 @@ final class Worker {
             if stopped { wrong = "Stopped by the person."; break }
             let there = front()
             Front.shared.did(); defer { Front.shared.did() }
+            tellPill(doing(s, had))
             do { done.append(try step(s, t, hands, had)) } catch let e as Failure { wrong = stopped ? "Stopped by the person." : "Step \(i + 1) did not work: \(e.say)"; break }
             Live.shared.nudge()
             last = ["click", "type", "key", "menu", "drag"].contains { s[$0] != nil } && !there && !front()
@@ -151,6 +152,7 @@ final class Worker {
             }
         }
         if !stopped { usleep(150_000); Elements.settle(t, patience: 2.5); if came == nil { _ = arrived(last && !front()) } }
+        tellPill("Thinking")
         // Whatever window it ended in is the one to look at.
         if let came { Apps.adopt(came, from: t) }
         if !Apps.stays(t) { return ["app": t.name, "did": done, "notes": "The window is closed. app_open gives you another."].merging(wrong.map { ["stopped": $0] } ?? [:]) { a, _ in a } }
@@ -164,6 +166,25 @@ final class Worker {
         }
         if let wrong { out["stopped"] = wrong }
         return out
+    }
+
+    private func tellPill(_ text: String) { DispatchQueue.main.async { Pill.shared.say(text) } }
+
+    /// A step in a few words, while it is being done. What is typed is not in it: it can be
+    /// anything, and the pill is over whatever else is on the screen.
+    private func doing(_ s: [String: Any], _ had: (items: [Item], scale: Double)?) -> String {
+        func named(_ v: Any?) -> String? {
+            guard let n = v as? Int, let had, n >= 1, n <= had.items.count, !had.items[n - 1].label.isEmpty else { return nil }
+            return "\"\(had.items[n - 1].label.prefix(32))\""
+        }
+        if let c = s["click"] { return named(c).map { "Clicking \($0)" } ?? "Clicking" }
+        if s["type"] != nil { return named(s["into"]).map { "Typing into \($0)" } ?? "Typing" }
+        if let k = s["key"] as? String { return "Pressing \(k)" }
+        if let m = s["menu"] as? String { return "Choosing \(m)" }
+        if s["scroll"] != nil { return "Scrolling" }
+        if s["drag"] != nil { return "Dragging" }
+        for k in ["until", "until_gone"] { if let w = s[k] as? String { return "Waiting for \"\(w.prefix(32))\"\(k == "until" ? "" : " to go")" } }
+        return "Waiting"
     }
 
     private func shade(_ t: Target) -> [UInt8]? {
@@ -293,7 +314,7 @@ final class Worker {
             }
             return "stopped waiting"
         }
-        throw Failure("a step has one of click, type, key, menu, scroll, drag, wait, until or until_gone. This one has \(s.keys.sorted().joined(separator: ", ")).")
+        throw Failure("a step has one of click, text, key, menu, scroll, drag, wait, until or until_gone. This one has \(s.keys.sorted().joined(separator: ", ")).")
     }
 }
 
@@ -315,6 +336,7 @@ Thread {
     while let line = readLine() {
         guard let c = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
         // Read here and not in turn: it is for the one that is running.
+        if c["op"] as? String == "status" { let text = c["text"] as? String ?? ""; DispatchQueue.main.async { Pill.shared.say(text) }; continue }
         if c["op"] as? String == "halt" { worker.halt(c["id"] as? Int); continue }
         jobs.async {
             let id = c["id"] ?? 0

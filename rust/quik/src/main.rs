@@ -3352,7 +3352,8 @@ fn ask_panel(asked: &Ask, inner: usize, room: usize) -> Vec<Line<'static>> {
         };
         let from = answer.len().saturating_sub(ANSWER_ROWS);
         let here = asked.on_custom();
-        for text in answer[from..].iter() {
+        // None where only what is listed can be the answer.
+        for text in answer[from..].iter().filter(|_| asked.words) {
             let pad = inner.saturating_sub(lead + text.chars().count());
             let tone = if here { ink::text() } else { ink::quiet() };
             fixed.push(Line::from(vec![

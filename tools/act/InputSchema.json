@@ -13,7 +13,7 @@
           "count": {"type": "integer"},
           "button": {"type": "string", "enum": ["left", "right", "middle"]},
           "holding": {"type": "array", "items": {"type": "string", "enum": ["cmd", "shift", "option", "ctrl"]}},
-          "type": {"type": "string"},
+          "text": {"type": "string", "description": "the words to type, exactly as they should appear"},
           "into": {"description": "the number of a field, or [x, y]"},
           "replace": {"type": "boolean"},
           "key": {"type": "string"},

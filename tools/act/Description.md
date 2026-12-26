@@ -20,10 +20,10 @@ Put everything you can already see how to do in one call. Filling in a form and 
 is one call, not eight. Stop the list where you need to see what happened before you can
 choose the next step.
 
-A step is an object with one of these:
+A step is an object with one of these, and the name of it says what it does:
 - {"click": 12} an element by its number, or {"click": [x, y]} a place in the window. Add
   "count": 2 for a double click, "button": "right", or "holding": ["shift"].
-- {"type": "text", "into": 7} clicks the field and types. Without "into" it goes where the
+- {"text": "Hello Sam", "into": 7} clicks the field and types Hello Sam. Without "into" it goes where the
   keyboard already is. Add "replace": true to clear the field first. A new line in the text
   is a press of return.
 - {"key": "cmd+s"} a key or a shortcut. Add "count" to repeat it.

@@ -56,6 +56,8 @@ pub struct Ask {
     pub detail: String,
     /// The answers to pick between. Empty means the binary prompt: y or n.
     pub options: Vec<String>,
+    /// Whether it can be answered in words too. Some have only the answers they list.
+    pub words: bool,
     /// Which option the arrows are on. `options.len()` means the free-text row.
     pub picked: usize,
     /// What the person is typing instead of picking. Non-empty means the caret is
@@ -96,7 +98,7 @@ impl Ask {
     pub fn is_question(&self) -> bool { self.kind == "question" }
 
     /// The row under the cursor, counting the free-text row after the options.
-    pub fn rows(&self) -> usize { self.options.len() + 1 }
+    pub fn rows(&self) -> usize { self.options.len() + usize::from(self.words) }
 
     pub fn on_custom(&self) -> bool { self.picked >= self.options.len() }
 
@@ -119,6 +121,7 @@ impl Ask {
             .and_then(|v| v.as_array())
             .map(|rows| rows.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
+        let words = options.is_empty() || ev.env.data.get("typed").and_then(|v| v.as_bool()) != Some(false);
         let kind = ev.env.data.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
         // No kind means an older worker; the question mark is the one field only
         // a question carries, so it is the honest fallback.
@@ -132,7 +135,7 @@ impl Ask {
                           // Zero is the first option when there is one, and the
                           // text row when there is not: rows() is options+1, so
                           // picked 0 with no options is already past the list.
-                          options, picked: 0, typed: String::new(),
+                          options, words, picked: 0, typed: String::new(),
                           n: ev.env.data.get("n").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
                           of: ev.env.data.get("of").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
                           scroll: 0, body: Vec::new() };
@@ -168,6 +171,16 @@ impl Ask {
     }
 
     fn question_key(&mut self, k: KeyEvent, ctrl: bool, alt: bool, shift: bool, cmd: bool) -> Press {
+        // Nothing to type into, so what would start an answer does nothing.
+        let types = match k.code {
+            KeyCode::Char(c) => !c.is_ascii_digit() && (c == 'j' && ctrl || !ctrl && !alt && !cmd),
+            KeyCode::Enter => shift || alt,
+            KeyCode::Backspace => true,
+            _ => false,
+        };
+        if !self.words && types {
+            return Press::Held;
+        }
         match k.code {
             // Arrows only move among real choices. A question with no
             // options has no list, and swallowing up/down there just
