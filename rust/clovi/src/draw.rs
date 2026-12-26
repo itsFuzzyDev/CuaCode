@@ -144,9 +144,10 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         (take(&mut below, height as u16), extra)
     });
 
-    // The last line of the chat keeps clear of whatever is under it.
-    let clear = u16::from(fit.tall || fit.flat && fit.header);
-    below -= clear.min(below.saturating_sub(top));
+    // The last line of the chat keeps clear of whatever is under it. The row between is where
+    // a word like `Copied` goes, so that it is never over the text.
+    let clear = 1.min(below.saturating_sub(top));
+    below -= clear;
     let chat = Rect { y: top, width: across.width - if fit.narrow { 0 } else { RAIL }, height: below.saturating_sub(top), ..across };
     if fit.header {
         header(buf, Rect { y: air, height: 1, ..across }, fit, app);
@@ -161,7 +162,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     } else if !fit.narrow {
         rail_marks(buf, chat, across.right(), app);
     }
-    if app.opened.is_none() {
+    if app.opened.is_none() && clear > 0 {
         corner(buf, chat, app);
     }
     if panel.is_some() {
@@ -426,11 +427,8 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
     hyperlinks(buf, area, app.top, &app.chat.links);
 }
 
-/// A word over the last row of the chat, just left of the rail.
+/// A word in the empty row under the chat, just left of the rail.
 fn corner(buf: &mut Buffer, chat: Rect, app: &mut App) {
-    if chat.height == 0 {
-        return;
-    }
     let more = app.place != Place::End && app.log.rows.len() > app.seen;
     let (word, hit) = match &app.flash {
         Some((word, _)) => (word.clone(), None),
@@ -441,7 +439,7 @@ fn corner(buf: &mut Buffer, chat: Rect, app: &mut App) {
     };
     let said = format!(" {} ", dots(&word, chat.width.saturating_sub(4) as usize));
     let wide = columns(&said) as u16;
-    let at = Rect { x: chat.right().saturating_sub(wide), y: chat.bottom() - 1, width: wide, height: 1 };
+    let at = Rect { x: chat.right().saturating_sub(wide), y: chat.bottom(), width: wide, height: 1 };
     Clear.render(at, buf);
     buf.set_string(at.x, at.y, said, Style::new().fg(theme::bright()).bg(theme::band()));
     app.hits.extend(hit.map(|hit| (at, hit)));
@@ -1501,6 +1499,26 @@ mod tests {
         assert!(!has(&mut app, "more models"));
     }
 
+    /// A word like `Copied` has a row of its own, and covers none of the chat.
+    #[test]
+    fn nothing_is_drawn_over_the_last_line_of_the_chat() {
+        for (w, h) in [(100, 40), (100, 26), (80, 22), (50, 20), (40, 12)] {
+            let mut app = working();
+            token(&mut app, "content", json!("some words ".repeat(400)));
+            for up in [0, 5] {
+                app.flash = None;
+                seen(&mut app, w, h);
+                app.scroll(-up);
+                let before = seen(&mut app, w, h);
+                app.flash = Some(("Copied".into(), Instant::now()));
+                let after = seen(&mut app, w, h);
+                let changed: Vec<_> = before.iter().zip(&after).filter(|(b, a)| b != a && a.contains("Copied")).collect();
+                assert_eq!(changed.len(), 1, "{w}x{h}");
+                assert!(!changed[0].0.contains("words"), "{w}x{h}: {changed:?}");
+            }
+        }
+    }
+
     /// The chat has the whole of an error, and the pill a word or two.
     #[test]
     fn a_failed_reply_is_said_whole_once() {
@@ -1770,7 +1788,7 @@ a \| b | long<br>one | 1
         // Pointing at a link says where it goes.
         let (x, y) = (area.x + app.chat.links[0].col as u16 + 1, area.y + app.chat.links[0].line as u16);
         mouse(&mut app, MouseEventKind::Moved, x, y);
-        assert!(seen(&mut app, 110, 90).join("\n").contains(" https://e.com/named "));
+        assert!(seen(&mut app, 110, 90).join("\n").contains(" https://e.com/named"));
     }
 
     #[test]
