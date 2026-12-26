@@ -71,6 +71,8 @@ file.
   `ssh` is handed the worker, and the one command that reads a file out of a box's
   own state root.
 - `src/session.rs` - the conversation's state, folded from events, plus sending.
+- `src/models.rs` - the list of models: which come first, what is said of each, and the
+  effort chosen with one.
 - `src/setting.rs` - a provider, model, effort or permission mode chosen for one chat or for
   all of them: the command it sends, and the words beside a value only this chat has.
 - `src/transcript.rs` - events folded into rows: the model a UI draws.

@@ -1,6 +1,7 @@
 """openai chat-completions dialect: everything speaking that wire format."""
 
 import json, os
+from concurrent.futures import ThreadPoolExecutor
 
 from handler.agent.images import PinnedUser
 from handler.agent.providers.base import (Delta, CallAssembler, _segments, images_of, _media_type,
@@ -134,18 +135,23 @@ class OpenAI:
             import httpx
             data = httpx.get("https://openrouter.ai/api/v1/models", timeout=10).json()["data"]
         except Exception: return None
-        for m in data:
-            if m.get("id") != model: continue
-            arch, params = m.get("architecture") or {}, m.get("supported_parameters") or []
-            caps = ["completion"]
-            if "image" in (arch.get("input_modalities") or []): caps.append("vision")
-            if "tools" in params: caps.append("tools")
-            # Whether the effort knob does anything here: openrouter lists reasoning per model,
-            # so this is the one openai-dialect endpoint that can be asked instead of guessed.
-            if {"reasoning", "reasoning_effort", "include_reasoning"} & set(params):
-                caps.append("thinking")
-            return caps
-        return None                     # unlisted model: not an answer either
+        # An unlisted model is not an answer either.
+        return next((_caps_in(m) for m in data if m.get("id") == model), None)
+
+    def facts(self, ids: list) -> dict | None:
+        """What the host says about each of these: {model: {"window", "caps"}}, each only when it
+        says so. None when it could not be asked. The show_url is asked once for every model, so
+        this is for a list somebody opened and not for a turn."""
+        if self.show_url:
+            with ThreadPoolExecutor(8) as pool:
+                shown = list(pool.map(lambda m: show_at(self.show_url, m, self._key), ids))
+            if not any(shown): return None
+            out = {m: {"window": context_of(s), "caps": s.get("capabilities")} for m, s in zip(ids, shown)}
+        else:
+            try: rows = [dict(getattr(m, "model_extra", None) or {}, id=m.id) for m in self._client().models.list()]
+            except Exception: return None
+            out = {r["id"]: {"window": _window_in(r), "caps": _caps_in(r)} for r in rows}
+        return {m: {k: v for k, v in f.items() if v} for m, f in out.items()}
 
     def context_window(self, model: str) -> int:
         """The model's window, when the server publishes one, else 0. /v1/models is a fixed schema
@@ -162,15 +168,7 @@ class OpenAI:
             c = self._client()
             m = (c.with_options(timeout=5.0) if hasattr(c, "with_options") else c).models.retrieve(model)
         except Exception: return 0
-        extra = dict(getattr(m, "model_extra", None) or {})
-        # openrouter states the catalog's number at the top level and the serving
-        # provider's -- the one a request actually gets -- below it.
-        for source in (extra.get("top_provider") or {}, extra):
-            if not isinstance(source, dict): continue
-            for key in ("context_length", "max_model_len", "max_context_length", "context_window"):
-                n = source.get(key)
-                if isinstance(n, int) and n > 0: return n
-        return 0
+        return _window_in(dict(getattr(m, "model_extra", None) or {}))
 
     def assistant_message(self, thinking: str, content: str, tool_calls: list) -> dict:
         # Content is always a string, never null: a round that said nothing is still a turn on the
@@ -239,6 +237,30 @@ class OpenAI:
 def _openai_call(c: dict) -> dict:
     return {"id": c["id"], "type": "function",
             "function": {"name": c["name"], "arguments": json.dumps(c["args"])}}
+
+def _window_in(row: dict) -> int:
+    """The window off one row of a catalog, or 0."""
+    # openrouter states the catalog's number at the top level and the serving
+    # provider's -- the one a request actually gets -- below it.
+    for source in (row.get("top_provider") or {}, row):
+        if not isinstance(source, dict): continue
+        for key in ("context_length", "max_model_len", "max_context_length", "context_window"):
+            n = source.get(key)
+            if isinstance(n, int) and n > 0: return n
+    return 0
+
+def _caps_in(row: dict) -> list | None:
+    """What one row of a catalog says the model can do, or None when it says nothing about it.
+    Only openrouter's do."""
+    if not isinstance(row.get("architecture"), dict) or not isinstance(row.get("supported_parameters"), list): return None
+    modes, params = row["architecture"], row["supported_parameters"]
+    caps = ["completion"]
+    if "image" in (modes.get("input_modalities") or []): caps.append("vision")
+    if "tools" in params: caps.append("tools")
+    # Whether effort does anything here: openrouter lists reasoning per model, so this is the
+    # one endpoint in this dialect that can be asked instead of guessed.
+    if {"reasoning", "reasoning_effort", "include_reasoning"} & set(params): caps.append("thinking")
+    return caps
 
 def rank(scores: dict) -> list:
     """Names by score, highest first, ties in the order they were written.

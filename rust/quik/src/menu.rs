@@ -14,6 +14,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use cuacode::hosts::Host;
+use cuacode::models::{MORE, Models};
 use cuacode::session::Snapshot;
 use cuacode::setting::{KEYS, Setting};
 use cuacode::transcript::{Row, Transcript};
@@ -619,26 +620,9 @@ pub fn from_reply(kind: &str, data: &serde_json::Value) -> Option<Reply> {
                 Some(Item::new(name, model, name).current(now))
             })
             .collect(),
-        // The catalog, as ids. One the account cannot see is worth saying so
-        // about: the picker is where that choice gets made.
+        // The ones to choose from first, and then the rest.
         Kind::Models => {
-            let now = data.get("active").and_then(|a| a.as_str()).unwrap_or("");
-            let blind = data.get("blind").and_then(|b| b.as_array());
-            let blind = |id: &str| {
-                blind.is_some_and(|b| b.iter().any(|v| v.as_str() == Some(id)))
-            };
-            rows.iter()
-                .filter_map(|row| {
-                    let id = row.as_str()?;
-                    // What the model cannot do, said as a capability and a mark
-                    // rather than a sentence: the word and the cross say the same
-                    // fact as `cannot see`, and name the thing that is missing.
-                    let blind = blind(id);
-                    let item = Item::new(id, if blind { "vision \u{2717}" } else { "" }, id)
-                        .current(id == now);
-                    Some(if blind { item.tinted(ink::warn()) } else { item })
-                })
-                .collect()
+            Models::of(data, "").all.into_iter().map(|m| Item::new(&m.id, m.said, &m.id).current(m.now)).collect()
         }
         // A conversation on disk. The name when it has one and its own id when
         // it does not: an unnamed session showing its id is telling the truth
@@ -706,6 +690,8 @@ pub struct Menu {
     /// the root's own name is the empty string and a menu that starts out
     /// "already at the root" would never ask for it.
     pub dir: Option<String>,
+    /// Models only: what the list is made from, and the effort chosen with one.
+    pub models: Models,
     /// Models only: the provider the catalog came from, as the worker echoed
     /// it. What a chosen model is set on, rather than whatever the frontend
     /// believes is current.
@@ -741,6 +727,7 @@ impl Menu {
             anchor,
             filter: String::new(),
             dir: None,
+            models: Models::default(),
             provider: String::new(),
             error: String::new(),
             on_line: true,
@@ -774,6 +761,10 @@ impl Menu {
     /// than reset: a list landing under a cursor already moving should not jump.
     pub fn fill(&mut self, items: Vec<Item>) {
         self.all = items;
+        if self.models.folded() {
+            let rest = self.all.iter().filter(|i| !self.models.leads(&i.value)).count();
+            self.all.push(Item::new(format!("{rest} more models"), "", MORE));
+        }
         self.filled = true;
         self.refilter();
     }
@@ -788,6 +779,17 @@ impl Menu {
             Some((dir, name)) => (dir, name),
             None => ("", self.filter.as_str()),
         }
+    }
+
+    /// Show the models behind the last row, from the first of them.
+    pub fn unfold(&mut self) {
+        self.models.unfold();
+        self.refilter();
+    }
+
+    /// Put the cursor back on a row after the list came again.
+    pub fn select(&mut self, value: &str) {
+        self.sel = self.shown.iter().position(|i| self.all[*i].value == value).unwrap_or(self.sel);
     }
 
     pub fn chosen(&self) -> Option<&Item> {
@@ -845,6 +847,14 @@ impl Menu {
             ranked.push((rank, i));
         }
         ranked.sort_by_key(|(rank, _)| *rank);
+        if self.kind == Kind::Models {
+            // The first few and the row for the rest, or all of them and no such row.
+            let few = needle.is_empty() && self.models.folded();
+            ranked.retain(|(_, i)| match self.all[*i].value.as_str() {
+                MORE => few,
+                id => !few || self.models.leads(id),
+            });
+        }
         self.shown = ranked.into_iter().map(|(_, i)| i).collect();
         self.sel = self.sel.min(self.shown.len().saturating_sub(1));
     }
@@ -961,6 +971,11 @@ impl Menu {
         // Enter and tab differ in these lists.
         if matches!(self.kind, Kind::Providers | Kind::Models | Kind::Permissions) {
             out.push(Line::default());
+            if self.models.tunes() {
+                let lost = self.chosen().is_some_and(|item| self.models.level_is_lost(&item.value));
+                let said = if lost { "effort does nothing on this model".to_string() } else { format!("effort {}, left and right to change it", self.models.level()) };
+                out.push(alone(&said, ink::dim(), width));
+            }
             out.push(alone(KEYS, ink::quiet(), width));
         }
         out
@@ -1427,8 +1442,7 @@ mod tests {
         assert_eq!(reply.provider, "ollama");
         assert_eq!(reply.items[1].value, "b");
         assert!(reply.items[1].now);
-        assert_eq!(reply.items[2].hint, "vision \u{2717}");
-        assert_eq!(reply.items[2].hint_ink, Some(ink::warn()), "the one that cannot see wears the warning");
+        assert_eq!(reply.items[2].hint, "text only");
         assert_eq!(reply.items[0].hint, "");
     }
 

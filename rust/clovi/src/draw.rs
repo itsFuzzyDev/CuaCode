@@ -122,11 +122,14 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         None
     };
     let list = app.menu.as_mut().filter(|_| panel.is_none()).map(|m| {
-        let rows = m.shown.len().clamp(1, ROWS);
+        let rows = m.shown.len().clamp(1, if m.kind == Kind::Models { 10 } else { ROWS });
+        // The effort goes with the chat's own model, and has a row and some air of its own.
+        m.tuned = m.role.is_none() && m.models.tunes() && m.ready && room >= rows + 7;
         // A picker has a line across the top, its title and the keys, with air between
         // where there is room. A list for a word being typed is only its rows.
         let extra = match m.anchor {
             Some(_) => 0,
+            None if m.tuned => 7,
             None if room >= rows + 5 => 5,
             None => 2,
         };
@@ -737,6 +740,9 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
             let choose = if menu.sets() { KEYS } else { "enter to choose" };
             let search = if menu.len() > menu.rows { ", type to search" } else { "" };
             put(buf, edge, at.bottom() - 1, &dots(&format!("{choose}, esc to close{search}"), room), theme::gray());
+            if menu.tuned {
+                effort_row(buf, edge, at.bottom() - 3, room, menu);
+            }
         } else {
             rows.y += 2.min(at.height);
         }
@@ -856,6 +862,23 @@ fn dial_rows(buf: &mut Buffer, at: Rect, menu: &Menu, plan: &DialPlan, going: Du
     }
     let keys = format!("\u{2190} \u{2192} to change, {KEYS}, esc to close");
     put(buf, edge, at.bottom() - 1, &dots(&keys, room), theme::gray());
+}
+
+/// The effort under a list of models, or that it does nothing on the one pointed at.
+fn effort_row(buf: &mut Buffer, x: u16, y: u16, room: usize, menu: &Menu) {
+    if menu.chosen().is_some_and(|item| menu.models.level_is_lost(&item.value)) {
+        put(buf, x, y, &dots("Effort does nothing on this model", room), theme::gray());
+        return;
+    }
+    let level = menu.models.level();
+    let end = buf.set_stringn(x, y, "Effort  ", room, Style::new().fg(theme::gray())).0;
+    put(buf, end, y, level, theme::bright());
+    meter(buf, end + columns(level) as u16 + 1, y, level);
+    // Where the longest level leaves room for it, so that it stays put.
+    let keys = "\u{2190} \u{2192} to change";
+    if room >= 40 {
+        put(buf, end + 17, y, keys, theme::gray());
+    }
 }
 
 /// A small effort meter after the word in the settings: one bar for each level above
@@ -1443,6 +1466,51 @@ mod tests {
         let rows = seen(&mut unknown, 100, 40);
         let row = rows.iter().find(|r| r.contains("Effort")).unwrap();
         assert!(row.contains("turbo") && !row.contains('▂') && !row.contains('█'), "{rows:#?}");
+    }
+
+    /// A few models and a row for the rest, with the effort that goes with the choice.
+    #[test]
+    fn the_model_list_opens_on_a_few_and_sets_the_effort_too() {
+        let names: Vec<String> = (0..20).map(|n| format!("model-{n}")).collect();
+        let reply = json!({ "provider": "ollama", "models": names, "active": "model-7", "short": ["model-7", "model-3"],
+                            "efforts": ["off", "low", "medium", "high", "max"],
+                            "info": { "model-7": { "window": 1_048_576, "sees": true }, "model-3": { "window": 65_536, "sees": false, "thinks": false } } });
+        let mut app = working();
+        app.menu = Some(Menu::new(Kind::Models, None));
+        feed(&mut app, "models", reply.clone());
+        let has = |app: &mut App, said: &str| seen(app, 100, 40).iter().any(|r| r.contains(said));
+        assert!(has(&mut app, "> model-7 ✔") && has(&mut app, "1m context  sees images") && has(&mut app, "18 more models"));
+        assert!(has(&mut app, "Effort  high ▂▄▆█") && !has(&mut app, "model-0"));
+        app.key(KeyCode::Right.into());
+        assert!(has(&mut app, "Effort  max"));
+        app.key(KeyCode::Down.into());
+        assert!(has(&mut app, "Effort does nothing on this model"));
+        // The same list again, which it is when the worker has more to say, moves nothing.
+        feed(&mut app, "models", reply);
+        assert_eq!(chosen(&app), "model-3");
+        app.key(KeyCode::Down.into());
+        app.key(KeyCode::Enter.into());
+        assert_eq!(chosen(&app), "model-0", "on the first of the rest");
+        assert!(!has(&mut app, "more models") && has(&mut app, "Effort  max"));
+        // Typing looks through all of them, folded or not.
+        app.key(KeyCode::Esc.into());
+        app.menu = Some(Menu::new(Kind::Models, None));
+        feed(&mut app, "models", json!({ "models": names, "short": ["model-7"] }));
+        "l-19".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        assert_eq!(chosen(&app), "model-19");
+        assert!(!has(&mut app, "more models"));
+    }
+
+    /// The chat has the whole of an error, and the pill a word or two.
+    #[test]
+    fn a_failed_reply_is_said_whole_once() {
+        let mut app = App::new(None);
+        app.log.say("hi", Vec::new());
+        let whole = "There is no API key for https://host/v1. Set HOST_KEY\nSend another message to continue.";
+        feed(&mut app, "token", json!({ "state": "error", "status": "error", "token": whole, "short": "No API key" }));
+        let rows = seen(&mut app, 100, 40);
+        assert_eq!(rows.iter().filter(|r| r.contains("HOST_KEY")).count(), 1, "{rows:#?}");
+        assert!(rows.iter().any(|r| r.trim_matches([' ', '│']) == "No API key"), "{rows:#?}");
     }
 
     /// Lists of settings show both keys, and the settings page marks what is for this chat only.

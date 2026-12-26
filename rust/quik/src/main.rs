@@ -58,6 +58,7 @@ use ratatui::{Frame, Terminal};
 
 use cuacode::attach;
 use cuacode::hosts::{self, Host};
+use cuacode::models::{MORE, Models};
 use cuacode::session::{self, Session, Snapshot};
 use cuacode::setting::{self, Setting};
 use cuacode::steps;
@@ -657,6 +658,7 @@ impl App {
             // fact a person needs before choosing it.
             let where_new = self.new_session_where();
             let now = self.now();
+            let effort = self.sess.as_ref().map(|s| s.snap.effort.clone()).unwrap_or_default();
             if let Some(open) = self.menu.as_mut().filter(|open| open.kind == reply.kind) {
                 // Which provider a catalog belongs to travels with it, rather
                 // than being guessed from what the frontend last heard.
@@ -668,6 +670,11 @@ impl App {
                 // opens, and again from the list that lands under it. The
                 // second fill must carry this frontend's own verbs too, or the
                 // row being filtered for goes out from under the keystrokes.
+                if reply.kind == Kind::Models {
+                    open.models.renew(Models::of(&ev.env.data, &effort));
+                }
+                // A list of models comes again, by when somebody may have moved.
+                let on = open.chosen().filter(|_| reply.kind == Kind::Models).map(|item| item.value.clone());
                 open.fill(match reply.kind {
                     Kind::Commands => menu::with_local(reply.items.clone(), &now),
                     // The list is that machine's own conversations, and the row above
@@ -675,6 +682,7 @@ impl App {
                     Kind::Sessions => menu::sessions(&where_new, reply.items.clone()),
                     _ => reply.items.clone(),
                 });
+                on.into_iter().for_each(|value| open.select(&value));
             }
             // The two lists that cannot change while a session is open are held;
             // a picker asks every time, because what it marks is what changed.
@@ -2325,6 +2333,10 @@ impl App {
                     open.move_sel(1);
                 }
             }
+            KeyCode::Left | KeyCode::Right => {
+                let by = if k.code == KeyCode::Left { -1 } else { 1 };
+                self.menu.iter_mut().for_each(|open| open.models.slide(by));
+            }
             KeyCode::Enter => self.choose(false),
             KeyCode::Tab => self.choose(true),
             // The filter is the tail of the line, so one character comes off
@@ -2421,11 +2433,14 @@ impl App {
                 self.menu = None;
                 self.set(Setting::Provider, &value, "", here);
             }
+            Kind::Models if value == MORE => self.menu.iter_mut().for_each(Menu::unfold),
             Kind::Models => {
-                let provider =
-                    self.menu.as_ref().map(|open| open.provider.clone()).unwrap_or_default();
-                self.menu = None;
+                let open = self.menu.take();
+                let provider = open.as_ref().map(|open| open.provider.clone()).unwrap_or_default();
+                let level = open.and_then(|open| open.models.new_level(&value).map(str::to_string));
                 self.set(Setting::Model, &value, &provider, here);
+                // After the model, which may be the one that can take it.
+                level.into_iter().for_each(|level| self.set(Setting::Effort, &level, "", here));
             }
             // Carrying on with an older conversation. The worker replays it and
             // the screen fills in from that, so nothing goes on the line.

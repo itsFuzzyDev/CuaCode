@@ -16,7 +16,7 @@ import os, re, subprocess, sys, threading, time
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
-from handler import account, config, context, peers, usage
+from handler import account, config, context, models, peers, usage
 from handler.agent import compact, inline, providers
 from handler.agent.background import JOBS
 from tools.loader import registry
@@ -497,21 +497,11 @@ def _provider_set(w, env):
 
 
 def _model_list(w, env):
-    # Asked of the provider, not kept in a table here: the catalogs rotate. A
-    # provider that will not answer says so.
+    # Asked of the provider, not kept in a table here: the catalogs rotate.
     name = env.data.get("name") or w.settings["provider"]
-    p = providers.new(name)
-    p.setup(config.api_key(name))
-    found = p.models() if hasattr(p, "models") else None
-    known = config.entry(name)
-    w.ipc.reply(env, "models", {
-        "provider": name, "models": found or [],
-        "listed": found is not None,
-        "active": config.model_for(name),
-        # What is already known, so the picker can mark a blind model without asking
-        # the provider once per row.
-        "blind": sorted({m for m, caps in (known.get("model_caps") or {}).items()
-                         if "vision" not in caps} | set(known.get("blind_models") or []))})
+    providers.get(name)          # raises on unknown
+    _aside(w, env, "models", f"which models {name} has",
+           lambda: models.listing(name, lambda early: w.ipc.reply(env, "models", {**early, "more": True})))
 
 
 def _vision_use(w, env):
@@ -672,7 +662,7 @@ TABLE = {
     "fs.find": Command(_find, "every file in the project, for the @ menu", direct=True),
     "dir.list": Command(_dirs, "one directory for the /cwd menu", direct=True, fields=("dir",)),
     "provider.list": Command(_providers, "providers, their models and whether they can see", direct=True),
-    "model.list": Command(_model_list, "what a provider says it offers", fields=("name",)),
+    "model.list": Command(_model_list, "what a provider says it offers", direct=True, fields=("name",)),
     "provider.use": Command(_provider_use, "point the conversation at another provider", fields=("name", "scope")),
     "provider.set": Command(_provider_set, "write a provider's settings",
                             fields=("name", "model", "api_key", "vision", "params", "effort_map", "model_params", "scope")),

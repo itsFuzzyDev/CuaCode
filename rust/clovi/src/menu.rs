@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use cuacode::hosts::Host;
+use cuacode::models::{MORE, Models};
 use cuacode::session::Snapshot;
 use cuacode::setting::{ALONE, Setting};
 use cuacode::steps;
@@ -73,7 +74,6 @@ impl Kind {
             Kind::Commands => Some("commands"),
             Kind::Skills => Some("skills"),
             Kind::Files => Some("files"),
-            Kind::Models => Some("models"),
             _ => None,
         }
     }
@@ -89,6 +89,8 @@ pub struct Item {
     pub value: String,
     /// The setting in use.
     pub now: bool,
+    /// A model that takes no pictures.
+    blind: bool,
 }
 
 impl Item {
@@ -123,6 +125,10 @@ pub struct Menu {
     /// before anyone has answered.
     pub ready: bool,
     pub error: String,
+    /// What a list of models is made from, and the effort chosen with one.
+    pub models: Models,
+    /// Whether that effort is on the screen, and so whether the arrows change it.
+    pub tuned: bool,
     /// The provider a list of models belongs to.
     pub provider: String,
     /// The side job a provider or a model is being chosen for, and none for the chat's own.
@@ -149,6 +155,8 @@ impl Menu {
             rows: ROWS,
             ready: false,
             error: String::new(),
+            models: Models::default(),
+            tuned: false,
             provider: String::new(),
             role: None,
             asked: None,
@@ -158,6 +166,10 @@ impl Menu {
 
     pub fn fill(&mut self, items: Vec<Item>, recent: &Recent) {
         self.items = items;
+        if self.models.folded() {
+            let rest = self.items.iter().filter(|i| !self.models.leads(&i.value)).count();
+            self.items.push(Item::new(format!("▸ {rest} more models"), "", MORE));
+        }
         self.ready = true;
         self.sort(recent);
         // A picker opens on what is in use.
@@ -196,8 +208,25 @@ impl Menu {
             .filter_map(|(i, item)| rank(item, &needle).map(|(tier, cost, marks)| ((tier, cost, used(item), i), marks)))
             .collect();
         found.sort_by_key(|(key, _)| *key);
+        if self.kind == Kind::Models {
+            // The first few and the row for the rest, or all of them and no such row.
+            let few = needle.is_empty() && self.models.folded();
+            found.retain(|((.., i), _)| match self.items[*i].value.as_str() {
+                MORE => few,
+                id => !few || self.models.leads(id),
+            });
+        }
         self.shown = found.into_iter().map(|((.., i), marks)| (i, marks)).collect();
         self.at = self.at.min(self.shown.len().saturating_sub(1));
+        self.keep_in_view();
+    }
+
+    /// Show the models behind the last row, from the first of them.
+    pub fn unfold(&mut self, recent: &Recent) {
+        let at = self.at;
+        self.models.unfold();
+        self.sort(recent);
+        self.at = at.min(self.shown.len().saturating_sub(1));
         self.keep_in_view();
     }
 
@@ -431,8 +460,6 @@ pub fn choices(reply: &Value, name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-const BLIND: &str = "cannot see images";
-
 /// The rows in a reply to one of the list commands, and which list it answers.
 pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
     let active = text(data, "active");
@@ -469,9 +496,8 @@ pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
                 .collect(),
         ),
         "models" => {
-            let blind = |id: &str| rows(data, "blind").any(|v| v.as_str() == Some(id));
-            let list = rows(data, "models").filter_map(|v| v.as_str());
-            (Kind::Models, list.map(|id| Item::new(id, if blind(id) { BLIND } else { "" }, id).current(id == active)).collect())
+            let row = |m: cuacode::models::Model| Item { blind: m.sees == Some(false), ..Item::new(&m.id, m.said, &m.id).current(m.now) };
+            (Kind::Models, Models::of(data, "").all.into_iter().map(row).collect())
         }
         "sessions" => (
             Kind::Sessions,
@@ -580,7 +606,7 @@ impl Role {
         }
         let now = if kind == Kind::Providers { who } else if who == provider { model } else { "" };
         // One that cannot see is no choice for looking at pictures.
-        let fits = |i: &Item| !(self.keys().any(|key| key == "vision") && kind == Kind::Models && i.hint == BLIND);
+        let fits = |i: &Item| !(self.keys().any(|key| key == "vision") && kind == Kind::Models && i.blind);
         out.extend(items.into_iter().filter(fits).map(|i| {
             let now = !now.is_empty() && i.value == now;
             i.current(now)
@@ -742,7 +768,7 @@ mod tests {
         assert_eq!(marked(images.choices(Kind::Providers, "", providers(), &helpers)), [row("Automatic", false), row("openai", false), row("ollama", true)]);
         assert_eq!(marked(steps.choices(Kind::Providers, "", providers(), &helpers)), [row("Automatic", true), row("openai", false), row("ollama", false)]);
         // The model named for it belongs to one provider, and one that is blind is no choice.
-        let models = || vec![Item::new("sees", "", "sees"), Item::new("text", BLIND, "text")];
+        let models = || vec![Item::new("sees", "", "sees"), Item { blind: true, ..Item::new("text", "", "text") }];
         assert_eq!(marked(images.choices(Kind::Models, "ollama", models(), &helpers)), [row("sees", true)]);
         assert_eq!(marked(images.choices(Kind::Models, "openai", models(), &helpers)), [row("sees", false)]);
         assert_eq!(steps.choices(Kind::Models, "ollama", models(), &helpers).len(), 2);

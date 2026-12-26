@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use cuacode::hosts::{self, Host};
+use cuacode::models::{MORE, Models};
 use cuacode::session::{self, Session, Snapshot};
 use cuacode::setting::{self, Setting, scoped};
 use cuacode::steps;
@@ -932,6 +933,7 @@ impl App {
             }
             _ => {}
         }
+        let effort = self.snap().effort.clone();
         if let Some(menu) = self.menu.as_mut().filter(|m| m.kind == kind) {
             let said = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("").to_string();
             // A list that was asked for before another provider was chosen.
@@ -944,7 +946,13 @@ impl App {
                 Some(role) => role.choices(kind, &menu.provider, items, &self.helpers),
                 None => items,
             };
+            if kind == Kind::Models {
+                menu.models.renew(Models::of(data, &effort));
+            }
+            // It can come again, by when somebody may have moved.
+            let on = menu.chosen().filter(|_| menu.anchor.is_none()).map(|item| item.value.clone());
             menu.fill(items, &self.recent);
+            on.into_iter().for_each(|value| menu.select(&value));
         }
     }
 
@@ -995,6 +1003,11 @@ impl App {
             }
             return;
         };
+        if value == MORE {
+            self.menu.iter_mut().for_each(|m| m.unfold(&self.recent));
+            return;
+        }
+        let level = menu.tuned.then(|| menu.models.new_level(&value).map(str::to_string)).flatten();
         if kind == Kind::Dirs && value.ends_with('/') {
             if let Some(menu) = &mut self.menu {
                 menu.filter(&value, &self.recent);
@@ -1026,6 +1039,8 @@ impl App {
         }
         if let Some(setting) = kind.setting() {
             self.set(setting, &value, &provider, !run);
+            // After the model, which may be the one that can take it.
+            level.into_iter().for_each(|level| self.set(Setting::Effort, &level, "", !run));
             return;
         }
         let from = anchor.unwrap_or(0);
@@ -1247,6 +1262,8 @@ impl App {
             KeyCode::Down if plain && effort => menu.move_by(if dial { -1 } else { 1 }),
             KeyCode::Left if plain && effort => menu.move_by(-1),
             KeyCode::Right if plain && effort => menu.move_by(1),
+            KeyCode::Left if plain && menu.tuned => menu.models.slide(-1),
+            KeyCode::Right if plain && menu.tuned => menu.models.slide(1),
             KeyCode::Up if plain => menu.step(-1),
             KeyCode::Down if plain => menu.step(1),
             KeyCode::Enter if plain => self.choose(true),

@@ -66,6 +66,11 @@ There are four groups:
   the old parts of a compacted chat and approves.
   `helper.use` takes `role`, `name` (the provider, blank for nobody) and `model`, or
   `roles` to give several jobs to one model.
+  `model.list` takes a provider's `name`, or none for the one in use. It is answered up to
+  three times: with the list from last time, with the provider's own, and once more when new
+  models have been looked up. All but the last have `more`. `info` has each model's `window`
+  and whether it `sees` images, `thinks` and has `tools`, each null or 0 when nobody knows.
+  `short` is the few to show first, `default` the model all chats are on, `efforts` the levels.
 - **the menus** — `command.list`, `skill.list`, `fs.list`, `fs.find`, `dir.list`,
   `provider.list`, `session.list`, `tool.detail`, `context.report`,
   `usage.report`. These are `direct`: the loop is inside a turn for its whole

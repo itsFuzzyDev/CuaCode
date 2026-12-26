@@ -14,6 +14,7 @@ pub mod code;
 pub mod console;
 pub mod doctor;
 pub mod hosts;
+pub mod models;
 pub mod session;
 pub mod setting;
 pub mod steps;
