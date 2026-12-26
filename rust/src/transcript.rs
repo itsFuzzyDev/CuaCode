@@ -12,7 +12,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::steps;
-use crate::wire::{Compacted, Event};
+use crate::wire::{Compacted, Event, Screen};
 
 /// What kind of news a notice is, which is what its colour says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,8 +29,8 @@ pub enum Mood {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
     /// What the user said, and what was with it. A replay says where a picture is and
-    /// never sends it.
-    User { text: String, images: Vec<Shown> },
+    /// never sends it. `voice` is for words that were spoken.
+    User { text: String, images: Vec<Shown>, voice: bool },
     /// Runtime text the worker put in front of the model: recall pointers,
     /// project documentation, a finished background job, a skill body.
     /// Runtime text put in front of the model. A tagged block -- recall
@@ -222,6 +222,8 @@ pub struct Transcript {
     /// What was sent while a turn ran and nobody has read yet, oldest first. No row until
     /// it is read: a line in the chat says the model saw it there.
     waiting: Vec<Waiting>,
+    /// The window the agent is working in, for as long as the turn that does it runs.
+    watched: Option<Screen>,
     /// Where the newest round's calls start and how many there are. Two rounds with
     /// no words between them sit side by side in `rows` and are still two rounds.
     batch: (usize, usize),
@@ -237,6 +239,7 @@ pub struct Waiting {
     pub id: String,
     /// Whether it waits for the turn to end rather than for the next step.
     pub command: bool,
+    pub voice: bool,
 }
 
 /// An attachment as the worker tells of it. One without a name is not one.
@@ -269,13 +272,13 @@ impl Transcript {
                 // One typed into a turn that was running, which is where it still belongs.
                 if ev.env.data.get("mid").is_some() {
                     self.typed.push((self.rows.len(), String::new()));
-                    self.rows.push(Row::User { text: ev.token_text(), images });
+                    self.rows.push(Row::User { text: ev.token_text(), images, voice: ev.payload.voice });
                     return true;
                 }
                 self.next_block();
                 self.close(How::Unknown);
                 self.begin(Some(self.rows.len()), false, None);
-                self.rows.push(Row::User { text: ev.token_text(), images });
+                self.rows.push(Row::User { text: ev.token_text(), images, voice: ev.payload.voice });
                 true
             }
             ("token", "notice") => {
@@ -391,6 +394,11 @@ impl Transcript {
                 }
                 true
             }
+            // Only of a turn that runs here. One that comes late is about nothing.
+            ("status", "screen") => {
+                self.watched = ev.data_as::<Screen>().filter(|s| s.on && self.running().is_some());
+                true
+            }
             _ => false,
         }
     }
@@ -488,6 +496,10 @@ impl Transcript {
     /// stops two answers merging is the turn ending (`done`), and a replayed user
     /// turn still closes the message before it.
     pub fn say(&mut self, text: &str, images: Vec<Shown>) {
+        self.say_as(text, images, false);
+    }
+
+    fn say_as(&mut self, text: &str, images: Vec<Shown>, voice: bool) {
         let at = self.rows.len();
         if self.running().is_some() {
             self.typed.push((at, String::new()));
@@ -495,16 +507,21 @@ impl Transcript {
             self.close(How::Unknown);
             self.begin(Some(at), true, Some(Instant::now()));
         }
-        self.rows.push(Row::User { text: text.to_string(), images });
+        self.rows.push(Row::User { text: text.to_string(), images, voice });
     }
 
     /// Draw what was just sent: a line of the chat, or something waiting when a turn is
     /// still running and has yet to read it.
     pub fn send(&mut self, text: &str, images: Vec<Shown>) {
+        self.send_as(text, images, false);
+    }
+
+    /// The same for words that may have been spoken.
+    pub fn send_as(&mut self, text: &str, images: Vec<Shown>, voice: bool) {
         if self.running().is_some() || !self.waiting.is_empty() {
-            self.waiting.push(Waiting { text: text.to_string(), images, id: String::new(), command: false });
+            self.waiting.push(Waiting { text: text.to_string(), images, id: String::new(), command: false, voice });
         } else {
-            self.say(text, images);
+            self.say_as(text, images, voice);
         }
     }
 
@@ -563,8 +580,8 @@ impl Transcript {
 
     /// Put a waiting message in the chat, where it was read.
     fn arrive(&mut self, at: usize) {
-        let Waiting { text, images, id, .. } = self.waiting.remove(at);
-        self.say(&text, images);
+        let Waiting { text, images, id, voice, .. } = self.waiting.remove(at);
+        self.say_as(&text, images, voice);
         self.sent_as(&id);
     }
 
@@ -588,6 +605,11 @@ impl Transcript {
     /// The turn running now.
     pub fn running(&self) -> Option<&Span> {
         self.spans.last().filter(|s| s.live && s.end.is_none())
+    }
+
+    /// The window the agent is working in now, which is what there is to watch.
+    pub fn watched(&self) -> Option<&Screen> {
+        self.watched.as_ref()
     }
 
     /// Whether this message was typed into a turn that was already running, and is
@@ -639,6 +661,8 @@ impl Transcript {
         span.end = Some(End { how, secs: span.secs(), tokens: span.tokens(), at: span.live.then(now).flatten() });
         span.until = Some(until);
         self.settled = until;
+        // The worker says when it stops, but not when it dies.
+        self.watched = None;
     }
 
     /// The clock and the token count of the turn an event belongs to, opening one
@@ -1132,6 +1156,37 @@ mod tests {
 
     fn ev(line: &str) -> Event {
         wire::parse(line).unwrap()
+    }
+
+    #[test]
+    fn a_window_is_watched_until_the_worker_or_the_end_of_the_turn_says_otherwise() {
+        let on = |app: &str| ev(&format!(r#"{{"type":"status","id":"m","data":{{"state":"screen","on":true,"app":"{app}","window":"Start","file":"/x/screen.jpg","w":900,"h":620}}}}"#));
+        let app = |t: &Transcript| t.watched().map(|s| s.app.clone());
+        let mut t = Transcript::default();
+        t.apply(&on("Safari"));
+        assert_eq!(app(&t), None, "no turn runs here, as in a chat that is opened again");
+        for end in [
+            r#"{"type":"status","id":"m","data":{"state":"screen","on":false}}"#,
+            r#"{"type":"token","id":"m","data":{"state":"done","status":"done","token":"done"}}"#,
+            r#"{"type":"token","id":"m","data":{"state":"cancelled","status":"cancelled"}}"#,
+            r#"{"type":"token","id":"m","data":{"state":"error","status":"error","token":"no"}}"#,
+            r#"{"type":"status","id":"worker-exit","data":{"state":"error","error":"gone"}}"#,
+        ] {
+            t.say("go", Vec::new());
+            assert_eq!(app(&t), None);
+            t.apply(&on("Safari"));
+            t.apply(&on("Notes"));
+            // Neither the work in it nor an error beside it is the end of it.
+            t.apply(&ev(r#"{"type":"token","id":"m","data":{"state":"thinking","status":"running","token":"hm"}}"#));
+            t.apply(&ev(r#"{"type":"status","id":"x","data":{"state":"error","error":"no such session"}}"#));
+            assert_eq!(app(&t).as_deref(), Some("Notes"), "{end}");
+            assert_eq!(t.watched().unwrap().file.as_deref(), Some(std::path::Path::new("/x/screen.jpg")));
+            t.apply(&ev(end));
+            assert_eq!(app(&t), None, "{end}");
+            t.apply(&ev(r#"{"type":"token","id":"m","data":{"state":"done","status":"done","token":"done"}}"#));
+            t.apply(&on("Safari"));
+            assert_eq!(app(&t), None, "it came after the turn, {end}");
+        }
     }
 
     /// A step name arrives after the step and is put on the thought it names. The

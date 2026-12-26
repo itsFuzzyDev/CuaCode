@@ -13,6 +13,7 @@ use cuacode::setting::{ALONE, Setting};
 use cuacode::steps;
 use serde_json::{Value, json};
 
+use crate::notify;
 use crate::when::{self, Style};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,9 +31,12 @@ pub enum Kind {
     Config,
     /// Which model does each side job.
     Helpers,
-    /// How the time is written, and the date.
-    Hours,
-    Dates,
+    /// The apps it can use for longer than one chat.
+    Apps,
+    /// How the time and the date are written.
+    Clock,
+    /// When there is a notification, and what is in it.
+    Notify,
 }
 
 impl Kind {
@@ -58,8 +62,9 @@ impl Kind {
             Kind::Hosts => "Choose a computer",
             Kind::Config => "Settings",
             Kind::Helpers => "Helper models",
-            Kind::Hours => "How to show the time",
-            Kind::Dates => "How to show dates",
+            Kind::Apps => "Apps it can use",
+            Kind::Clock => "Date & time",
+            Kind::Notify => "Notifications",
         }
     }
 
@@ -256,12 +261,15 @@ impl Menu {
         }
     }
 
-    /// Put the same list in again with what it says now, leaving the reader where they are.
+    /// Put the same list in again with what it says now, leaving the reader on the row they
+    /// are on, wherever that is now. Where it is gone they are on the one that took its place.
     pub fn renew(&mut self, items: Vec<Item>, recent: &Recent) {
         let (at, top) = (self.at, self.top);
+        let on = self.chosen().map(|item| item.value.clone());
         self.fill(items, recent);
         (self.at, self.top) = (at.min(self.shown.len().saturating_sub(1)), top);
         self.keep_in_view();
+        on.into_iter().for_each(|value| self.select(&value));
     }
 
     /// Say how many rows there is room for, which a small window makes fewer.
@@ -377,8 +385,8 @@ fn scattered(label: &[char], typed: &[char], from: usize) -> Option<(usize, Vec<
     Some((cost, marks))
 }
 
-/// What was chosen lately and how times are written, kept in `~/.cuacode/clovi.json`
-/// between runs.
+/// What was chosen lately, how times are written, whether voice is on and when there is a
+/// notification, kept in `~/.cuacode/clovi.json` between runs.
 #[derive(Default)]
 pub struct Recent {
     path: Option<PathBuf>,
@@ -386,6 +394,8 @@ pub struct Recent {
     /// One of `when::HOURS` and one of `when::DATES`, or empty.
     hours: String,
     date: String,
+    pub voice: bool,
+    pub notify: notify::Settings,
 }
 
 const REMEMBERED: usize = 50;
@@ -396,7 +406,8 @@ impl Recent {
         let file = Value::Object(Recent::read(path));
         let lists = file.get("recent").and_then(Value::as_object).cloned().unwrap_or_default();
         let (hours, date) = (text(&file, "time").to_string(), text(&file, "date").to_string());
-        Recent { path: Some(path.to_path_buf()), lists, hours, date }
+        let voice = file["voice"].as_bool().unwrap_or(false);
+        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, notify: notify::Settings::read(&file) }
     }
 
     fn read(path: &Path) -> serde_json::Map<String, Value> {
@@ -416,24 +427,38 @@ impl Recent {
         Style::of(&self.hours, &self.date, when::system())
     }
 
-    /// Write times this way from now on, or dates.
-    pub fn write_as(&mut self, kind: Kind, value: &str) -> std::io::Result<()> {
-        let (key, slot) = if kind == Kind::Hours { ("time", &mut self.hours) } else { ("date", &mut self.date) };
-        *slot = value.to_string();
-        self.save(key, json!(value))
+    /// Write times this way from now on, or dates: `time 24h`, as `ways` has it.
+    pub fn write_as(&mut self, way: &str) -> std::io::Result<()> {
+        let (key, name) = way.split_once(' ').unwrap_or((way, ""));
+        let slot = if key == "time" { &mut self.hours } else { &mut self.date };
+        *slot = name.to_string();
+        self.save(key, json!(name))
     }
 
-    /// The ways to write the time, or a date, as this moment would be.
-    pub fn ways(&self, kind: Kind) -> Vec<Item> {
-        let (names, on): (&[&str], _) = if kind == Kind::Hours { (&when::HOURS, &self.hours) } else { (&when::DATES, &self.date) };
-        let on = if names.contains(&on.as_str()) { on } else { "auto" };
-        let row = |name: &&str| {
-            let (time, date) = Style::of(name, name, when::system()).sample();
-            let said = if kind == Kind::Hours { time } else { date };
-            let said = if *name == "auto" { format!("{said}, from your system") } else { said };
-            Item::new(*name, said, *name).current(*name == on)
+    /// Turn one of the settings about notifications on to its next choice.
+    pub fn tell(&mut self, key: &str) -> std::io::Result<()> {
+        let kept = self.notify.step(key);
+        self.save(key, kept)
+    }
+
+    /// Have voice on from now on, or off.
+    pub fn talk(&mut self, on: bool) -> std::io::Result<()> {
+        self.voice = on;
+        self.save("voice", json!(on))
+    }
+
+    /// The ways to write the time and a date, as this moment would be.
+    pub fn ways(&self) -> Vec<Item> {
+        let rows = |key: &'static str, group: &'static str, names: &'static [&'static str], on: &str| {
+            let on = names.iter().copied().find(|name| *name == on).unwrap_or("auto");
+            names.iter().map(move |&name| {
+                let (time, date) = Style::of(name, name, when::system()).sample();
+                let said = if key == "time" { time } else { date };
+                let said = if name == "auto" { format!("{said}, from your system") } else { said };
+                Item { group, ..Item::new(name, said, format!("{key} {name}")).current(name == on) }
+            })
         };
-        names.iter().map(row).collect()
+        rows("time", "Time", &when::HOURS, &self.hours).chain(rows("date", "Date", &when::DATES, &self.date)).collect()
     }
 
     fn place(&self, kind: Kind, value: &str) -> usize {
@@ -462,6 +487,7 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     ("new", "", "Start a new chat"),
     ("resume", "", "Open an older chat"),
     ("permissions", "", "Choose when it asks for permission"),
+    ("voice", "", "Talk while holding right option: turn that on or off"),
     ("update", "", "Update Clovi and restart it"),
     ("restart", "", "Restart into the newest version and stay in this chat"),
     ("doctor", "", "Check the install and the last update"),
@@ -680,9 +706,10 @@ pub struct About {
     pub version: String,
     pub does: &'static str,
     pub style: Style,
+    pub notify: notify::Settings,
 }
 
-pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, about: &About) -> Vec<Item> {
+pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, apps: &Value, about: &About) -> Vec<Item> {
     let mut out = settings(snap, folder);
     if !helpers.is_null() {
         // Which models those are, each of them once.
@@ -696,9 +723,17 @@ pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, about: &About) -> 
         }
         out.push(Item::new("Helper models", said.join(", "), "helpers"));
     }
+    if !apps.is_null() {
+        let said = match rows(apps, "apps").count() {
+            0 => "none".to_string(),
+            1 => "1 app".to_string(),
+            n => format!("{n} apps"),
+        };
+        out.push(Item::new(Kind::Apps.title(), said, "apps"));
+    }
     let (time, date) = about.style.sample();
-    out.push(Item::new("Time", time, "time"));
-    out.push(Item::new("Date", date, "date"));
+    out.push(Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock"));
+    out.push(Item::new(Kind::Notify.title(), about.notify.said(), "notify"));
     let used = snap.context_used.max(0);
     if snap.context_max > 0 {
         let said = format!("{} of {} used", steps::amount(used), steps::amount(snap.context_max));
@@ -723,6 +758,26 @@ pub fn helpers(helpers: &Value) -> Vec<Item> {
         Item::new(role.label, hint, role.key)
     };
     ROLES.iter().chain([&EVERY]).map(row).collect()
+}
+
+/// The row that sends a notification.
+pub const TEST: &str = "test";
+
+/// When there is a notification, and what is in it. Enter turns a row on to its next choice.
+/// `test` is the seconds until the one that was asked for.
+pub fn notify(now: &notify::Settings, test: Option<u64>) -> Vec<Item> {
+    let test = test.map_or("3 seconds after enter".into(), |left| format!("in {left}, go to another app"));
+    vec![
+        Item::new("When it is done", now.done.said(), notify::DONE),
+        Item::new("When it needs you", now.needs.said(), notify::NEEDS),
+        Item::new("Show what it says", if now.words { "on" } else { "off" }, notify::WORDS),
+        Item::new("Send a test", &test, TEST),
+    ]
+}
+
+/// The apps it can use for longer than one chat, each with how long that still is.
+pub fn apps(apps: &Value) -> Vec<Item> {
+    rows(apps, "apps").map(|r| Item::new(text(r, "name"), text(r, "left"), text(r, "id"))).collect()
 }
 
 fn settings(snap: &Snapshot, folder: &str) -> Vec<Item> {
@@ -907,15 +962,23 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let (mut one, mut two) = (Recent::load(&path), Recent::load(&path));
         assert_eq!(one.style(), when::system());
-        one.write_as(Kind::Hours, "24h").unwrap();
-        one.write_as(Kind::Dates, "year-month-day").unwrap();
+        one.write_as("time 24h").unwrap();
+        one.write_as("date year-month-day").unwrap();
+        one.tell(notify::NEEDS).unwrap();
         // Another window, which read the file before that, does not put it back.
         two.used(Kind::Skills, "ship");
+        assert!(!one.voice, "off until it is turned on");
+        one.talk(true).unwrap();
         let read = Recent::load(&path);
+        assert!(read.voice);
         assert_eq!(read.style(), Style { full: true, date: when::Date::Iso });
         assert_eq!(read.place(Kind::Skills, "ship"), 0);
-        let on: Vec<String> = [Kind::Hours, Kind::Dates].iter().flat_map(|k| read.ways(*k)).filter(|i| i.now).map(|i| i.value).collect();
-        assert_eq!(on, ["24h", "year-month-day"]);
+        let on: Vec<String> = read.ways().into_iter().filter(|i| i.now).map(|i| i.value).collect();
+        assert_eq!(on, ["time 24h", "date year-month-day"]);
+        assert_eq!(read.notify, notify::Settings { needs: notify::When::Always, ..Default::default() });
+        // Under the names they have always had.
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((&file["time"], &file["date"]), (&json!("24h"), &json!("year-month-day")));
         std::fs::remove_file(&path).unwrap();
     }
 

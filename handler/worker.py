@@ -13,7 +13,7 @@ module-level names (`SETTINGS`, `sess`, `messages`, `ctx`, `LAST_TURN`,
 conversation a function was talking about therefore depended on which branch had
 run last, and nothing said so.
 """
-import os, time
+import os, sys, threading, time
 from functools import partial
 
 from urllib.parse import urlsplit
@@ -335,10 +335,11 @@ class Worker:
         data = (reply.data or {}) if reply else {}
         # Three answer shapes, newest first: a pick, a typed answer, and the plain
         # allow/deny an unmigrated frontend sends back.
-        if data.get("choice"): return {"choice": str(data["choice"])}
-        if (data.get("answer") or "").strip(): return {"answer": str(data["answer"]).strip()}
+        if data.get("choice"): return {"choice": str(data["choice"]), **({"voice": True} if data.get("voice") else {})}
+        if (data.get("answer") or "").strip(): return {"answer": str(data["answer"]).strip(), **({"voice": True} if data.get("voice") else {})}
         if reply is None: return {"error": "no answer: cancelled, or the frontend never showed it"}
-        if data.get("allow") is False: return {"error": "declined"}
+        # Only a yes is a yes. An empty answer picked the first option once, whatever it was.
+        if data.get("allow") is not True: return {"error": "declined"}
         return {"choice": options[0]} if options else {"answer": "yes"}
 
     def ask_permission(self, tool, name: str, args: dict, preview: dict = None,
@@ -638,7 +639,7 @@ class Worker:
                 "session": self.sess.id}
 
     def turn(self, text: str, peer_tag: dict = None, attached: list = None,
-             policy: dict = None):
+             policy: dict = None, voice: bool = False):
         """Run one turn, yielding `(envelope type, payload)` for what it produced.
 
         Events rather than envelopes: this has no id to answer on, and a caller with
@@ -722,7 +723,7 @@ class Worker:
         opening = not any(r.get("t") == "user" for r in self.sess.records())
         # Built by the provider adapter, the same call replay makes: a user turn with
         # a picture on it is three different shapes.
-        turn = providers.get(self.sess.provider).user_message(text, [a["b64"] for a in attached])
+        turn = providers.get(self.sess.provider).user_message(store.spoken(text, voice), [a["b64"] for a in attached])
         # The names ride in the message itself rather than as a record: derived from
         # the attachments, so replay rebuilds the same line.
         providers.append_user_text(turn, providers.attachment_note(attached))
@@ -733,7 +734,7 @@ class Worker:
         # A peer's words are the peer's record and are not drawn as the person's line;
         # anything else here was typed by the person, so it is theirs.
         if not peer_tag:
-            self.sess.add_user(text, attached, clock=clock)
+            self.sess.add_user(text, attached, clock=clock, voice=voice)
         # Set inside add_user, said now: the loop does not come back around until the
         # turn ends, and the title would be for the wrong thing.
         self.announce_title()
@@ -814,6 +815,12 @@ class Worker:
         # process's ipc and nothing else; passed through ctx because a tool handler
         # gets ctx and cannot import the worker it is running inside.
         self.ctx["ask_user"] = self.ask_user
+        # Which window the agent has its hands in, for a frontend that shows it, and what the
+        # Stop on the desktop does. See `tools/_mac.py`.
+        self.ctx["screen_event"] = lambda fields: self.ipc.send("status", fields)
+        self.ctx["stop_turn"] = getattr(self.ipc, "stop", lambda: None)
+        # For what outlives the turn, such as a job in the background.
+        over = self.ctx["turn_over"] = threading.Event()
         # The session itself, so the round loop can fold the conversation it is about
         # to send. An object, not an import: generate() is also the subagent loop,
         # which runs for callers with no session at all.
@@ -1050,6 +1057,11 @@ class Worker:
             # Anything typed during the turn that the loop never reached goes back on
             # the inbox and is answered as an ordinary next message.
             ipc.end_run()
+            # The agent has let go of the computer, and the desktop says so. Not imported for
+            # it: a turn that used no app has nothing to let go of.
+            over.set()
+            mac = sys.modules.get("tools._mac")
+            if mac: mac.release()
         # After everything the turn recorded, a rewound round included.
         self.sess.add_end(stopped)
         self.sess.commit()

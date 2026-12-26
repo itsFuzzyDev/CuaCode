@@ -1,4 +1,4 @@
-import json, os, shutil, uuid; from typing import Literal
+import json, os, platform, re, shutil, uuid; from typing import Literal
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,11 +18,22 @@ def sessions_root() -> Path:
 
 # Read fresh on every load, never persisted into a session: editing the
 # prompt has to reach old conversations too.
-def system_prompt() -> str: return (_REPO / f"system_prompt.txt").read_text()
+def system_prompt(system: str = "") -> str:
+    """The prompt for this kind of computer. A Mac is worked in the background, and the others by
+    the pointer, so a section can say which it is for: `<clicking os="windows linux">`."""
+    here = (system or platform.system()).lower()
+    text = (_REPO / "system_prompt.txt").read_text(encoding="utf-8")
+    def keep(m): return f"<{m[1]}>{m[3]}</{m[1]}>\n\n" if here in m[2].split() else ""
+    return re.sub(r'<(\w+) os="([^"]*)">(.*?)</\1>\n\n?', keep, text, flags=re.S)
 
 def tools_dir() -> Path: return _REPO / "tools"
 
 def now_iso() -> str: return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+def spoken(text: str, voice) -> str:
+    """The person's words as the model gets them, which is told when they were said out loud: a
+    word that does not fit was then misheard and not mistyped."""
+    return f"[voice] {text}" if voice and text else text
 
 def seconds_between(a: str, b: str):
     """How long from one `now_iso` to another, or None when either is not one."""

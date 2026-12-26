@@ -7,8 +7,7 @@ from tools._pointer import verify
 OS = platform.system()
 
 def _platform_module():
-    if OS == "Darwin": import _click_macos as m
-    elif OS == "Windows": import _click_windows as m
+    if OS == "Windows": import _click_windows as m
     else: import _click_linux as m
     return m
 

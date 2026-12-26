@@ -52,6 +52,8 @@ pub fn colour(log: &Transcript) -> Color {
     match (steps::kind_now(log), log.open_row().map(|row| &log.rows[row])) {
         (Some(kind), _) => theme::work(kind),
         (None, Some(Row::Content { .. })) => theme::code(),
+        (None, Some(Row::Thinking { name: Some(_), .. })) => theme::work(Kind::Think),
+        _ if log.watched().is_some() => theme::work(Kind::Use),
         _ => theme::work(Kind::Think),
     }
 }
@@ -82,6 +84,8 @@ pub fn doing(log: &Transcript, snap: Option<&Snapshot>, retry: Option<&str>) -> 
         Some(Row::Content { .. }) => "Writing".into(),
         // A thought that goes on is called by what it is about, as that changes.
         Some(Row::Thinking { name: Some(name), .. }) => name.clone(),
+        // Where a terminal draws no pictures, this is all that says which window it is in.
+        _ if let Some(screen) = log.watched() => steps::using(&screen.app),
         _ => "Thinking".into(),
     }
 }

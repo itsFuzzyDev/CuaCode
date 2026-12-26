@@ -9,12 +9,15 @@ mod draw;
 mod icons;
 mod keys;
 mod menu;
+mod notify;
 mod pill;
 mod prose;
 mod rail;
 mod restart;
 mod theme;
 mod update;
+mod voice;
+mod watch;
 mod when;
 
 use std::io::{self, Write};
@@ -24,7 +27,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::Show;
-use crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event as Input, KeyEventKind};
+use crossterm::event::{self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event as Input, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode, window_size};
 use cuacode::version;
@@ -34,6 +37,7 @@ use ratatui::backend::{CrosstermBackend, TestBackend};
 
 use app::{App, FRAME};
 use update::Restore;
+use voice::Voice;
 use cuacode_term::picture;
 use chat::{Chat, Look};
 
@@ -41,6 +45,9 @@ use chat::{Chat, Look};
 const STREAMING: Duration = Duration::from_millis(16);
 /// How long after the last word it still counts as arriving.
 const STREAM_HOLD: Duration = Duration::from_millis(250);
+/// How often the voice helper is listened to while nobody talks, which is how late the screen
+/// can be to say that somebody does.
+const HEARING: Duration = Duration::from_millis(100);
 /// A still screen still looks for something new.
 const STILL: Duration = Duration::from_millis(500);
 
@@ -113,6 +120,10 @@ fn begin() -> io::Result<()> {
     static BROKE: Mutex<String> = Mutex::new(String::new());
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // The screen goes on without a thread, one that met a broken picture for example.
+        if std::thread::current().name() != Some("main") {
+            return;
+        }
         restore();
         if let Ok(mut broke) = BROKE.lock() {
             *broke = info.to_string().split_whitespace().collect::<Vec<_>>().join(" ");
@@ -134,6 +145,7 @@ fn begin() -> io::Result<()> {
             if let Some(sess) = &mut app.sess {
                 sess.close();
             }
+            app.voice.take().into_iter().for_each(Voice::close);
             let why = BROKE.lock().map(|broke| broke.clone()).unwrap_or_default();
             return Err(restart::go_back(back, kept, &why, home.as_deref()));
         }
@@ -204,7 +216,7 @@ fn restore() {
     icons::unload(&mut out);
     picture::unload(&mut out);
     let _ = write!(out, "\u{1b}]111\u{7}");
-    let _ = execute!(out, DisableMouseCapture, DisableBracketedPaste, LeaveAlternateScreen, Show);
+    let _ = execute!(out, DisableFocusChange, DisableMouseCapture, DisableBracketedPaste, LeaveAlternateScreen, Show);
     let _ = disable_raw_mode();
 }
 
@@ -226,6 +238,10 @@ fn run(app: &mut App) -> io::Result<Option<PathBuf>> {
     #[cfg(not(target_os = "windows"))]
     execute!(out, event::PushKeyboardEnhancementFlags(event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
     let mut term = Terminal::new(CrosstermBackend::new(out))?;
+    // Of several chats, the one last used is the one that is talked to, and somebody who is
+    // in another app is told when there is something to see here.
+    execute!(term.backend_mut(), EnableFocusChange)?;
+    app.wake_voice();
     // Held for as long as the screen is up, and checked every pass: another program on a
     // Windows console can change how input arrives.
     let mut console = cuacode::console::Claim::take();
@@ -237,6 +253,9 @@ fn run(app: &mut App) -> io::Result<Option<PathBuf>> {
         if app.pump() {
             spoke = Some(Instant::now());
             dirty = true;
+        }
+        for note in std::mem::take(&mut app.notices.out) {
+            app.mark.extend(notify::send(notify::way(app.host.is_none()), &note));
         }
         if !app.mark.is_empty() {
             // To the terminal itself and between frames, so it is never part of a cell.
@@ -267,8 +286,9 @@ fn run(app: &mut App) -> io::Result<Option<PathBuf>> {
         }
         let mut wait = match spoke {
             Some(at) if at.elapsed() < STREAM_HOLD => STREAMING,
-            _ if app.expecting() => STREAMING,
+            _ if app.expecting() || app.talking() => STREAMING,
             _ if app.moving() => FRAME.saturating_sub(spun.elapsed()),
+            _ if app.voice.is_some() => HEARING,
             _ => STILL,
         };
         let due = app.due();
@@ -293,6 +313,8 @@ fn run(app: &mut App) -> io::Result<Option<PathBuf>> {
                 }
                 Ok(Input::Mouse(m)) => app.mouse(m),
                 Ok(Input::Paste(text)) => app.paste(&text),
+                Ok(Input::FocusGained) => app.focus(true),
+                Ok(Input::FocusLost) => app.focus(false),
                 // A sequence nobody knows is no reason to stop.
                 Ok(_) | Err(_) => {}
             }
@@ -305,6 +327,7 @@ fn run(app: &mut App) -> io::Result<Option<PathBuf>> {
     if let Some(sess) = &mut app.sess {
         sess.close();
     }
+    app.voice.take().into_iter().for_each(Voice::close);
     update::stop(&app.building);
     Ok(app.restart.take())
 }

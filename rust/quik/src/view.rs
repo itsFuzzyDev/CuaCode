@@ -491,7 +491,7 @@ pub fn pieces(
                     // its two columns of indent and its own left edge. Neither the
                     // line nor its attachments has a mark: this is the person, and a
                     // mark would make it a row of the machine's work.
-                    Row::User { text, images } => {
+                    Row::User { text, images, .. } => {
                         let plate = Style::new().fg(ink::text()).bg(ink::bar());
                         out.push(Held { row: i, head: i, piece: plain(
                             format!("{PROMPT} "),

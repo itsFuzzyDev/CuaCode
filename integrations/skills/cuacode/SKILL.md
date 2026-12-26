@@ -290,7 +290,8 @@ that model again.
 ## Vision
 
 Not every model accepts images. A provider entry carries `vision`, and when it
-is false the loop withholds `screenshot` and `photos` entirely - sending an
+is false the loop withholds `screenshot` and `photos` entirely (and `look` and
+`act`, on a Mac, come back without their picture) - sending an
 image to a model that cannot take one fails the whole turn - and offers
 `describe_image` in their place. That tool hands one image to a *different*
 provider that can see and returns a written answer.
@@ -301,9 +302,33 @@ can see (preferring the active one). It is a role, not a model setting - the
 helper uses the model already configured for that provider. In a frontend the
 user sets it with `/vision`; otherwise it is one line in `config.json`.
 
-Computer use needs a real vision model. Descriptions are not a substitute for
-looking, and coordinates read off a description are not clickable - say so
-rather than trying.
+## Using apps
+
+On a Mac, `app_open`, `look` and `act` work in one app's window behind the
+user's own, through a helper in `native/mac` that `tools/_mac.py` starts. It
+has its own cursor and never takes the user's. A pill on the desktop says which
+app is in use and has Watch and Stop, and the frontend gets a live picture as
+`screen` status events. It needs Accessibility and Screen Recording for the
+terminal. A model that cannot see can work from the numbered lists.
+
+When an app is open already the user is asked once in a chat if their window can
+be used, for that chat or for 6 hours up to always. No means a new window. What
+was allowed for longer is in `apps.json` in the state directory, and `/settings`
+in clovi takes it back under "Apps it can use".
+
+clovi sends a notification when a reply is finished and when the user has to
+answer something, while they are in another app. `/settings`, "Notifications",
+has when, what it says, and a test.
+
+On a Mac with macOS 26 or later, `/voice` in clovi lets the user talk to the
+chat from any app: hold the right option key, talk, let go. It is recognized on
+the Mac itself, by `native/mac/voice`. It can refuse a permission and never
+give one.
+
+On Windows and Linux it uses the pointer, through `screenshot`, `click` and the
+others, and puts its terminal and the app side by side. That needs a real vision
+model. Descriptions are not a substitute for looking there, and coordinates
+read off a description are not clickable - say so rather than trying.
 
 ## When you change this repo
 

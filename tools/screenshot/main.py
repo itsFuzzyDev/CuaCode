@@ -15,8 +15,7 @@ def brief(result: dict) -> dict:
     return {"result": {"n": 1}}
 
 def _capture_module():
-    if OS == "Darwin": import _capture_macos as m
-    elif OS == "Windows": import _capture_windows as m
+    if OS == "Windows": import _capture_windows as m
     else: import _capture_linux as m
     return m
 
@@ -56,8 +55,8 @@ def run(args: dict, ctx) -> dict:
                         "the capture is taken with the window where it is")
 
     # Raising is a Windows need: input there follows the foreground, so the window being
-    # driven has to hold it. On macOS activation decides the keyboard and can hop spaces,
-    # and this runs on every capture. park_known only corrects drift, so it stays quiet.
+    # driven has to hold it. This runs on every capture. park_known only corrects drift, so
+    # it stays quiet.
     opened = []
     try:
         opened = _window.park_new(self_name, focus=raise_it)

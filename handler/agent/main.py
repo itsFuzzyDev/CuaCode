@@ -3,6 +3,7 @@ from pathlib import Path
 from tools.loader import dispatch, registry, visible, wire_result
 from tools._parser.ToProvider import to_provider
 from handler.agent import compact, effort, images, interrupt, providers
+from handler.session import store
 from handler import faults, usage
 from handler.agent.background import JOBS
 from handler import peers
@@ -234,11 +235,13 @@ def _tail(messages, limit: int = 6) -> str:
         if t: parts.append("%s: %s" % (role, t[:400]))
     return "\n\n".join(parts)[:3000]
 
-def _call_fn(reg: dict, name: str, args: dict, ctx, token: interrupt.Token):
+def _call_fn(reg: dict, name: str, args: dict, ctx, token: interrupt.Token, vision: bool = True):
     """The dispatch, with everything bound now rather than when the thread gets
     to it: a detached call outlives the loop iteration that started it, so free
     variables read at run time would be the next call's."""
     cctx = interrupt.ctx_with(ctx, token)
+    # Whether the model of this call takes pictures: a subagent's can differ from the chat's.
+    if cctx is not None and cctx is not ctx: cctx["vision"] = vision
     return lambda: dispatch(reg, name, args, ctx=cctx)
 
 # How often a round reports the rate it is generating at: often enough to read
@@ -456,7 +459,7 @@ def _steer_note(typed: list[dict]) -> str:
     """
     parts = []
     for m in typed:
-        said = m.get("text") or ""
+        said = store.spoken(m.get("text") or "", m.get("voice"))
         if names := [a.get("name") or "image" for a in (m.get("images") or [])]:
             attached = "[attached: " + ", ".join(names) + "]"
             said = said + "\n" + attached if said else attached
@@ -863,7 +866,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             args = dict(call.args or {})
             wants_bg = bool(args.pop("background", False)) and getattr(tool, "backgroundable", False)
             token = interrupt.Token()
-            fn = _call_fn(reg, call.name, args, ctx, token)
+            fn = _call_fn(reg, call.name, args, ctx, token, vision)
             # Gated three ways: the user (ask), a model that screens first (auto), or not
             # at all. Auto is a net, not a verdict: a flagged call still goes to the user.
             needed = tool is not None and _needs_ask(tool, args, ctx)
@@ -962,7 +965,8 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                    # The person's own words apart from the block they went in, so a
                    # reopened conversation can draw them as theirs.
                    "said": [{"text": m.get("text") or "",
-                             "images": [a.get("name") or "image" for a in (m.get("images") or [])]}
+                             "images": [a.get("name") or "image" for a in (m.get("images") or [])],
+                             **({"voice": True} if m.get("voice") else {})}
                             for m in typed],
                    "show": "\n\n".join(n for n in (skill_blocks, runtime, told) if n),
                    "from_user": bool(said),

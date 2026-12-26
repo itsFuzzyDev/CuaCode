@@ -104,6 +104,8 @@ file.
   `launch` (the flags, and `--frame`). A fix there lands in every terminal frontend.
   `term/picture.rs` is every picture in a cell: how one is sent, the small ones with a
   message, and the large one. It is off unless the terminal is one known to draw them.
+  `term/live.rs` is a picture that goes on changing, for the window the agent works in. A
+  thread reads it, and only while it is on the screen.
 - `quik/view.rs` - what a row looks like in cells.
 - `quik/keys.rs` - every global key as a named action, and `~/.cuacode/keys.json`.
 - `quik/main.rs`, `quik/menu.rs` - the window, the keys, and the `/`, `$`, `@` menus.

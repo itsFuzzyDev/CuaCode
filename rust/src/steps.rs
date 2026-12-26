@@ -29,7 +29,10 @@ pub enum Kind {
     Undo,
     Mkdir,
     Agent,
+    /// Looking at the screen, or at the window of the app that is the target.
     Look,
+    /// Working in an app's window.
+    Use,
     Ask,
     /// A tool with no wording of its own. Its name is the step's target.
     Other,
@@ -223,6 +226,8 @@ pub fn read_call(name: &str, call: &Value) -> (Kind, String) {
         "WebSearch" => (Kind::Web, arg("query")),
         "WebFetch" => (Kind::Fetch, host(&arg("url")).to_string()),
         "agent" | "workflow" => (Kind::Agent, String::new()),
+        "look" => (Kind::Look, arg("app")),
+        "act" => (Kind::Use, arg("app")),
         "screenshot" | "describe_image" => (Kind::Look, String::new()),
         "ask_user" => (Kind::Ask, String::new()),
         _ => (Kind::Other, name.into()),
@@ -302,7 +307,8 @@ fn words(kind: Kind) -> (&'static str, &'static str, &'static str) {
         Kind::Undo => ("Undoing the last change to", "undid the last change to", "undo the last change to"),
         Kind::Mkdir => ("Making the folder", "made the folder", "make the folder"),
         Kind::Agent => ("Running an agent", "ran an agent", "run an agent"),
-        Kind::Look => ("Looking at the screen", "looked at the screen", "look at the screen"),
+        Kind::Look => ("Looking at", "looked at", "look at"),
+        Kind::Use => ("Using", "used", "use"),
         Kind::Ask => ("Asking you a question", "asked you a question", "ask you a question"),
         Kind::Other => ("Using", "used", "use"),
     }
@@ -319,9 +325,8 @@ fn counted(kind: Kind, n: usize, target: &str) -> String {
         Kind::List => format!("looked in {n} folders"),
         Kind::Run => format!("ran {n} commands"),
         Kind::Agent => format!("ran {n} agents"),
-        Kind::Look => format!("looked {n} times"),
         Kind::Ask => format!("asked you {n} questions"),
-        _ => format!("{} {target} {n} times", words(kind).1),
+        _ => format!("{} {} {n} times", words(kind).1, object(kind, target, false)),
     }
 }
 
@@ -339,9 +344,11 @@ fn object(kind: Kind, target: &str, parent: bool) -> String {
     };
     match kind {
         Kind::Grep | Kind::Web => format!("\"{}\"", cut(target)),
-        Kind::Glob | Kind::Agent | Kind::Look | Kind::Ask | Kind::Think => String::new(),
+        Kind::Glob | Kind::Agent | Kind::Ask | Kind::Think => String::new(),
+        Kind::Look if target.is_empty() => "the screen".into(),
+        Kind::Use if target.is_empty() => "an app".into(),
         Kind::List => format!("{}/", file_name(target, parent).trim_end_matches('/')),
-        Kind::Run | Kind::Fetch | Kind::Other => cut(target),
+        Kind::Run | Kind::Fetch | Kind::Look | Kind::Use | Kind::Other => cut(target),
         _ => file_name(target, parent),
     }
 }
@@ -403,7 +410,9 @@ pub fn tally(steps: &[Step]) -> String {
             Kind::List => ("folder", "folders"),
             Kind::Run => ("command", "commands"),
             Kind::Agent => ("agent", "agents"),
-            Kind::Look => ("look at the screen", "looks at the screen"),
+            Kind::Look if step.target.is_empty() => ("look at the screen", "looks at the screen"),
+            Kind::Look => ("look at an app", "looks at an app"),
+            Kind::Use => ("action in an app", "actions in an app"),
             Kind::Ask => ("question", "questions"),
             _ => (step.target.as_str(), step.target.as_str()),
         };
@@ -437,6 +446,11 @@ pub fn now(log: &Transcript) -> Option<String> {
     Some(if of > 1 { format!("{said} ({n} of {of})") } else { said })
 }
 
+/// What is going on between two calls, while there is a window being worked in.
+pub fn using(app: &str) -> String {
+    phrase(words(Kind::Use).0, &object(Kind::Use, app, false))
+}
+
 /// What the worker called the step this call is in. The name is on the thought before it.
 fn step_name(log: &Transcript, row: usize) -> Option<String> {
     let before = log.rows[..row].iter().rev().find(|row| !matches!(row, Row::Tool { .. }))?;
@@ -446,8 +460,8 @@ fn step_name(log: &Transcript, row: usize) -> Option<String> {
 /// The one line a stretch of work is. Kinds come in the order they were first used,
 /// and one or two of a kind are named where three are counted.
 pub fn summary(steps: &[Step]) -> String {
-    // The same tool, for a kind that is only a name, is the thing being counted.
-    let same = |a: &Step, b: &Step| a.kind == b.kind && (a.kind != Kind::Other || a.target == b.target);
+    // The same tool or app, for a kind that is only a name, is the thing being counted.
+    let same = |a: &Step, b: &Step| a.kind == b.kind && (!named_alone(a.kind) || a.target == b.target);
     let mut groups: Vec<Vec<&Step>> = Vec::new();
     for step in steps {
         match groups.iter_mut().find(|g| same(g[0], step)) {
@@ -457,6 +471,11 @@ pub fn summary(steps: &[Step]) -> String {
     }
     let parts: Vec<String> = groups.iter().map(|g| group(g, steps)).collect();
     capital(&parts.join(", "))
+}
+
+/// Whether a line counts it by what it was done with, and not together with the rest of its kind.
+fn named_alone(kind: Kind) -> bool {
+    matches!(kind, Kind::Look | Kind::Use | Kind::Other)
 }
 
 fn group(group: &[&Step], all: &[Step]) -> String {
@@ -477,7 +496,7 @@ fn group(group: &[&Step], all: &[Step]) -> String {
             distinct.push(step);
         }
     }
-    let nameless = kind == Kind::Other || object(kind, "x", false).is_empty();
+    let nameless = named_alone(kind) || object(kind, "x", false).is_empty();
     if distinct.len() > if nameless { 1 } else { 2 } {
         return counted(kind, distinct.len(), &group[0].target);
     }
@@ -790,6 +809,23 @@ mod tests {
             ]]
         );
         assert_eq!(turns(&c.0)[0].tools, 10);
+    }
+
+    #[test]
+    fn work_in_an_app_is_counted_by_app_and_the_older_names_still_read() {
+        let mut c = Chat::new();
+        let ok = || json!({"result": {"ok": true}});
+        c.say("go").calls(&[("look", json!({"app": "Safari", "zoom": 2}))]);
+        assert_eq!(now(&c.0).as_deref(), Some("Looking at Safari"));
+        c.back("look", ok()).did("look", json!({"app": "Safari"}), ok()).did("look", json!({"app": "Notes"}), ok());
+        c.calls(&[("act", json!({"app": "Safari", "steps": [{"click": "Go"}, {"wait": 1}]}))]);
+        assert_eq!((now(&c.0), kind_now(&c.0)), (Some(using("Safari")), Some(Kind::Use)));
+        c.back("act", ok()).did("screenshot", json!({}), ok());
+        c.did("act", json!({"app": "Safari", "steps": []}), json!({"error": "no such window"})).end("done");
+        assert_eq!(
+            c.lines(),
+            [["> go", "Looked at Safari 2 times, looked at Notes, used Safari, looked at the screen", "Could not use Safari: no such window"]]
+        );
     }
 
     #[test]

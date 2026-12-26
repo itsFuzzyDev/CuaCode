@@ -415,13 +415,15 @@ impl Chat {
     }
 
     fn user(&mut self, log: &Transcript, look: &Look, row: usize, width: usize) {
-        let Row::User { text, images } = &log.rows[row] else { return };
+        let Row::User { text, images, voice } = &log.rows[row] else { return };
         self.gap();
         self.asks.push((row, self.lines.len()));
         self.blank(row);
         let start = self.lines.len();
         let inner = width.saturating_sub(self.margin - 2);
-        let mark = |first| if first { Some((">", theme::gray())) } else { None };
+        // The dot that is in the message box while somebody talks.
+        let sign = if *voice { ("\u{25cf}", theme::blue()) } else { (">", theme::gray()) };
+        let mark = |first| if first { Some(sign) } else { None };
         for line in text.split('\n') {
             self.wrapped(row, self.margin, mark(self.lines.len() == start), &chips(line, look), inner);
         }
@@ -446,7 +448,10 @@ impl Chat {
         self.blank(row);
         // Only as wide as its words, with the same air on both sides.
         let wide = self.lines[start..].iter().map(|l| l.line.width()).max().unwrap_or(0);
-        self.ground(start - 1, theme::raised(), (0, (wide + self.margin - 2).min(width)), "");
+        let tag = if *voice { "voice" } else { "" };
+        // With room for the tag after the first line.
+        let wide = if *voice { wide.max(self.lines[start].line.width() + 3 + tag.len()) } else { wide };
+        self.ground(start - 1, theme::raised(), (0, (wide + self.margin - 2).min(width)), tag);
         // None of it is text, so none of it is copied.
         for mut runs in look.pictures.map(|p| p.gallery(images, inner.saturating_sub(self.margin))).unwrap_or_default() {
             runs.insert(0, lead(self.margin, None));

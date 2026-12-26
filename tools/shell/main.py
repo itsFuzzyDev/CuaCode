@@ -5,6 +5,22 @@ from tools import _window
 from handler import faults
 from tools._safety import shell as safety
 
+
+# Only where the agent and its apps share the screen side by side. On a Mac an app stays where
+# it comes up, and `app_open` is what opens one without bringing it to the front.
+_PARKED = "A command that starts a GUI app gets that app parked"
+_ON_A_MAC = """To open an app use app_open, which leaves the user's own app in front. A command that
+starts one, such as `open`, takes the front away from what they are doing, unless it has -g.
+
+"""
+
+
+def describe(body: str) -> str:
+    if platform.system() != "Darwin": return body
+    start = body.index(_PARKED)
+    return body[:start] + _ON_A_MAC + body[body.index("stdin is closed", start):]
+
+
 def irreversible(args: dict) -> str:
     """Why bypass mode must not wave this command through, or "".
 

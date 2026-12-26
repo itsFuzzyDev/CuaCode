@@ -2,9 +2,7 @@ import time
 from pathlib import Path
 
 def active_app_name(os_name: str) -> str:
-    if os_name == "Darwin":
-        from _capture_macos import active_app_name as f
-    elif os_name == "Windows":
+    if os_name == "Windows":
         from _capture_windows import active_app_name as f
     else:
         from _capture_linux import active_app_name as f

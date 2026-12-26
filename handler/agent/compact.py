@@ -321,9 +321,9 @@ def typed(rec: dict) -> str:
     """What the person said in this record, or "". A user record is also how the runtime
     puts its own words in front of the model, and those are not theirs."""
     if rec.get("t") != "user": return ""
-    text, names = rec.get("text") or "", [i.get("name") or "image" for i in rec.get("images") or []]
+    text, names = store.spoken(rec.get("text") or "", rec.get("voice")), [i.get("name") or "image" for i in rec.get("images") or []]
     if parts := rec.get("said"):
-        text = "\n\n".join(m.get("text") or "" for m in parts)
+        text = "\n\n".join(store.spoken(m.get("text") or "", m.get("voice")) for m in parts)
         names = [n for m in parts for n in m.get("images") or []]
     elif rec.get("note") or "<user_message>" in text:
         # From before a record kept the two apart.

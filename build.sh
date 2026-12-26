@@ -37,6 +37,9 @@ rust_bin_dir() {
 
 mkdir -p bin
 
+# The part that uses apps on a Mac. The frontends do not need it to build.
+if [ "$(uname -s)" = Darwin ]; then native/mac/build.sh >/dev/null || echo "did not build: native/mac" >&2; fi
+
 keep_going=0
 args=()
 for arg in "$@"; do

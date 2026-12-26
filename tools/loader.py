@@ -1,6 +1,6 @@
 import copy
 import functools
-import json, os, yaml, importlib.util
+import json, os, platform, yaml, importlib.util
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Callable
@@ -114,6 +114,9 @@ def load_tools(tools_dir="tools") -> dict[str, Tool]:
         missing = [f.name for f in (desc_f, schema_f, main_f) if not f.exists()]
         if missing: raise RuntimeError(f"{folder.name}: missing {missing}")
         meta, body = parse_frontmatter(desc_f.read_text(encoding="utf-8"))
+        # A tool that is for some systems says which, by the name Python has for them. A Mac is
+        # worked in the background with look and act, and the others by the pointer.
+        if meta.get("platforms") and platform.system().lower() not in meta["platforms"]: continue
         mod = _load_main(main_f)
         if not hasattr(mod, "run"): raise RuntimeError(f"{folder.name}: main.py has no run()")
         # Options that only exist at runtime (installed subagents, workflows)

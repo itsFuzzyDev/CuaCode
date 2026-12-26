@@ -150,6 +150,11 @@ fi
 
 crate="$(rust_bin_dir "$name")"
 if [ -n "$crate" ]; then
+    # The part that uses apps on a Mac. Built here and not on its first use, which would be in
+    # the middle of a chat. A chat works without it, so a failure is said and not fatal.
+    if [ "$(uname -s)" = Darwin ]; then
+        native/mac/build.sh >/dev/null || echo "Warning: CuaCode cannot use apps on this Mac until that builds." >&2
+    fi
     # Built on demand and exec'd from cargo's own output tree, so there is no
     # second copy in bin/ to go stale. Rebuilt only when the crate or the shared
     # half it links moved past the binary: a cargo run with nothing to do still prints a line, and that

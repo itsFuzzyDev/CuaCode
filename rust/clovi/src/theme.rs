@@ -104,7 +104,7 @@ pub fn work(kind: Kind) -> Color {
         Kind::Run => tone((0xf0, 0xa0, 0x6c)),
         Kind::Edit | Kind::Write | Kind::Move | Kind::Undo | Kind::Mkdir => green(),
         Kind::Delete => red(),
-        Kind::Agent | Kind::Look | Kind::Ask | Kind::Other => tone((0xf2, 0x9a, 0xc9)),
+        Kind::Agent | Kind::Look | Kind::Use | Kind::Ask | Kind::Other => tone((0xf2, 0x9a, 0xc9)),
     }
 }
 

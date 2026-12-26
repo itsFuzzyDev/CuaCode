@@ -1,8 +1,38 @@
+import json
+import platform
+from pathlib import Path
+
 from tools import _window
+
+MAC = platform.system() == "Darwin"
+
+ON_A_MAC = """Opens an app and returns a first look at its window: a picture of it and a numbered list
+of what is in it, ready for `act`. An app that is already open is not opened twice.
+
+It opens behind the person's windows and stays there. Nothing is moved or resized, and what
+they are typing in keeps the keyboard. Pass `open` to have it open a file or a web address."""
+
+
+def describe(body: str) -> str: return ON_A_MAC if MAC else body
+
+
+def schema() -> dict:
+    out = json.loads((Path(__file__).parent / "InputSchema.json").read_text(encoding="utf-8"))
+    if MAC: out["properties"]["open"] = {"type": "string", "description": "A file's path or a web address to open in the app"}
+    return out
+
+
+def brief(result: dict) -> dict:
+    if not MAC: return result
+    from tools import _mac
+    return _mac.brief(result)
 
 
 def run(args: dict, ctx) -> dict:
     app = args["app"]
+    if MAC:
+        from tools import _mac
+        return _mac.result(ctx, _mac.ask(ctx, "open", app=app, open=args.get("open"), picture=_mac.sees(ctx)))
     m = _window.backend()
 
     # Park this session's own window, not whatever is frontmost: mid-run that is

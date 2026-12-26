@@ -112,6 +112,18 @@ impl Draft {
         }
     }
 
+    /// Put words in at the caret, apart from what is on both sides of it.
+    pub fn add(&mut self, words: &str) {
+        let apart = |unit: Option<&Unit>| unit.is_some_and(|u| !u.is(char::is_whitespace));
+        if apart(self.caret.checked_sub(1).and_then(|at| self.units.get(at))) {
+            self.insert(' ');
+        }
+        words.chars().for_each(|c| self.insert(c));
+        if apart(self.units.get(self.caret)) {
+            self.insert(' ');
+        }
+    }
+
     /// Replace everything from `from` to the caret, which is a word a menu finished.
     pub fn finish_word(&mut self, from: usize, with: Fill) {
         self.units.drain(from..self.caret);

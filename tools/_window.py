@@ -48,7 +48,7 @@ def backend():
     """
     global _BACKEND
     if _BACKEND is None:
-        name = {"Darwin": "_open_macos", "Windows": "_open_windows"}.get(OS, "_open_linux")
+        name = {"Windows": "_open_windows"}.get(OS, "_open_linux")
         path = Path(__file__).parent / "app_open" / f"{name}.py"
         spec = importlib.util.spec_from_file_location(f"tools.app_open.{name}", path)
         mod = importlib.util.module_from_spec(spec)
@@ -64,6 +64,8 @@ def _apps() -> dict:
     middle of doing something that is not, so a window manager that cannot answer must
     not fail a shell command or lose a screenshot.
     """
+    # A Mac has no regions: the agent works in a window where it is, behind the others.
+    if OS == "Darwin" and _BACKEND is None: return {}
     try:
         return backend().gui_apps() or {}
     except Exception:                                           # noqa: BLE001

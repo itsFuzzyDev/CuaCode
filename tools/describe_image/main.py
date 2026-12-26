@@ -7,8 +7,10 @@ picture in its first message; only the looking is delegated.
 
 Images are fetched by dispatching the existing tools against the full registry rather
 than the filtered one the model sees: screenshot is hidden from this model and still
-has to run for it.
+has to run for it. On a Mac it is look, which this model has and gets no picture from.
 """
+import platform
+
 from handler.agent.providers.base import images_of
 from handler.agent.subagent import AgentSpec, run as run_agent
 
@@ -34,6 +36,18 @@ SCHEMA = {"properties": {
                 "description": "False if the image does not actually answer what was asked."}},
     "required": ["description", "answers"]}
 
+_NO_HANDS = "What this does not make possible is operating"
+_ON_A_MAC = """Pass source "app:Safari" to ask about one app's window, which can be behind others.
+
+To work in an app you do not need this: look and act give you what is in a window as a numbered
+list, and steps take the numbers. Ask here about what a list cannot say, such as a chart, a
+colour or an icon without a name."""
+
+
+def describe(body: str) -> str:
+    return body[:body.index(_NO_HANDS)] + _ON_A_MAC if platform.system() == "Darwin" else body
+
+
 def run(args: dict, ctx) -> dict:
     from tools.loader import registry
     from tools.loader import dispatch
@@ -47,7 +61,16 @@ def run(args: dict, ctx) -> dict:
 
     source = (args.get("source") or "screen").strip()
     reg = registry()
-    if source.lower() == "screen":
+    app = source[4:].strip() if source.lower().startswith("app:") else ""
+    if "look" in reg and (app or source.lower() == "screen"):
+        from tools import _mac
+        # The caller cannot see, and the one this goes to can. `keep`, because the caller has
+        # numbers from its own last look and never gets the ones from this.
+        seeing = type(ctx)(ctx) if ctx is not None else {}
+        seeing["vision"] = True
+        try: got = {"result": _mac.result(seeing, _mac.ask(seeing, "look", app=app, keep=True) if app else _mac.ask(seeing, "screen"))}
+        except RuntimeError as e: got = {"error": str(e)}
+    elif source.lower() == "screen":
         got = dispatch(reg, "screenshot", {}, ctx=ctx)
     else:
         got = dispatch(reg, "photos", {"sources": [source], "max_size": 1400}, ctx=ctx)

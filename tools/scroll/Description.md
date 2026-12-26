@@ -7,6 +7,7 @@ output:
 active: True
 needs_sight: True
 require_permissions: False
+platforms: [windows, linux]
 ---
 Scrolls at the given (x, y) position. dy positive scrolls down,
 negative scrolls up. dx positive scrolls right, negative scrolls left.

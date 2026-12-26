@@ -5,6 +5,7 @@ output:
 active: True
 needs_sight: True
 require_permissions: False
+platforms: [windows, linux]
 ---
 Moves the mouse cursor to the given (x, y) screen coordinate.
 Coordinates should match the logical pixel grid shown in the most

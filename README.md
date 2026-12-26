@@ -4,7 +4,8 @@ An AI agent that runs on your computer and actually uses it.
 
 It reads and writes files, runs commands, opens apps, clicks, types, and takes
 screenshots. You watch it work in a terminal or in a window, and you can stop it
-any time.
+any time. On a Mac it uses apps behind your windows, with a cursor of its own, so
+you can keep working.
 
 ![CuaCode running in a terminal](demo.png)
 

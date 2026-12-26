@@ -10,6 +10,8 @@
 //! a measurement rather than as a silence, so the absence has to survive the
 //! parse as an absence.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -98,6 +100,19 @@ pub struct Compacted {
     pub stale: bool,
 }
 
+/// The window the agent works in, behind the person's own: a `status` with `state: screen`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Screen {
+    pub on: bool,
+    pub app: String,
+    /// The window's title.
+    pub window: Option<String>,
+    /// A picture of it on the worker's own disk, replaced whole as the window changes. It
+    /// may not be there yet.
+    pub file: Option<PathBuf>,
+}
+
 /// The scalar payload keys, flattened. Everything the worker has ever sent is
 /// optional, because it sends what it has and nothing else.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -155,6 +170,9 @@ pub struct Payload {
     pub tps_est: Option<bool>,
     #[serde(default)]
     pub images: Vec<ImageRef>,
+    /// The words were spoken.
+    #[serde(default)]
+    pub voice: bool,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]

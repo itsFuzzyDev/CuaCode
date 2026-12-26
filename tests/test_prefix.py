@@ -54,7 +54,7 @@ def test_a_message_later_adds_to_the_end():
 
     loop._open, environment.datetime = fake, Later
     w = Worker(FakeIPC(), detached=True)
-    events = [e for text in ("The first message", "The second", "The third") for e in w.turn(text)]
+    events = [e for text in ("The first message", "The second", "The third") for e in w.turn(text, voice=text == "The second")]
     assert len(SENT) == 3, (len(SENT), events[-3:])
     for before, after in zip(SENT, SENT[1:]):
         assert before["system"] == after["system"], difference(str(before["system"]), str(after["system"]))
@@ -63,6 +63,9 @@ def test_a_message_later_adds_to_the_end():
         assert before["messages"] == after["messages"][:n], difference(json.dumps(before["messages"]), json.dumps(after["messages"][:n]))
     said = SENT[-1]["messages"][-1]["content"]
     assert "The third" in str(said) and "<time>" in str(said), "the model still knows the time"
+    spoken = [m for m in SENT[-1]["messages"] if "The second" in str(m.get("content"))]
+    assert len(spoken) == 1 and "[voice] The second" in str(spoken[0]["content"]), "the model is told what was said out loud"
+    assert "[voice]" not in str(said)
     # The same after the chat was closed and opened again.
     again = Session.open(w.sess.id).messages()
     sent = [m for m in SENT[-1]["messages"] if m.get("role") != "system"]

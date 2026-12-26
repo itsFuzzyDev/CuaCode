@@ -1,0 +1,308 @@
+// Which apps there are, which window of one is the agent's to use, and what the person has in front.
+import AppKit
+import ApplicationServices
+
+/// Keeps the person's app in front. An app that comes forward by itself while the agent works in
+/// it is sent back at once, and one that the person went to is not.
+final class Front {
+    static let shared = Front()
+    /// The app the agent is working in or opening, by name.
+    var working: String? { get { lock.lock(); defer { lock.unlock() }; return name } set { lock.lock(); name = newValue; back = 0; lock.unlock() } }
+    private let lock = NSLock()
+    private var name: String?, back = 0
+    private var last: NSRunningApplication?, pressed = Date.distantPast
+
+    /// On the main thread, once.
+    func watch() {
+        last = NSWorkspace.shared.frontmostApplication
+        // How a person changes apps: a click, a key with command, or a swipe to another desktop.
+        // Typing is none of those, and somebody who is typing did not ask for another app.
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .flagsChanged, .keyDown]) { [weak self] e in
+            if e.type == .leftMouseDown || e.type == .leftMouseUp || e.modifierFlags.contains(.command) { self?.pressed = Date() }
+            else if e.type == .flagsChanged, [54, 55].contains(e.keyCode) { self?.pressed = Date() }
+            else if e.type == .keyDown, [36, 76].contains(e.keyCode) { self?.pressed = Date() }      // return, in a launcher
+        }
+        let c = NSWorkspace.shared.notificationCenter
+        c.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.pressed = Date() }
+        c.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { n in
+            if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { Awake.lost(app.processIdentifier) }
+        }
+        c.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let self, let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            if let want = self.working, Date().timeIntervalSince(self.pressed) > 0.8, let last = self.last, !last.isTerminated,
+               last.processIdentifier != app.processIdentifier, Apps.running(want)?.processIdentifier == app.processIdentifier {
+                self.lock.lock(); self.back += 1; let often = self.back > 3; self.lock.unlock()
+                if !often {
+                    AXUIElementSetAttributeValue(AXUIElementCreateApplication(last.processIdentifier), "AXFrontmost" as CFString, kCFBooleanTrue)
+                    return
+                }
+            }
+            self.last = app
+        }
+    }
+}
+
+enum Apps {
+    static func running(_ name: String) -> NSRunningApplication? {
+        // By number too, for one of two copies of an app.
+        if name.hasPrefix("pid:"), let pid = pid_t(name.dropFirst(4)) { return NSRunningApplication(processIdentifier: pid) }
+        let want = name.lowercased().replacingOccurrences(of: ".app", with: "")
+        let all = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }
+        func names(_ a: NSRunningApplication) -> [String] {
+            [a.localizedName, a.bundleIdentifier, a.bundleURL?.deletingPathExtension().lastPathComponent].compactMap { $0?.lowercased() }
+        }
+        return all.first { names($0).contains(want) } ?? all.first { a in a.activationPolicy == .regular && names(a).contains { $0.contains(want) } }
+    }
+
+    /// The program this one was started from: a terminal, or an app with one in it.
+    static let host: pid_t = {
+        var pid = getppid()
+        while pid > 1 {
+            if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular { return pid }
+            var k = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride, mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+            guard sysctl(&mib, 4, &k, &size, nil, 0) == 0, size > 0, k.kp_eproc.e_ppid != pid else { break }
+            pid = k.kp_eproc.e_ppid
+        }
+        return 0
+    }()
+
+    private static func location(_ name: String) -> URL? {
+        if name.contains("/") { let u = URL(fileURLWithPath: (name as NSString).expandingTildeInPath); return u.pathExtension == "app" ? u : nil }
+        if name.contains("."), let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return u }
+        let file = (name as NSString).deletingPathExtension + ".app", home = NSHomeDirectory()
+        return ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities", home + "/Applications", "/System/Library/CoreServices"]
+            .map { URL(fileURLWithPath: $0).appendingPathComponent(file) }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Has macOS open the app, or something in it, without bringing it forward.
+    private static func start(_ name: String, _ what: String?) throws -> NSRunningApplication {
+        let already = running(name)
+        guard let url = already?.bundleURL ?? location(name) else {
+            throw Failure("There is no app called \(name) here. app_list has the names.")
+        }
+        let c = NSWorkspace.OpenConfiguration()
+        c.activates = false; c.addsToRecentItems = false
+        // Only a start takes arguments, and only then can Chromium be told to go on drawing
+        // while it is covered. One that was running already is dealt with in `look`.
+        if already == nil, Target.isChromium(url, nil) {
+            c.arguments = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+                           "--disable-features=MacWebContentsOcclusion,CalculateNativeWinOcclusion"]
+        }
+        let done = DispatchSemaphore(value: 0)
+        var got: NSRunningApplication?, wrong: Error?
+        let finish = { (a: NSRunningApplication?, e: Error?) in got = a; wrong = e; done.signal() }
+        if let what, !what.isEmpty {
+            let path = (what as NSString).expandingTildeInPath
+            guard let thing = what.contains("://") ? URL(string: what) : URL(fileURLWithPath: path) else { throw Failure("\(what) is not an address or a file.") }
+            if thing.isFileURL, !FileManager.default.fileExists(atPath: thing.path) { throw Failure("There is no file at \(thing.path).") }
+            NSWorkspace.shared.open([thing], withApplicationAt: url, configuration: c, completionHandler: finish)
+        } else {
+            NSWorkspace.shared.openApplication(at: url, configuration: c, completionHandler: finish)
+        }
+        let end = Date().addingTimeInterval(20)
+        while done.wait(timeout: .now() + 0.05) != .success {
+            if stopping() { throw Failure("Stopped by the person.") }
+            guard Date() < end else { throw Failure("\(name) did not open within 20 seconds.") }
+        }
+        if let wrong { throw Failure("\(name) could not be opened: \(wrong.localizedDescription)") }
+        guard let got else { throw Failure("\(name) did not open.") }
+        return got
+    }
+
+    // MARK: whose window it is
+
+    struct Held { let window: AXUIElement, id: UInt32 }
+    /// What one chat may use. `made` are windows the agent opened, and what came up out of them.
+    /// `may` are windows of the person's that they said yes to.
+    private struct Rights { var made: Set<UInt32> = [], may: Set<UInt32> = [], at: [pid_t: [Held]] = [:] }
+    private static var rights: [String: Rights] = [:]
+    /// The chat that the request which is running came from. Only that one queue touches any of this.
+    static var chat = ""
+    private static var mine: Rights { get { rights[chat] ?? Rights() } set { rights[chat] = newValue } }
+
+    /// The window the agent is in. One on another desktop is not in the app's own list there, and
+    /// it is still the one. When a window closes, the one before it is where the agent is again.
+    private static func current(_ pid: pid_t) -> Held? {
+        while let h = mine.at[pid]?.last {
+            if attr(h.window, "AXRole") != nil, info(h.id) != nil { return h }
+            mine.at[pid]!.removeLast()
+        }
+        return nil
+    }
+    private static func hold(_ h: Held, _ pid: pid_t, made: Bool) {
+        mine.at[pid, default: []].removeAll { $0.id == h.id }
+        mine.at[pid, default: []].append(h)
+        if made { mine.made.insert(h.id) } else if !mine.made.contains(h.id) { mine.may.insert(h.id) }
+    }
+    static func hold(_ t: Target) { hold(Held(window: t.window, id: t.id), t.pid, made: false) }
+    /// A window that a step in another one brought up is as much the agent's as that one is.
+    static func adopt(_ id: UInt32, from t: Target) {
+        if let h = here(t.app).first(where: { $0.id == id }) { hold(h, t.pid, made: mine.made.contains(t.id)) }
+    }
+    static func allowed(_ t: Target) -> Bool { mine.may.contains(t.id) }
+
+    /// The app's windows on this desktop.
+    static func here(_ app: NSRunningApplication) -> [Held] { (try? list(app)) ?? [] }
+    private static func list(_ app: NSRunningApplication) throws -> [Held] {
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 2)
+        var v: CFTypeRef?
+        let r = AXUIElementCopyAttributeValue(root, "AXWindows" as CFString, &v)
+        // Not the same as having none: nobody would be asked about the window it does have.
+        if r == .cannotComplete { throw Failure("\(app.localizedName ?? "The app") is not answering. Try again in a moment.") }
+        return (v as? [AXUIElement] ?? []).filter(ordinary).compactMap { w in Private.windowID(w).map { Held(window: w, id: $0) } }
+    }
+    /// Whether it has a window on another desktop, or one that fills a screen of its own.
+    private static func elsewhere(_ app: NSRunningApplication) -> Bool {
+        (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).contains { w in
+            (w[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier && (w[kCGWindowLayer as String] as? Int) == 0
+                && (w[kCGWindowIsOnscreen as String] as? Bool) != true && bounds(w).width > 200 && bounds(w).height > 150
+                && Private.onSomeSpace(w[kCGWindowNumber as String] as? UInt32 ?? 0)
+        }
+    }
+    private static func focused(_ app: NSRunningApplication, _ all: [Held]) -> Held? {
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        for key in ["AXFocusedWindow", "AXMainWindow"] {
+            if let w = element(attr(root, key)), let id = Private.windowID(w), let h = all.first(where: { $0.id == id }) { return h }
+        }
+        return all.first { attr($0.window, "AXMinimized") as? Bool != true } ?? all.first
+    }
+    private static func titled(_ title: String, _ all: [Held]) -> Held? {
+        let fits = all.filter { (attr($0.window, "AXTitle") as? String ?? "").localizedCaseInsensitiveContains(title) }
+        return fits.first { mine.made.contains($0.id) || mine.may.contains($0.id) } ?? fits.first
+    }
+
+    /// The person's windows of this app are theirs again, and are asked about.
+    static func giveBack(_ name: String) {
+        guard let app = running(name) else { return }
+        let ids = mine.at[app.processIdentifier, default: []].map(\.id).filter { mine.may.contains($0) }
+        mine.at[app.processIdentifier, default: []].removeAll { ids.contains($0.id) }
+        mine.may.subtract(ids)
+    }
+
+    /// Whether the next thing done in this app would be done in a window of the person's that
+    /// they have not been asked about.
+    static func whose(_ name: String, _ title: String?) throws -> [String: Any] {
+        guard let app = running(name), app.processIdentifier != host else { return ["theirs": false] }
+        let own = current(app.processIdentifier) != nil
+        var out: [String: Any] = ["theirs": false, "own": own, "app": app.localizedName ?? name, "pid": Int(app.processIdentifier), "window": "", "id": app.bundleIdentifier ?? ""]
+        let all = try list(app), named = title.map { !$0.isEmpty } ?? false
+        if own, !named { return out }
+        if all.isEmpty {
+            // It cannot be used from here, so there is nothing to ask: the agent gets another.
+            if elsewhere(app) { out["theirs"] = true; out["elsewhere"] = true }
+            return out
+        }
+        guard let h = named ? titled(title!, all) : focused(app, all) else { return out }
+        out["theirs"] = !mine.made.contains(h.id) && !mine.may.contains(h.id)
+        out["window"] = attr(h.window, "AXTitle") as? String ?? ""
+        // An app that shows a file as a tab puts it in a window that is there already.
+        out["tabs"] = browser(app) || Target.isChromium(app.bundleURL, app.bundleIdentifier)
+        return out
+    }
+
+    static func browser(_ app: NSRunningApplication) -> Bool {
+        guard let url = app.bundleURL, let web = URL(string: "https://example.com") else { return false }
+        return NSWorkspace.shared.urlsForApplications(toOpen: web).contains { $0.standardizedFileURL == url.standardizedFileURL }
+    }
+
+    // MARK: opening
+
+    /// Opens the app, or something in it, and leaves the agent in the window it is in. With
+    /// `fresh` that is a new one, for a person who wants theirs left alone.
+    static func begin(_ name: String, _ what: String?, fresh: Bool) throws {
+        let what = what.flatMap { $0.isEmpty ? nil : $0 }
+        let was = running(name)
+        if let was, was.processIdentifier == host { _ = try find(name, nil) }
+        let open = try was.map { try !list($0).isEmpty || elsewhere($0) } ?? false
+        guard let app = was, open else {
+            // Nothing of the person's is open in it, so what comes up is the agent's.
+            let got = try start(name, what)
+            if let h = new(got, not: [], 15) { hold(h, got.processIdentifier, made: true) }
+            return
+        }
+        let pid = app.processIdentifier, own = current(pid).map { mine.made.contains($0.id) } ?? false
+        guard fresh || own else {
+            // A window they said yes to. What is opened can be a tab in any of theirs.
+            guard what != nil || here(app).isEmpty else { return }
+            _ = try start(name, what); usleep(300_000)
+            if let h = focused(app, here(app)) { hold(h, pid, made: false) }
+            return
+        }
+        let isBrowser = browser(app), had = Set(here(app).map(\.id))
+        if fresh, what == nil || isBrowser || Target.isChromium(app.bundleURL, app.bundleIdentifier) {
+            let root = AXUIElementCreateApplication(pid)
+            if let item = Elements.newWindow(root, app) { AXUIElementPerformAction(item, "AXPress" as CFString) }
+            guard let h = new(app, not: had, 5) else {
+                throw Failure("\(app.localizedName ?? name) did not open another window on this desktop, and the person's own is left alone. Nothing was done. Say so and ask them what to do.")
+            }
+            hold(h, pid, made: true)
+        }
+        guard let what else { return }
+        if isBrowser {
+            // Typed into the agent's window. macOS would hand it to whichever window it likes, and
+            // that can be the person's.
+            let url = what.contains("://") ? what : URL(fileURLWithPath: (what as NSString).expandingTildeInPath).absoluteString
+            let t = try target(name, window: nil, patience: 2), hands = Hands(t)
+            Elements.settle(t, patience: 2)
+            try hands.press("cmd+l"); usleep(150_000)
+            _ = try hands.type(url, into: nil)
+            try hands.press("return"); usleep(400_000)
+            return
+        }
+        let before = Set(here(app).map(\.id))
+        _ = try start(name, what)
+        if let h = new(app, not: before, 4) { hold(h, pid, made: true) }
+        else if fresh, !Target.isChromium(app.bundleURL, app.bundleIdentifier) {
+            throw Failure("\(what) was opened, but not in a window of its own, so it is in one the person has. Look at that window by its title to go on. They are asked if you can use it.")
+        }
+    }
+
+    private static func new(_ app: NSRunningApplication, not had: Set<UInt32>, _ seconds: Double) -> Held? {
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            if let h = here(app).first(where: { !had.contains($0.id) }) { return h }
+            usleep(60_000)
+        } while Date() < end && !stopping()
+        return nil
+    }
+
+    static func target(_ name: String, window: String?, patience: Double = 0) throws -> Target {
+        let end = Date().addingTimeInterval(patience)
+        while true {
+            do { return try find(name, window) } catch { if Date() >= end || stopping() { throw error }; usleep(80_000) }
+        }
+    }
+
+    /// The window to work in: the one named, the one the agent is in, or the one the app itself
+    /// would type into.
+    private static func find(_ name: String, _ title: String?) throws -> Target {
+        guard let app = running(name) else { throw Failure("\(name) is not open. app_open opens it, behind the person's own windows.") }
+        let pid = app.processIdentifier, called = app.localizedName ?? name
+        guard pid != host else { throw Failure("\(called) is where this chat is running, so it is left alone. The shell tool runs commands.") }
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 2)
+        var pick: Held?
+        if let title, !title.isEmpty {
+            let all = try list(app)
+            pick = titled(title, all)
+            if pick == nil {
+                throw Failure("\(called) has no window with \"\(title)\" in its title on this desktop. It has: "
+                              + all.map { "\"\(attr($0.window, "AXTitle") as? String ?? "")\"" }.joined(separator: ", "))
+            }
+        } else { pick = try current(pid) ?? focused(app, list(app)) }
+        guard let pick else { throw Failure("\(called) has no window on this desktop. app_open gives it one.") }
+        return Target(app: app, root: root, window: pick.window, id: pick.id)
+    }
+    static func stays(_ t: Target) -> Bool { current(t.pid) != nil }
+
+    /// Every ordinary window on this desktop, the front one first.
+    static func windows() -> [[String: Any]] {
+        (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+            .filter { ($0[kCGWindowLayer as String] as? Int) == 0 && bounds($0).width > 60 && bounds($0).height > 60 }
+            .map { w in
+                ["app": w[kCGWindowOwnerName as String] ?? "", "window": w[kCGWindowName as String] ?? "",
+                 "yours": (w[kCGWindowOwnerPID as String] as? pid_t) == host]
+            }
+    }
+}

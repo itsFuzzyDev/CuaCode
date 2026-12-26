@@ -1,0 +1,244 @@
+"""The Mac half of using an app: one helper process, asked one thing at a time.
+
+The helper (`native/mac`) works in a window that is behind the person's own. It never takes
+the pointer, never moves a window and never brings one forward, so there is nothing here about
+where windows go. It is started by the first call that needs it and lives as long as the
+worker: its stdin is this process, and it leaves when that closes, pill and all.
+
+What it does is seen in two places. The pill on the desktop is its own. The frontend is told by
+`screen` events, sent through ctx because a tool cannot import the worker it runs inside, and
+shows the picture the helper keeps writing to one file in the session's directory.
+"""
+import json, queue, re, subprocess, threading, time
+from pathlib import Path
+
+from handler import apps, faults
+
+ROOT = Path(__file__).resolve().parent.parent / "native" / "mac"
+
+# Longer than a list of steps ought to take, not counting what it was told to wait. A helper
+# that says nothing for this long is stuck in an app that is, and is started again for the next
+# call.
+PATIENCE = 120.0
+
+
+def _waits(steps) -> float:
+    """The seconds a list of steps may spend waiting because it says so."""
+    total = 0.0
+    for s in steps or []:
+        try:
+            if "until" in s or "until_gone" in s: total += min(60.0, float(s.get("seconds") or 10))
+            elif "wait" in s: total += min(10.0, float(s["wait"]) / 1000)
+        except (TypeError, ValueError): pass
+    return total
+
+
+class Helper:
+    def __init__(self):
+        self._proc = None
+        self._lock = threading.Lock()       # one call at a time: there is one pair of hands
+        self._answers: queue.Queue = queue.Queue()
+        self._n = 0
+        self._tell = None                   # sends a `screen` event, for the turn that is running
+        self._stop = None                   # ends that turn, for the pill's Stop
+        self._file = ""
+        self._shown = None
+        self._over = None                   # set when that turn has ended
+        self._writing = threading.Lock()    # a call and the end of a turn can write at once
+
+    def _start(self):
+        built = subprocess.run([str(ROOT / "build.sh")], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        # Its last line is where the helper for this source is. Each version has its own file.
+        binary = (built.stdout.strip().splitlines() or [""])[-1]
+        if built.returncode or not Path(binary).is_file():
+            raise RuntimeError("the macOS helper could not be built: " + (built.stderr.strip()[-600:] or "no reason given"))
+        self._answers = queue.Queue()
+        self._proc = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        threading.Thread(target=self._read, args=(self._proc, self._answers), daemon=True).start()
+
+    def _read(self, proc, answers):
+        for line in proc.stdout:
+            try: m = json.loads(line)
+            except ValueError: continue
+            event = m.get("event")
+            if event == "using":
+                self._say({"on": True, "app": m.get("app", ""), "window": m.get("window", ""),
+                           "file": self._file, "w": m.get("w", 0), "h": m.get("h", 0)})
+            elif event == "stop":
+                if self._stop: self._stop()
+            else: answers.put(m)
+        answers.put(None)                   # it is gone, and whoever waits is told
+
+    def _say(self, fields: dict):
+        # What an ended turn left behind can still report. Nobody is listening for it.
+        if fields == self._shown or not self._tell or (self._over and self._over.is_set() and fields["on"]): return
+        self._shown = fields
+        try: self._tell({"state": "screen", **fields})
+        except Exception as e: faults.note("telling the frontend which window is used", e, "it is not shown there")
+
+    def _write(self, message: dict):
+        with self._writing:
+            self._proc.stdin.write(json.dumps(message) + "\n")
+            self._proc.stdin.flush()
+
+    def ask(self, ctx, op: str, **args) -> dict:
+        """One request and its answer. Raises RuntimeError with words a model can act on."""
+        look = ctx.get if hasattr(ctx, "get") else lambda k: None
+        cancel, over = look("cancel"), look("turn_over")
+        with self._lock:
+            # A job in the background can outlive the turn that started it. With the turn went the
+            # person's Stop and the pill, so it does not go on with their apps.
+            if over is not None and over.is_set():
+                raise RuntimeError("Apps can only be used while the turn that started this is running. Do this part in the chat itself.")
+            if cancel is not None and cancel.cancelled(): raise RuntimeError("cancelled")
+            if look("screen_event"): self._tell, self._stop, self._over = look("screen_event"), look("stop_turn"), over
+            if look("session_dir"): self._file = str(Path(look("session_dir")) / "screen.jpg")
+            if self._proc is None or self._proc.poll() is not None: self._start()
+            self._n += 1
+            if self._file: Path(self._file).parent.mkdir(parents=True, exist_ok=True)
+            try: self._write({"id": self._n, "op": op, "file": self._file, **{k: v for k, v in args.items() if v is not None}})
+            except OSError as e: raise RuntimeError(f"the macOS helper stopped ({e}). The next call starts it again") from e
+            patience = PATIENCE + _waits(args.get("steps"))
+            deadline, halted = time.monotonic() + patience, False
+            while True:
+                try: m = self._answers.get(timeout=0.05)
+                except queue.Empty:
+                    if cancel is not None and cancel.cancelled() and not halted:
+                        halted = True
+                        self._write({"op": "halt", "id": self._n})
+                    if time.monotonic() > deadline:
+                        self._proc.kill()
+                        raise RuntimeError(f"{args.get('app') or 'the app'} did not answer for {int(patience)} seconds. "
+                                           "Some of the steps may have been done, so look before trying again")
+                    continue
+                if m is None: raise RuntimeError("the macOS helper stopped. The next call starts it again")
+                if m.get("id") != self._n: continue         # the late answer to a call given up on
+                if m.get("error"): raise RuntimeError(m["error"])
+                return m.get("ok") or {}
+
+    def release(self):
+        """The turn is over: what is still being done stops, the pill goes, and the live picture
+        with it. Said even when nothing was shown yet, since that can be a moment away."""
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                self._write({"op": "halt", "id": self._n})
+                self._write({"id": 0, "op": "release"})
+            except OSError: pass
+        elif self._file: Path(self._file).unlink(missing_ok=True)
+        if self._shown: self._say({"on": False})
+        self._tell = self._stop = self._shown = None
+
+
+HELPER = Helper()
+
+
+YES, LONGER, NO = "Yes, for this chat", "Yes, for longer", "No, open a new one"
+_YES = {"yes", "y", "yeah", "yep", "sure", "ok", "okay", "go ahead", "yes for this chat", "for this chat", "this chat", "yes use it", "use it", "use mine"}
+_NO = {"no", "n", "nope", "no open a new one", "open a new one", "new one", "new window", "open a new window"}
+_answers = {}       # (session, process of the app) -> may its open window be used, in this chat
+_lent = {}          # the same -> the app's identifier, where it is used because of a longer answer
+
+
+def ask(ctx, op: str, **args) -> dict:
+    """One thing done in one app, in a window that the person is fine with."""
+    if op not in ("open", "look", "act"): return HELPER.ask(ctx, op, **args)
+    found = HELPER.ask(ctx, "whose", app=args.get("app"), window=args.get("window"))
+    lent = _lent.get(_key(ctx, found))
+    if lent and not apps.allowed(lent):
+        # It ran out, or was taken back in the settings, and that counts in this chat too.
+        del _lent[_key(ctx, found)]
+        HELPER.ask(ctx, "give back", app=args.get("app"))
+        found = HELPER.ask(ctx, "whose", app=args.get("app"), window=args.get("window"))
+    if not found.get("theirs"): return HELPER.ask(ctx, op, **args)
+    what = args.get("open") or ""
+    # A file comes up in a window of its own in most apps, so there is nothing to ask. One that
+    # shows files as tabs would put it in theirs.
+    alone = op == "open" and what and "://" not in what and not found.get("tabs")
+    # One on another desktop cannot be used from here, so asking for it would be for nothing.
+    if not alone and not found.get("elsewhere") and _allowed(ctx, found): return HELPER.ask(ctx, op, **args)
+    if found.get("own") and args.get("window"):
+        raise RuntimeError(f"\"{found.get('window')}\" is the person's own window and they want it left alone. "
+                           "Leave out `window` to go on in yours")
+    new = {k: v for k, v in args.items() if k in ("app", "open", "picture", "zoom", "read", "keep")}
+    got = HELPER.ask(ctx, "open", **new, fresh=True)
+    if op == "act":
+        # Its steps were for the other window.
+        got = {**got, "did": [], "stopped": "The person wants their own window left alone, so this is a new one. Nothing was done in it yet."}
+    return got
+
+
+def _key(ctx, found: dict) -> tuple:
+    return str((ctx.get("session_dir") if hasattr(ctx, "get") else "") or ""), found.get("pid")
+
+
+def _plain(got: dict) -> str:
+    said = str(got.get("choice") or got.get("answer") or "")
+    return " ".join(re.sub(r"[^\w\s]", " ", said.lower()).split())
+
+
+def _allowed(ctx, found: dict) -> bool:
+    """Whether the person's window can be used. They are asked once in a chat for each app,
+    unless they have said yes for longer."""
+    get = ctx.get if hasattr(ctx, "get") else lambda k: None
+    key, name, app = _key(ctx, found), found["app"], found.get("id") or ""
+    if key in _answers: return _answers[key]
+    if apps.allowed(app):
+        _lent[key] = app
+        return True
+    put = get("ask_user")
+    if not callable(put): return False      # with nobody there to ask, theirs is left alone
+    options = [YES, LONGER, NO] if apps.longer(app) else [YES, NO]
+    got = put(f"Can I use your open {name} window?", options, found.get("window") or "")
+    plain = _plain(got)
+    if plain in _YES: _answers[key] = True
+    elif plain in _NO or got.get("error") == "declined": _answers[key] = False
+    elif got.get("choice") == LONGER:
+        # Said out loud it is for this chat: speech is misheard, and this would outlast it.
+        if got.get("voice"): _answers[key] = True
+        else: return _for_longer(put, key, name, app)
+    # Neither: a cancel, or an answer with more in it than a yes. Nothing is remembered.
+    elif plain: raise RuntimeError(f"asked if you can use their open {name} window, the person said: {got.get('answer')!r}. Nothing was done")
+    else: raise RuntimeError(got.get("error") or "the person did not answer, and nothing was done")
+    return _answers[key]
+
+
+def _for_longer(put, key: tuple, name: str, app: str) -> bool:
+    got = put(f"For how long can I use your {name} windows?", list(apps.TIMES), "You can take it back in the settings, under Apps it can use.")
+    picked = got.get("choice")
+    if picked in apps.TIMES and not got.get("voice"):
+        apps.allow(app, name, picked)
+        _lent[key] = app
+        return True
+    if _plain(got) in _NO:
+        _answers[key] = False
+        return False
+    # They had said yes before this, so without a time it is a yes for this chat.
+    if picked or got.get("error") == "declined":
+        _answers[key] = True
+        return True
+    raise RuntimeError(got.get("error") or f"asked for how long you can use their {name} windows, the person said: {got.get('answer')!r}. Nothing was done")
+
+
+def release(): HELPER.release()
+
+
+def sees(ctx) -> bool:
+    """Whether the model of this turn takes pictures. The lists are enough to work by without."""
+    return bool(ctx.get("vision", True)) if hasattr(ctx, "get") else True
+
+
+def result(ctx, got: dict) -> dict:
+    """An answer from the helper, as a tool's result: the picture under the key every provider
+    looks for one, and none at all for a model that cannot see."""
+    image = got.pop("image", None)
+    if image and sees(ctx): got["image_base64"] = image
+    return got
+
+
+def brief(result: dict) -> dict:
+    """What a row says: which app, and what was done in it."""
+    r = result.get("result")
+    if not isinstance(r, dict): return result
+    return {"result": {k: r[k] for k in ("app", "window", "did", "stopped", "notes") if r.get(k)}}

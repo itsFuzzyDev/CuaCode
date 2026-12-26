@@ -1,0 +1,288 @@
+"""Using an app on a Mac: whose window it is, what the chat is told, and what Stop does.
+
+The helper is a stand-in, so this runs anywhere and touches no window.
+"""
+import os
+import platform
+import stat
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+TMP = Path(tempfile.mkdtemp(prefix="mac-helper-check-"))
+os.environ["CUACODE_HOME"] = str(TMP / "home")
+
+from handler.session import store
+from handler import apps
+from tools import _mac, loader
+
+FAKE = '''#!%s
+import json, sys, time
+own, halted = False, False
+def say(o): print(json.dumps(o), flush=True)
+for line in sys.stdin:
+    c = json.loads(line)
+    op, n = c["op"], c.get("id")
+    if op == "halt": say({"event": "stop"}); continue
+    if op == "whose": say({"id": n, "ok": {"theirs": not own or c.get("window") == "Mail to Sam", "app": c["app"], "window": "Mail to Sam", "pid": 7, "id": {"Passwords": "com.apple.Passwords"}.get(c["app"], "org.test." + c["app"].lower()), "own": own, "tabs": c["app"] == "Firefox", "elsewhere": c["app"] == "Far"}}); continue
+    if op == "give back": own = False; say({"id": n, "ok": {}}); continue
+    if op == "release": halted = True; say({"event": "using", "app": "late", "window": "", "w": 1, "h": 1}); continue
+    if c.get("app") == "Broken": say({"id": n, "error": "Broken has no window."}); continue
+    if c.get("app") == "Slow": say({"event": "using", "app": "Slow"}); line = sys.stdin.readline(); say({"id": n, "ok": {"halted": json.loads(line)["op"]}}); continue
+    own = True
+    say({"event": "using", "app": c["app"], "window": "w", "w": 10, "h": 5})
+    say({"id": n, "ok": {"app": c["app"], "op": op, "fresh": c.get("fresh", False), "image": "aGk=", "sent": sorted(c)}})
+''' % sys.executable
+
+
+def helper():
+    """A new one for each test, with nothing answered yet."""
+    path = TMP / "fake-helper"
+    path.write_text(FAKE)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    root = TMP / "native"
+    root.mkdir(exist_ok=True)
+    (root / "build.sh").write_text(f"#!/bin/sh\necho building\necho '{path}'\n")
+    (root / "build.sh").chmod(0o755)
+    _mac.ROOT = root
+    _mac.HELPER = _mac.Helper()
+    _mac._answers.clear(); _mac._lent.clear()
+    apps._path().unlink(missing_ok=True)
+
+
+def ctx(answer=None, **more):
+    asked, told = [], []
+    def ask(question, options, detail="", n=1, of=1):
+        asked.append((question, options, detail))
+        return {"choice": answer} if answer else {"error": "declined"}
+    return {"ask_user": ask, "screen_event": told.append, "session_dir": str(TMP / "chat"), **more}, asked, told
+
+
+def test_yes_uses_the_window_and_asks_once():
+    helper()
+    c, asked, _ = ctx(_mac.YES)
+    got = _mac.ask(c, "look", app="Firefox")
+    assert got["op"] == "look" and not got["fresh"], got
+    _mac.ask(c, "act", app="Firefox", steps=[{"key": "a"}])
+    assert len(asked) == 1 and asked[0][0] == "Can I use your open Firefox window?" and asked[0][2] == "Mail to Sam", asked
+
+
+def test_no_gets_a_new_window():
+    helper()
+    c, asked, _ = ctx(_mac.NO)
+    got = _mac.ask(c, "open", app="Firefox", open="https://example.com")
+    assert got["op"] == "open" and got["fresh"] is True and "open" in got["sent"], got
+
+
+def test_a_file_has_its_own_window_and_nobody_is_asked():
+    helper()
+    c, asked, _ = ctx(_mac.NO)
+    assert _mac.ask(c, "open", app="TextEdit", open="/tmp/a.txt")["fresh"] is True and not asked, asked
+
+
+def test_a_file_that_would_be_a_tab_is_asked_about():
+    helper()
+    c, asked, _ = ctx(_mac.NO)
+    assert _mac.ask(c, "open", app="Firefox", open="/tmp/a.html")["fresh"] is True and len(asked) == 1, asked
+
+
+def test_a_window_on_another_desktop_is_not_asked_about():
+    helper()
+    c, asked, _ = ctx(_mac.YES)
+    assert _mac.ask(c, "look", app="Far")["fresh"] is True and not asked, asked
+
+
+def test_after_a_no_their_window_is_refused_and_no_more_are_opened():
+    helper()
+    c, asked, _ = ctx(_mac.NO)
+    _mac.ask(c, "open", app="Firefox")
+    try: _mac.ask(c, "look", app="Firefox", window="Mail to Sam")
+    except RuntimeError as e: assert "Leave out `window`" in str(e), e
+    else: raise AssertionError("their window was looked at")
+    assert len(asked) == 1
+
+
+def test_only_a_plain_answer_is_remembered():
+    for said, want in (("Sure!", True), ("nope", False), ("Your own window please", None), ("yes but not that one", None)):
+        helper()
+        c, _, _ = ctx()
+        c["ask_user"] = lambda *a, said=said, **k: {"answer": said}
+        try: got = not _mac.ask(c, "look", app="Firefox")["fresh"]
+        except RuntimeError as e:
+            assert said in str(e), e
+            got = None
+        assert got is want and len(_mac._answers) == (want is not None), (said, got)
+
+
+def asks(*answers):
+    """Answers the questions one after the other, and says what they were."""
+    left, seen = list(answers), []
+    def ask(question, options, detail="", n=1, of=1):
+        seen.append((question, options))
+        got = left.pop(0)
+        return {"choice": got} if isinstance(got, str) else got
+    return ask, seen
+
+
+def test_for_longer_holds_in_other_chats_until_it_is_over():
+    helper()
+    ask, seen = asks(_mac.LONGER, "12 hours", _mac.NO)
+    c = {"ask_user": ask, "session_dir": str(TMP / "one")}
+    assert not _mac.ask(c, "look", app="Firefox")["fresh"]
+    assert [o for _, o in seen] == [[_mac.YES, _mac.LONGER, _mac.NO], ["6 hours", "12 hours", "24 hours", "7 days", "Always"]], seen
+    assert apps.listed() == [{"id": "org.test.firefox", "name": "Firefox", "left": "12 hours left"}], apps.listed()
+    # Another chat, with a helper that knows nothing yet.
+    _mac.HELPER = _mac.Helper()
+    other = {"ask_user": ask, "session_dir": str(TMP / "two")}
+    assert not _mac.ask(other, "look", app="Firefox")["fresh"] and len(seen) == 2
+    # Over, or taken back, it is asked again in the chat that is open too.
+    real = time.time
+    time.time = lambda: real() + 13 * 3600
+    try:
+        assert apps.listed() == []
+        assert _mac.ask(other, "act", app="Firefox", steps=[{"key": "a"}])["fresh"] is True and len(seen) == 3
+    finally: time.time = real
+
+
+def test_always_is_until_it_is_taken_back():
+    helper()
+    ask, seen = asks(_mac.LONGER, "Always", _mac.YES)
+    c = {"ask_user": ask, "session_dir": str(TMP / "one")}
+    _mac.ask(c, "look", app="Firefox")
+    assert apps.listed()[0]["left"] == "always"
+    apps.forget("org.test.firefox")
+    assert not _mac.ask(c, "look", app="Firefox")["fresh"] and len(seen) == 3 and apps.listed() == []
+
+
+def test_longer_is_only_picked_by_hand():
+    for first, second in ((({"choice": _mac.LONGER, "voice": True}), None), (_mac.LONGER, {"choice": "Always", "voice": True}), (_mac.LONGER, {"error": "declined"})):
+        helper()
+        ask, _ = asks(first, second)
+        assert not _mac.ask({"ask_user": ask, "session_dir": str(TMP / "one")}, "look", app="Firefox")["fresh"]
+        assert apps.listed() == [] and list(_mac._answers.values()) == [True], (first, second)
+
+
+def test_a_no_to_how_long_is_a_no():
+    helper()
+    ask, _ = asks(_mac.LONGER, {"answer": "No."})
+    assert _mac.ask({"ask_user": ask, "session_dir": str(TMP / "one")}, "look", app="Firefox")["fresh"] is True
+    helper()
+    ask, _ = asks(_mac.LONGER, {"answer": "until I am back"})
+    try: _mac.ask({"ask_user": ask, "session_dir": str(TMP / "one")}, "look", app="Firefox")
+    except RuntimeError as e: assert "until I am back" in str(e)
+    else: raise AssertionError("words were taken for a yes")
+    assert not _mac._answers and apps.listed() == []
+
+
+def test_passwords_are_asked_about_every_time():
+    helper()
+    ask, seen = asks(_mac.YES)
+    _mac.ask({"ask_user": ask, "session_dir": str(TMP / "one")}, "look", app="Passwords")
+    assert seen[0][1] == [_mac.YES, _mac.NO], seen
+    store.write_json(apps._path(), {"com.apple.Passwords": {"name": "Passwords", "until": None}})
+    assert not apps.allowed("com.apple.Passwords"), "not by editing the file either"
+    for broken in ('{"a": 1}', "[]", "{", '{"a": {"name": "A"}}', '{"a": {"until": "soon"}}'):
+        apps._path().write_text(broken)
+        assert apps.listed() == [] and not apps.allowed("a"), broken
+
+
+def test_a_cancelled_question_is_no_answer():
+    helper()
+    c, _, _ = ctx()
+    c["ask_user"] = lambda *a, **k: {"error": "no answer: cancelled, or the frontend never showed it"}
+    try: _mac.ask(c, "look", app="Firefox")
+    except RuntimeError: pass
+    else: raise AssertionError("a cancel went on")
+    assert not _mac._answers
+
+
+def test_nothing_goes_on_after_the_turn():
+    helper()
+    over = threading.Event()
+    c, _, told = ctx(_mac.YES, turn_over=over)
+    _mac.ask(c, "look", app="Firefox")
+    over.set(); _mac.release(); time.sleep(0.3)
+    assert told[-1] == {"state": "screen", "on": False}, told
+    try: _mac.ask(c, "look", app="Firefox")
+    except RuntimeError as e: assert "turn" in str(e)
+    else: raise AssertionError("a job went on after its turn")
+
+
+def test_long_waits_have_their_time():
+    assert _mac._waits([{"until": "a", "seconds": 60}, {"until_gone": "b"}, {"wait": 2000}, {"click": 1}, {"until": "x", "seconds": "?"}]) == 72
+
+
+def test_no_never_does_the_steps_in_another_window():
+    helper()
+    c, _, _ = ctx(_mac.NO)
+    got = _mac.ask(c, "act", app="Firefox", steps=[{"key": "delete"}])
+    assert got["op"] == "open" and got["did"] == [] and "steps" not in got["sent"] and got["stopped"], got
+
+
+def test_nobody_to_ask_leaves_theirs_alone():
+    helper()
+    assert _mac.ask({"session_dir": str(TMP / "chat")}, "look", app="Firefox")["fresh"] is True
+
+
+def test_the_chat_is_told_and_told_when_it_is_over():
+    helper()
+    c, _, told = ctx(_mac.YES)
+    _mac.ask(c, "look", app="Firefox")
+    assert told == [{"state": "screen", "on": True, "app": "Firefox", "window": "w", "w": 10, "h": 5, "file": str(TMP / "chat" / "screen.jpg")}], told
+    _mac.release()
+    assert told[-1] == {"state": "screen", "on": False}, told
+
+
+def test_a_model_that_cannot_see_gets_no_picture():
+    helper()
+    assert _mac.result({"vision": True}, {"image": "aGk="}) == {"image_base64": "aGk="}
+    assert _mac.result({"vision": False}, {"image": "aGk=", "app": "x"}) == {"app": "x"}
+
+
+def test_what_went_wrong_is_said():
+    helper()
+    c, _, _ = ctx(_mac.YES)
+    try: _mac.ask(c, "look", app="Broken")
+    except RuntimeError as e: assert str(e) == "Broken has no window."
+    else: raise AssertionError("an error came back as an answer")
+
+
+def test_a_cancel_reaches_the_helper_and_its_stop_reaches_the_turn():
+    helper()
+    class Token:
+        on = False
+        def cancelled(self): return self.on
+    token, stopped = Token(), threading.Event()
+    c, _, _ = ctx(_mac.YES, cancel=token, stop_turn=stopped.set)
+    threading.Timer(0.3, lambda: setattr(token, "on", True)).start()
+    assert _mac.ask(c, "look", app="Slow") == {"halted": "halt"}
+    # The one that is running takes the halt; the next is a press of Stop on the pill.
+    token.on = False
+    _mac.HELPER._write({"op": "halt"})
+    assert stopped.wait(3), "Stop did not end the turn"
+
+
+def test_each_system_gets_its_own_tools_and_prompt():
+    real = platform.system
+    try:
+        for name, has, lacks in (("Darwin", {"look", "act"}, {"click", "screenshot", "scroll", "key", "type_text", "mouse_move", "wait"}),
+                                 ("Linux", {"click", "screenshot", "scroll", "key", "type_text", "mouse_move", "wait"}, {"look", "act"})):
+            platform.system = lambda name=name: name
+            tools = set(loader.load_tools(ROOT / "tools"))
+            assert has <= tools and not lacks & tools, (name, tools)
+            prompt = store.system_prompt()
+            assert prompt == store.system_prompt() and ' os="' not in prompt
+            for section in ("screen_model", "clicking", "verification", "batching", "text_entry"):
+                assert prompt.count(f"<{section}>") == prompt.count(f"</{section}>") == 1, (name, section)
+            assert ("screenshot with region" in prompt) == (name == "Linux")
+    finally: platform.system = real
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn(); print("ok", name)

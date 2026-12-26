@@ -12,11 +12,11 @@ The split that makes this readable is the other half of the change: a handler
 does the wire half (read the envelope, reply to it) and `handler/worker.py` does
 the conversation half. Nothing here owns a turn, and nothing there knows an id.
 """
-import os, re, subprocess, sys, threading, time
+import os, platform, re, subprocess, sys, threading, time
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
-from handler import account, cachelife, config, context, models, page as pages, peers, usage
+from handler import account, apps, cachelife, config, context, models, page as pages, peers, usage
 from handler.agent import compact, inline, providers
 from handler.agent.background import JOBS
 from tools.loader import registry
@@ -156,7 +156,7 @@ def replay(w, env):
         elif t == "user" and r.get("said"):
             kept = iter(r.get("images") or [])
             for m in r["said"]:
-                w.ipc.reply(env, "token", {"state": "user", "token": m.get("text") or "", "mid": True,
+                w.ipc.reply(env, "token", {"state": "user", "token": m.get("text") or "", "mid": True, **({"voice": True} if m.get("voice") else {}),
                                            "images": [_attached(w, {**next(kept, {}), "name": n}) for n in m.get("images") or []]})
             if r.get("show"): w.ipc.reply(env, "token", {"state": "notice", "token": r["show"]})
         elif t == "user":
@@ -170,7 +170,7 @@ def replay(w, env):
                 w.ipc.reply(env, "token", {"state": "notice", "token": text})
                 continue
             # Where they are, never payloads: shipping the base64 back puts megabytes on the wire.
-            data = {"state": "user", "token": r.get("text", "")}
+            data = {"state": "user", "token": r.get("text", ""), **({"voice": True} if r.get("voice") else {})}
             if r.get("images"):
                 data["images"] = [_attached(w, i) for i in r["images"]]
             w.ipc.reply(env, "token", data)
@@ -258,7 +258,8 @@ def _chat(w, env):
     for kind, payload in w.turn(data.get("text", ""),
                                 peer_tag=data.get("peer") or None,
                                 attached=data.get("images") or [],
-                                policy=data.get("policy") or None):
+                                policy=data.get("policy") or None,
+                                voice=bool(data.get("voice"))):
         w.ipc.reply(env, kind, payload)
 
 
@@ -603,6 +604,17 @@ def _session_rename(w, env):
                                     "source": "user", "session_id": sid})
 
 
+def _apps(w, env):
+    # Only a Mac has them: elsewhere the agent has the pointer and no windows of its own.
+    if platform.system() != "Darwin": raise ValueError("Apps are only allowed one by one on a Mac.")
+    w.ipc.reply(env, "status", {"state": "apps", "apps": apps.listed()})
+
+
+def _app_forget(w, env):
+    apps.forget(env.data.get("id") or "")
+    _apps(w, env)
+
+
 def _shrink(value, limit: int = 20_000):
     """Cap the strings in a stored payload. The detail view exists because the
     wire strips output, but a 5MB build log still should not cross as one line."""
@@ -673,6 +685,8 @@ TABLE = {
     "helper.list": Command(_helpers, "which model does each side job", direct=True),
     "helper.use": Command(_helper_use, "give a side job to a model, or take it back with no name",
                           fields=("role", "roles", "name", "model", "scope")),
+    "app.list": Command(_apps, "apps the agent may use for longer than one chat (macOS)", direct=True),
+    "app.forget": Command(_app_forget, "ask about one again", direct=True, fields=("id",)),
     "session.list": Command(_sessions, "every conversation, newest first", direct=True),
     "session.new": Command(_session_new, "start a fresh conversation"),
     "session.load": Command(_session_load, "reopen one, then replay it", fields=("id",)),

@@ -527,7 +527,7 @@ pub fn pieces(
         match row {
             // The line you typed, on its own bar, and the runtime text that keeps
             // only the line saying what it is. Neither has a dot.
-            Row::User { text, images } => {
+            Row::User { text, images, .. } => {
                 out.push(plain(
                     "",
                     Style::new().bg(ink::bar()),

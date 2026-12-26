@@ -26,9 +26,9 @@ def _vision(settings: dict) -> list:
     found = config.lookers()
     helper = f"{found[0][0]}/{found[0][1] or config.model_for(found[0][0])}" if found else ""
     out = ["",
-           "You cannot see images. This model does not accept them, so the screenshot and",
-           "photos tools are not offered to you - not missing, withheld, because sending an",
-           "image to this model fails the whole turn."]
+           "You cannot see images. This model does not accept them, so the tools that only return",
+           "one are not offered to you - not missing, withheld, because sending an image to",
+           "this model fails the whole turn."]
     if helper:
         out += ["The screen is still readable to you, through describe_image. That tool",
                 "captures the screen itself - you do not need a screenshot tool and you never",
@@ -41,6 +41,13 @@ def _vision(settings: dict) -> list:
         out += ["No other configured provider can see either, so nothing here can look at an",
                 "image at all. The user names one under \"vision\" in config.json, or leaves it",
                 "empty to let any sighted provider take the job."]
+    if platform.system() == "Darwin":
+        return out + ["",
+            "You can still work in apps. app_open, look and act give you a numbered list of what is",
+            "in a window, in words, and steps take those numbers. When an app says little about its",
+            "window, the words in it are read off the screen and numbered too. What you do not get",
+            "is the picture: an icon with no name, a chart or a colour is something to ask",
+            "describe_image about. Do not guess a place, [x, y]. Use only numbers from the list."]
     out += ["",
             "click, mouse_move and scroll are withheld for the same reason. Their coordinates",
             "are read off a zoomed screenshot grid, and without one every call is a guess that",

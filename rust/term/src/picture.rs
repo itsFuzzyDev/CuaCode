@@ -39,10 +39,12 @@ const FIRST: u32 = 0xc1_1000;
 static GIVEN: AtomicU32 = AtomicU32::new(0);
 
 const HOLDER: char = '\u{10eeee}';
+/// The most rows or columns a picture can have.
+pub(crate) const MARKS: u16 = 297;
 /// Placeholders say which row and column of the picture they are by these, in this order:
 /// https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders
 #[rustfmt::skip]
-const PLACE: [u32; 297] = [
+const PLACE: [u32; MARKS as usize] = [
     0x0305, 0x030d, 0x030e, 0x0310, 0x0312, 0x033d, 0x033e, 0x033f, 0x0346, 0x034a, 0x034b, 0x034c, 0x0350, 0x0351, 0x0352, 0x0357, 0x035b, 0x0363,
     0x0364, 0x0365, 0x0366, 0x0367, 0x0368, 0x0369, 0x036a, 0x036b, 0x036c, 0x036d, 0x036e, 0x036f, 0x0483, 0x0484, 0x0485, 0x0486, 0x0487, 0x0592,
     0x0593, 0x0594, 0x0595, 0x0597, 0x0598, 0x0599, 0x059c, 0x059d, 0x059e, 0x059f, 0x05a0, 0x05a1, 0x05a8, 0x05a9, 0x05ab, 0x05ac, 0x05af, 0x05c4,
@@ -65,10 +67,24 @@ const PLACE: [u32; 297] = [
 /// Whether this terminal draws them. Nothing answers that without a round trip through
 /// the keyboard, so the ones known to are named. tmux swallows pictures.
 pub fn drawn_here() -> bool {
-    let var = |name: &str| std::env::var(name).unwrap_or_default().to_lowercase();
-    let term = var("TERM");
-    let known = var("TERM_PROGRAM") == "ghostty" || term.contains("ghostty") || term.contains("kitty") || !var("KITTY_WINDOW_ID").is_empty();
+    draws(|name| std::env::var(name).unwrap_or_default().to_lowercase())
+}
+
+fn draws(var: impl Fn(&str) -> String) -> bool {
+    let (term, program) = (var("TERM"), var("TERM_PROGRAM"));
+    // iTerm2 took pictures long before it took the placeholders, which came with 3.7.
+    let iterm = program == "iterm.app" && {
+        let version = var("TERM_PROGRAM_VERSION");
+        let mut parts = version.split('.').map(|p| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().unwrap_or(0));
+        (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (3, 7)
+    };
+    let known = iterm || program == "ghostty" || term.contains("ghostty") || term.contains("kitty") || !var("KITTY_WINDOW_ID").is_empty();
     known && var("TMUX").is_empty() && !term.starts_with("tmux") && !term.starts_with("screen")
+}
+
+/// The first of `n` numbers that nothing else here has.
+pub(crate) fn fresh(n: u32) -> u32 {
+    FIRST + GIVEN.fetch_add(n, Ordering::Relaxed)
 }
 
 /// Give the terminal a picture under a number, to be shown over this many cells.
@@ -143,10 +159,16 @@ enum State {
 }
 
 /// A picture at the size it is shown, packed.
-struct Pixels {
+pub(crate) struct Pixels {
     wide: u32,
     high: u32,
     bytes: Vec<u8>,
+}
+
+impl Pixels {
+    pub(crate) fn send(&self, out: &mut impl Write, id: u32, cells: (u16, u16)) {
+        let _ = send(out, id, cells, &format!("f=32,o=z,s={},v={}", self.wide, self.high), &self.bytes);
+    }
 }
 
 /// The one shown large, and the others it was sent with.
@@ -193,7 +215,12 @@ impl Pictures {
     }
 
     pub fn on(&self) -> bool {
-        self.0.borrow().cell.is_some()
+        self.cell().is_some()
+    }
+
+    /// The pixels of a cell, on a terminal that shows pictures.
+    pub fn cell(&self) -> Option<(u16, u16)> {
+        self.0.borrow().cell
     }
 
     pub fn lost(&self) -> usize {
@@ -307,8 +334,7 @@ impl Pictures {
     pub fn large(&self, buf: &mut Buffer, over: Rect) {
         let mut inner = self.0.borrow_mut();
         let Some((image, at, of)) = inner.large.as_ref().map(|l| (l.images[l.at].clone(), l.at + 1, l.images.len())) else { return };
-        let most = PLACE.len() as u16;
-        let room = (over.width.saturating_sub(2).min(most), over.height.saturating_sub(2).min(most));
+        let room = (over.width.saturating_sub(2).min(MARKS), over.height.saturating_sub(2).min(MARKS));
         let slot = if room.0 < 10 || room.1 < 3 { None } else { inner.slot(&image, room, true) };
         inner.sweep(slot.map(|(id, ..)| id));
         let Some((id, cells, size)) = slot else {
@@ -415,8 +441,8 @@ impl Pictures {
                         let _ = tx.send((id, read));
                     });
                 }
-                State::Read(Pixels { wide, high, bytes }) => {
-                    let _ = send(&mut out, *id, cells, &format!("f=32,o=z,s={wide},v={high}"), bytes);
+                State::Read(pixels) => {
+                    pixels.send(&mut out, *id, cells);
                     slot.state = State::Sent;
                 }
                 _ => {}
@@ -432,7 +458,7 @@ impl Inner {
         let cell = self.cell?;
         let known = self.slots.iter().position(|s| s.room == room && s.large == large && s.image.source == image.source);
         let at = known.unwrap_or_else(|| {
-            let id = FIRST + GIVEN.fetch_add(1, Ordering::Relaxed);
+            let id = fresh(1);
             let size = measure(image);
             // Large is for seeing more, so a small one is drawn at twice its size.
             let cells = size.map(|size| fit(size, room, cell, if large { 2.0 } else { 1.0 }));
@@ -457,7 +483,7 @@ impl Inner {
 }
 
 /// The cells a picture of this size takes, keeping its shape.
-fn fit((wide, high): (u32, u32), room: (u16, u16), cell: (u16, u16), most: f64) -> (u16, u16) {
+pub(crate) fn fit((wide, high): (u32, u32), room: (u16, u16), cell: (u16, u16), most: f64) -> (u16, u16) {
     let (wide, high) = (f64::from(wide) / f64::from(cell.0), f64::from(high) / f64::from(cell.1));
     let by = (f64::from(room.0) / wide).min(f64::from(room.1) / high).min(most);
     let cells = |n: f64, room: u16| ((n * by - 0.01).ceil() as u16).clamp(1, room);
@@ -482,25 +508,36 @@ fn measure(image: &Shown) -> Option<(u32, u32)> {
     size(image.head()?).or_else(|| size(image.bytes()?))
 }
 
-/// A picture at the size it is shown, in the middle of its cells.
 fn read(image: &Shown, cells: (u16, u16), cell: (u16, u16)) -> Option<Pixels> {
-    let bytes = image.bytes()?;
-    let (decoder, (wide, high), turned) = open(&bytes)?;
+    shrink(&image.bytes()?, |_| cells, cell, true).map(|(_, pixels)| pixels)
+}
+
+/// A picture at the size it is shown, in the middle of its cells. How many those are is
+/// asked once its own size is known. One smaller than they are is made larger here where it can
+/// `grow`, and by the terminal otherwise, which is less to send.
+pub(crate) fn shrink(bytes: &[u8], cells: impl FnOnce((u32, u32)) -> (u16, u16), cell: (u16, u16), grow: bool) -> Option<((u16, u16), Pixels)> {
+    let (decoder, (wide, high), turned) = open(bytes)?;
+    let cells = cells((wide, high));
     let mut whole = DynamicImage::from_decoder(decoder).ok()?;
     whole.apply_orientation(turned);
-    let (across, down) = (u32::from(cells.0) * u32::from(cell.0), u32::from(cells.1) * u32::from(cell.1));
-    let by = (f64::from(across) / f64::from(wide)).min(f64::from(down) / f64::from(high));
+    let (mut across, mut down) = (u32::from(cells.0) * u32::from(cell.0), u32::from(cells.1) * u32::from(cell.1));
+    let mut by = (f64::from(across) / f64::from(wide)).min(f64::from(down) / f64::from(high));
+    if by > 1.0 && !grow {
+        // A page of the same shape, so that nothing is stretched.
+        (across, down) = ((f64::from(across) / by).round() as u32, (f64::from(down) / by).round() as u32);
+        by = 1.0;
+    }
     let to = |n: u32, most: u32| ((f64::from(n) * by).round() as u32).clamp(1, most);
     let (wide, high) = (to(wide, across), to(high, down));
     let small = imageops::resize(&whole.into_rgba8(), wide, high, imageops::FilterType::Triangle);
     let mut page = RgbaImage::new(across, down);
     imageops::replace(&mut page, &small, i64::from((across - wide) / 2), i64::from((down - high) / 2));
-    Some(Pixels { wide: across, high: down, bytes: miniz_oxide::deflate::compress_to_vec_zlib(&page, 1) })
+    Some((cells, Pixels { wide: across, high: down, bytes: miniz_oxide::deflate::compress_to_vec_zlib(&page, 1) }))
 }
 
 /// A picture in the middle of a frame `frame` columns wide inside. `head` and `button` stand in the line over it and
 /// `foot` in the one under it, each where there is room.
-fn framed(id: u32, (wide, high): (u16, u16), frame: u16, head: Vec<Run>, button: Vec<Run>, foot: Vec<Run>, edge: Color) -> Vec<Vec<Run>> {
+pub(crate) fn framed(id: u32, (wide, high): (u16, u16), frame: u16, head: Vec<Run>, button: Vec<Run>, foot: Vec<Run>, edge: Color) -> Vec<Vec<Run>> {
     let line = Style::new().fg(edge);
     let holders = |row: u16| (0..wide).map(|col| holder(row, col)).collect::<String>();
     let mut out = vec![Vec::new()];
@@ -549,7 +586,7 @@ fn framed(id: u32, (wide, high): (u16, u16), frame: u16, head: Vec<Run>, button:
     out
 }
 
-fn paint(buf: &mut Buffer, at: Rect, lines: Vec<Vec<Run>>) {
+pub(crate) fn paint(buf: &mut Buffer, at: Rect, lines: Vec<Vec<Run>>) {
     Clear.render(at, buf);
     for (runs, y) in lines.into_iter().zip(at.y..at.bottom()) {
         let line = Line::from(runs.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>());
@@ -587,6 +624,16 @@ mod tests {
 
     fn said(buf: &Buffer) -> Vec<String> {
         buf.content.chunks(buf.area.width as usize).map(|row| row.iter().map(|c| if c.symbol().starts_with(HOLDER) { "#" } else { c.symbol() }).collect::<String>().trim_end().to_string()).collect()
+    }
+
+    #[test]
+    fn pictures_are_for_the_terminals_that_draw_them() {
+        let with = |vars: &[(&str, &str)]| draws(|name| vars.iter().find(|(n, _)| *n == name).map_or(String::new(), |(_, v)| (*v).into()));
+        let iterm = |version| with(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "iterm.app"), ("TERM_PROGRAM_VERSION", version)]);
+        assert!(iterm("3.7.10") && iterm("3.10.0beta1") && iterm("4.0"));
+        assert!(!iterm("3.6.9") && !iterm("3.5") && !iterm(""));
+        assert!(with(&[("TERM_PROGRAM", "ghostty")]) && with(&[("TERM", "xterm-kitty")]));
+        assert!(!with(&[("TERM_PROGRAM", "ghostty"), ("TMUX", "/tmp/x")]) && !with(&[("TERM_PROGRAM", "apple_terminal")]));
     }
 
     #[test]

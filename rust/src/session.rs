@@ -449,6 +449,11 @@ impl Session {
     /// text (see `main.py`'s `chat` action): only the payload reaches the model,
     /// and the name is what `attachment_note` tells it the picture was called.
     pub fn chat(&mut self, text: &str, images: &[attach::Image]) -> Result<(), String> {
+        self.chat_as(text, images, false)
+    }
+
+    /// The same, with whether the words were spoken, which the model is told.
+    pub fn chat_as(&mut self, text: &str, images: &[attach::Image], voice: bool) -> Result<(), String> {
         // Only when this message starts a run. Sent into one already going, it
         // is a mid-turn message and the readouts belong to the round in flight:
         // clearing them there would blank a live rate every time you typed.
@@ -474,11 +479,11 @@ impl Session {
         self.last_chat = id.clone();
         let attached: Vec<serde_json::Value> =
             images.iter().enumerate().map(|(i, image)| image.json(i + 1)).collect();
-        self.worker.send(&Envelope::cmd(
-            id,
-            "chat",
-            json!({ "text": text, "images": attached }),
-        ))
+        let mut data = json!({ "text": text, "images": attached });
+        if voice {
+            data["voice"] = true.into();
+        }
+        self.worker.send(&Envelope::cmd(id, "chat", data))
     }
 
     /// Abandon the run in flight, leaving the worker alive. It lands wherever

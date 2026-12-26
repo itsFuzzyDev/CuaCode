@@ -14,13 +14,14 @@ use cuacode::setting::{self, Setting, scoped};
 use cuacode::steps;
 use cuacode::transcript::{How, Mood, Row, Transcript};
 use cuacode::version::{self, News};
-use cuacode::wire::Event;
+use cuacode::wire::{Event, Screen};
 use cuacode::{attach, wire};
-use cuacode_term::ask::{ASK_AFTER, Ask, Press as Pressed, answered, needs_you};
+use cuacode_term::ask::{ASK_AFTER, Ask, Press as Pressed};
 use cuacode_term::call::{Opened, ask_body, call_detail, call_from_row, command_block};
 use cuacode_term::input::{altgr, expand_tilde, shell_words};
 use cuacode_term::launch::Start;
 use cuacode::attach::Shown;
+use cuacode_term::live::Live;
 use cuacode_term::picture::{self, Pictures};
 use cuacode_term::page::{Fresh, page};
 use ratatui::layout::{Position, Rect};
@@ -35,17 +36,27 @@ use crate::draw;
 use crate::icons;
 use crate::keys::{self, Action, Keymap};
 use crate::menu::{self, About, Item, Kind, Menu, Recent};
+use crate::notify::{self, News as Notice, Note, Notices};
 use crate::pill::{Pill, Speed};
 use crate::rail::Rail;
 use crate::restart;
 use crate::theme;
+use crate::watch::Size;
 use crate::when;
 use crate::update::{self, Built, Restore, Running, Step};
+use crate::voice::{self, Do, Heard, Voice};
 
 /// How long the finished turn's figures stay in the pill before the chat has them.
 const DONE_FOR: Duration = Duration::from_secs(3);
 /// How long a word over the last row of the chat stays.
 const FLASH_FOR: Duration = Duration::from_millis(1200);
+/// How long there is to go to another app before the test notification.
+const TEST_IN: Duration = Duration::from_secs(3);
+/// The same for one that says what to do: how to get the live preview back, for example.
+const HIDDEN_FOR: Duration = Duration::from_secs(8);
+/// Enter or a click this soon after the last one in the list of apps is the same one: held
+/// down, or a double click. The row it was for has gone and another is in its place.
+const TWICE: Duration = Duration::from_millis(400);
 /// How often the worker is asked whether its background commands are done, once an update
 /// is waiting for them.
 const JOBS_EVERY: Duration = Duration::from_secs(3);
@@ -79,6 +90,8 @@ pub enum Hit {
     Newest,
     /// The warning that the provider has let go of the chat. A press writes `/compact`.
     Cache,
+    /// The window being watched, or what the pill says about it.
+    Watch,
     /// The newest message that has not been read, which comes back to be changed.
     Recall,
     /// One of the chats the empty screen offers.
@@ -131,6 +144,10 @@ pub struct App {
     since_key: Instant,
     /// Bytes for the terminal itself, written between two frames.
     pub mark: Vec<String>,
+    /// What there is to tell somebody who is in another app.
+    pub notices: Notices,
+    /// When the test one is sent, once it was asked for.
+    pub testing: Option<Instant>,
     pub opened: Option<Opened>,
     pub open: HashSet<usize>,
     pub all: bool,
@@ -167,6 +184,11 @@ pub struct App {
     /// The message that `/compact` was put in place of, until that is gone.
     aside: Option<Value>,
     pub pictures: Pictures,
+    /// The window the agent is working in, and how large it was last asked to be.
+    pub live: Live,
+    pub size: Size,
+    /// What listens, while voice is on.
+    pub voice: Option<Voice>,
     /// How big a cell is in pixels, where the terminal says so.
     pub cell: Option<(u16, u16)>,
     pub flash: Option<(String, Instant)>,
@@ -224,6 +246,12 @@ pub struct App {
     panel_rx: Option<Receiver<Vec<String>>>,
     /// Which model does each side job, as the worker last said.
     helpers: Value,
+    /// The apps it can use for longer than one chat. None where the worker has no such list.
+    apps: Value,
+    /// The id and the name of the one that was taken back, until the worker says it is gone.
+    forgot: Option<(String, String)>,
+    /// When a row of that list was last pressed, or the one that opened it.
+    pub took: Option<Instant>,
     /// The list the open one was opened from, which is where closing it goes.
     back: Option<Kind>,
     typing: cuacode::console::Typing,
@@ -243,6 +271,15 @@ fn jobs_busy(data: &Value) -> bool {
     }))
 }
 
+/// Whether this says that there is no list of apps: from an older worker, or from one that is
+/// not on a Mac. One app that could not be taken back is an error like any other.
+fn no_apps(ev: &Event) -> bool {
+    let why = ev.payload.error.as_deref().unwrap_or("");
+    ev.env.kind == "status"
+        && ev.state() == "error"
+        && (ev.env.data["action"] == "app.list" || ["app.list", "app.forget"].iter().any(|action| why == format!("unknown action: '{action}'")))
+}
+
 impl App {
     pub fn new(sess: Option<Session>) -> App {
         let now = Instant::now();
@@ -259,6 +296,8 @@ impl App {
             fresh: Fresh::default(),
             since_key: now,
             mark: Vec::new(),
+            notices: Notices::default(),
+            testing: None,
             opened: None,
             open: HashSet::new(),
             all: false,
@@ -284,6 +323,9 @@ impl App {
             here: now,
             aside: None,
             pictures: Pictures::default(),
+            live: Live::default(),
+            size: Size::default(),
+            voice: None,
             cell: None,
             flash: None,
             copied: None,
@@ -322,6 +364,9 @@ impl App {
             back_to: None,
             panel_rx: None,
             helpers: Value::Null,
+            apps: Value::Null,
+            forgot: None,
+            took: None,
             back: None,
             typing: cuacode::console::Typing::default(),
             #[cfg(target_os = "windows")]
@@ -435,6 +480,11 @@ impl App {
     /// Take in what has arrived and let what is due happen. Whether to draw.
     pub fn pump(&mut self) -> bool {
         let mut drew = self.pictures.arrived();
+        if let Some(picture) = self.live.arrived() {
+            // Ahead of the frame that shows it, so that no frame waits for it.
+            self.mark.push(picture);
+            drew = true;
+        }
         drew |= self.updating();
         if let Some(lines) = self.panel_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.panel_rx = None;
@@ -446,10 +496,9 @@ impl App {
         let events = self.sess.as_mut().map(Session::drain).unwrap_or_default();
         drew |= !events.is_empty();
         events.into_iter().for_each(|ev| self.feed(ev));
-        let live = self.menu.as_ref().map(|m| m.kind).filter(|kind| drew && matches!(kind, Kind::Config | Kind::Helpers));
-        if let Some(kind) = live {
-            let items = if kind == Kind::Config { self.settings() } else { menu::helpers(&self.helpers) };
-            self.menu.iter_mut().for_each(|m| m.renew(items.clone(), &self.recent));
+        drew |= self.listen();
+        if drew {
+            self.relist();
         }
 
         let now = Instant::now();
@@ -472,6 +521,20 @@ impl App {
         if self.fresh.due().is_some_and(|at| at <= Instant::now()) {
             self.ask_figures();
         }
+        if self.notices.waiting() {
+            let title = self.snap().title.clone();
+            self.notices.look(now, self.unfinished(), &title, &self.recent.notify);
+        }
+        if let Some(at) = self.testing {
+            if at <= now {
+                self.testing = None;
+                self.notices.out.push(Note::test());
+                self.flash = Some((notify::tested(notify::way(self.host.is_none())).into(), now + HIDDEN_FOR));
+            }
+            // The row counts down.
+            self.relist();
+            drew = true;
+        }
         let cached = self.cache().0;
         if cached != self.cached {
             // Not for another hour of the same.
@@ -487,6 +550,19 @@ impl App {
         drew
     }
 
+    /// Have the open list say what is so now, where it is one of what the worker last said.
+    pub fn relist(&mut self) {
+        let items = match self.menu.as_ref().map(|m| m.kind) {
+            Some(Kind::Config) => self.settings(),
+            Some(Kind::Helpers) => menu::helpers(&self.helpers),
+            Some(Kind::Apps) => menu::apps(&self.apps),
+            Some(Kind::Clock) => self.recent.ways(),
+            Some(Kind::Notify) => menu::notify(&self.recent.notify, self.test_in()),
+            _ => return,
+        };
+        self.menu.iter_mut().for_each(|m| m.renew(items.clone(), &self.recent));
+    }
+
     /// When something will happen on its own next, if nothing else does.
     pub fn due(&self) -> Option<Instant> {
         [
@@ -498,6 +574,9 @@ impl App {
             self.chat.dated.map(|at| at - when::now()).filter(|&left| left > 0).map(|left| Instant::now() + Duration::from_secs(left as u64)),
             self.cache().1.map(|left| Instant::now() + Duration::from_secs(left as u64)),
             self.pending.as_ref().map(|_| self.since_key + ASK_AFTER),
+            self.notices.due(self.unfinished()),
+            // The next whole second of it.
+            self.testing.zip(self.test_in()).map(|(at, left)| at - Duration::from_secs(left - 1)),
             self.hover.map(|_| self.rested + REST).filter(|at| *at > Instant::now()),
             matches!(self.update, Some(Step::Offered(_))).then(|| {
                 let into = Duration::from_millis((self.born.elapsed().as_millis() % CALLS_EVERY.as_millis()) as u64);
@@ -529,8 +608,9 @@ impl App {
             // cannot allow a command.
             let mut ask = Ask::from_event(&ev);
             as_typed(&mut ask, &ev.env.data);
+            let news = if ask.is_question() { Notice::Question(ask.question.clone()) } else { Notice::Permission(ask.name.clone()) };
+            self.notices.asked(&ask.id, news, Instant::now());
             self.pending = Some(ask);
-            self.mark.push(needs_you().to_string());
             return;
         }
         if let Some((kind, items)) = menu::from_reply(&ev.env.kind, &ev.env.data, self.recent.style()) {
@@ -540,6 +620,21 @@ impl App {
         if ev.env.kind == "helpers" {
             self.helpers = ev.env.data.clone();
             return;
+        }
+        if ev.env.kind == "status" && ev.state() == "apps" {
+            self.apps = ev.env.data.clone();
+            let left = menu::apps(&self.apps);
+            if let Some((_, name)) = self.forgot.take_if(|(id, _)| !left.iter().any(|app| app.value == *id)) {
+                self.flash(format!("{name} has to ask again"));
+            }
+            return;
+        }
+        if no_apps(&ev) {
+            (self.apps, self.forgot) = (Value::Null, None);
+            return;
+        }
+        if ev.state() == "error" && ev.env.data["action"] == "app.forget" {
+            self.forgot = None;
         }
         if ev.env.kind == "jobs" && matches!(self.update, Some(Step::Ready(_) | Step::Tried(_))) {
             if !jobs_busy(&ev.env.data) && self.at_rest() {
@@ -627,17 +722,38 @@ impl App {
         }
         match (was, self.running()) {
             (false, true) => self.after = None,
-            (true, false) => self.ended(),
+            (true, false) => self.ended(&ev),
             _ => {}
         }
     }
 
-    fn ended(&mut self) {
-        self.stopping = false;
+    fn ended(&mut self, ev: &Event) {
+        let stopped = std::mem::take(&mut self.stopping);
         self.retry = None;
         self.unask();
         let Some(span) = self.log.spans().last() else { return };
         let Some(end) = span.end else { return };
+        // A turn that began without somebody here is told of too: it can be what came of a
+        // command that was left running. One that was only a command is not a turn.
+        let news = match end.how {
+            How::Done => {
+                let answer = self.log.rows[span.from..].iter().rev().find_map(|row| match row {
+                    Row::Content { text, .. } if !text.trim().is_empty() => Some(text.clone()),
+                    _ => None,
+                });
+                Some(Notice::Done(answer.unwrap_or_default()))
+            }
+            How::Failed => {
+                // A worker that is gone says why at length, and leaves what the last trouble was.
+                let short = Some(&self.log.trouble).filter(|why| !why.is_empty() && ev.env.kind == "token").cloned();
+                let whole = || ev.payload.error.clone().unwrap_or_else(|| ev.token_text());
+                Some(Notice::Failed(short.unwrap_or_else(|| whole().lines().next().unwrap_or("").to_string())))
+            }
+            _ => None,
+        };
+        if end.how != How::Command {
+            self.notices.ended(news.filter(|_| !stopped), Instant::now());
+        }
         self.after = match end.how {
             How::Done => {
                 let tools = steps::turns_from(&self.log, span.from).first().map_or(0, |t| t.tools);
@@ -656,14 +772,14 @@ impl App {
 
     /// Take a question down without an answer: what asked it is gone.
     fn unask(&mut self) {
-        if self.prompt.take().is_some() | self.pending.take().is_some() {
-            self.mark.push(answered().to_string());
-        }
+        (self.prompt, self.pending) = (None, None);
+        self.notices.unasked();
     }
 
     /// Everything that was about the chat being left. The message stays.
     fn leave(&mut self) {
         self.unask();
+        self.notices.clear();
         self.log = Transcript::default();
         self.chat = Chat::default();
         self.open.clear();
@@ -706,6 +822,21 @@ impl App {
         self.pictures.busy() || self.sess.as_ref().is_some_and(Session::expecting)
     }
 
+    /// Whether a turn runs, or something that was sent has not been read or run yet.
+    fn unfinished(&self) -> bool {
+        self.running() || !self.log.waiting().is_empty()
+    }
+
+    /// The terminal says that it is the window somebody is in, or no longer.
+    pub fn focus(&mut self, here: bool) {
+        if here {
+            self.notices.back(&self.recent.notify);
+            self.voice.iter_mut().for_each(Voice::claim);
+        } else {
+            self.notices.left();
+        }
+    }
+
     /// The pictures in the message being written.
     fn attached(&self) -> Vec<Shown> {
         self.draft.images().map(|(_, image)| image).collect()
@@ -716,6 +847,172 @@ impl App {
         picture::beside(self.draft.images(), self.draft.caret())
     }
 
+    /// The window there is a picture of here. A file on another computer is not one.
+    pub fn watched(&self) -> Option<&Screen> {
+        self.log.watched().filter(|_| self.pictures.on() && self.host.is_none())
+    }
+
+    /// The next size for the window being watched, which stays for as long as Clovi runs.
+    fn resize(&mut self) {
+        if self.watched().is_none() {
+            return match (self.log.watched(), &self.host) {
+                (None, _) => self.flash("There is no window to watch now"),
+                (_, Some(host)) => self.flash(format!("The window is on {}, so it cannot be shown here", host.name)),
+                _ => self.flash("This terminal cannot show pictures"),
+            };
+        }
+        self.size = self.size.next();
+        if self.size == Size::Hidden {
+            // It is the only thing that says how to get the picture back, so there is time to read it.
+            let word = match self.key_of(Action::Watch) {
+                Some(key) => format!("Live preview hidden, {key} brings it back"),
+                None => "Live preview hidden".into(),
+            };
+            self.flash = Some((word, Instant::now() + HIDDEN_FOR));
+        } else {
+            self.flash = None;
+        }
+    }
+
+    // ---- talking
+
+    /// Start listening, where that was left on.
+    pub fn wake_voice(&mut self) {
+        if self.recent.voice && self.mute().is_none() {
+            self.start_voice(false);
+        }
+    }
+
+    /// Why this chat cannot be talked to, if it cannot.
+    fn mute(&self) -> Option<&'static str> {
+        if !cfg!(target_os = "macos") {
+            Some("Voice works only on a Mac.")
+        } else if self.host.is_some() || self.sess.is_none() {
+            Some("Voice works only for a chat on this computer.")
+        } else {
+            None
+        }
+    }
+
+    fn start_voice(&mut self, asked: bool) {
+        match cuacode::worker::worker_path() {
+            Ok(main) => self.voice = Some(Voice::start(main.with_file_name(voice::BUILD), cuacode::state_root(), asked)),
+            Err(why) => self.say(why),
+        }
+    }
+
+    /// `/voice`: on, or off again.
+    fn turn_voice(&mut self) {
+        if self.voice.take().is_some() {
+            self.keep_voice(false);
+            self.flash("Voice is off");
+        } else if let Some(why) = self.mute() {
+            self.say(why);
+        } else {
+            self.start_voice(true);
+        }
+    }
+
+    fn keep_voice(&mut self, on: bool) {
+        if let Err(why) = self.recent.talk(on) {
+            self.say(format!("This is not kept for the next time: {why}."));
+        }
+    }
+
+    /// Whether somebody is talking now.
+    pub fn talking(&self) -> bool {
+        self.voice.as_ref().is_some_and(|v| v.words.is_some())
+    }
+
+    /// What the message's box says about voice: the words so far, or that it is about to start.
+    pub fn hearing(&self) -> Option<&str> {
+        let voice = self.voice.as_ref()?;
+        match voice.words.as_deref() {
+            Some("") => Some("Listening"),
+            None if voice.asked && !voice.ready => Some("Starting voice"),
+            words => words,
+        }
+    }
+
+    /// Take in what the helper has heard. Whether to draw.
+    fn listen(&mut self) -> bool {
+        let heard = self.voice.as_mut().map(Voice::hear).unwrap_or_default();
+        let drew = !heard.is_empty();
+        for one in heard {
+            match one {
+                // Kept only once it has worked, or every start would say why it does not.
+                Heard::Ready if self.voice.as_ref().is_some_and(|v| v.asked) => {
+                    self.keep_voice(true);
+                    self.log.note("Voice is on. Hold the right option key, talk, and let go.", Mood::Good);
+                }
+                Heard::Said(said, send) => self.said(&said, send),
+                Heard::Broke(why) => {
+                    // Turning it on by hand did not work, so it is off, also where it was left
+                    // on from before. That would say this at every start, for good.
+                    let failed = self.voice.take().is_some_and(|v| v.asked && !v.ready);
+                    if failed && self.recent.voice {
+                        self.keep_voice(false);
+                    }
+                    self.say(why);
+                }
+                Heard::Listening => {
+                    let open = self.prompt.as_ref().map(|ask| ask.id.clone());
+                    self.voice.iter_mut().for_each(|v| v.about.clone_from(&open));
+                }
+                Heard::Ready | Heard::Words(_) | Heard::Dropped => {}
+            }
+        }
+        if self.voice.as_ref().is_some_and(|v| v.ready) {
+            let folder = self.folder();
+            self.voice.iter_mut().for_each(|v| v.names_in(folder.clone()));
+        }
+        drew
+    }
+
+    /// Do what was said.
+    fn said(&mut self, said: &str, send: bool) {
+        // Something to answer that is not on the screen yet has not been seen either.
+        let busy = !self.draft.is_empty() || self.menu.is_some() || self.opened.is_some() || self.pending.is_some();
+        let newer = self.prompt.as_ref().map(|ask| &ask.id) != self.voice.as_ref().and_then(|v| v.about.as_ref());
+        let does = voice::decide(said, send, &voice::Now { ask: self.prompt.as_ref(), newer, running: self.running(), busy });
+        match (&does, &mut self.prompt) {
+            (Do::Pick(_) | Do::Answer | Do::Refuse, Some(ask)) => {
+                if let Some(body) = voice::answer(ask, &does, said) {
+                    self.answer(body);
+                }
+                return;
+            }
+            (Do::Stop, _) => return self.stop(),
+            (Do::Send, _) => {
+                self.draft.set(&voice::plain(said));
+                return self.send_as(true);
+            }
+            (Do::Leave, _) => {}
+            _ => {
+                self.draft.add(&voice::plain(said));
+                self.follow_word();
+            }
+        }
+        if !send {
+            return;
+        }
+        // They can be in another app, where the pill is all they see.
+        self.voice.iter().for_each(|v| v.show(match &self.prompt {
+            Some(ask) if !ask.is_question() => "Approve this one in the chat",
+            Some(_) => "Not sent. There is a question in the chat",
+            None => "Not sent. It is in the message box",
+        }));
+        let why = match &self.prompt {
+            Some(ask) if ask.is_question() => "What you said is in your message. The question is still open.",
+            Some(_) => "Approve this one in the chat. By voice you can only say no.",
+            None => return self.flash("Added to your message, not sent"),
+        };
+        // Said again, it is still the same news.
+        if !matches!(self.log.rows.last(), Some(Row::Notice { head, .. }) if head == why) {
+            self.log.note(why, Mood::Info);
+        }
+    }
+
     /// Whether anything moves by itself.
     pub fn moving(&self) -> bool {
         matches!(self.pill(), Some(Pill::Working | Pill::Stopping | Pill::Needs(_)))
@@ -723,6 +1020,7 @@ impl App {
             || self.menu.as_ref().is_some_and(|m| m.dial)
             || matches!(self.update, Some(Step::Building | Step::Installing | Step::Trying))
             || self.rail.moving
+            || self.live.size().is_some()
             || self.greeting()
             || self.calling().is_some()
             || self.warning().is_some()
@@ -781,6 +1079,11 @@ impl App {
     // ---- sending
 
     fn send(&mut self) {
+        self.send_as(false);
+    }
+
+    /// Send the message, with whether it was spoken.
+    fn send_as(&mut self, voice: bool) {
         if self.draft.is_empty() || self.draft.plain().is_some_and(|t| t.trim().is_empty()) {
             return;
         }
@@ -804,10 +1107,10 @@ impl App {
         self.menu = None;
         self.after = None;
         self.chips.extend(sent.chips);
-        self.log.send(&sent.text, sent.images.iter().map(Shown::from).collect());
+        self.log.send_as(&sent.text, sent.images.iter().map(Shown::from).collect(), voice);
         self.follow();
         let Some(sess) = &mut self.sess else { return };
-        if let Err(e) = sess.chat(&sent.text, &sent.images) {
+        if let Err(e) = sess.chat_as(&sent.text, &sent.images, voice) {
             self.draft.take_back();
             self.log.unsent();
             self.say(e);
@@ -849,6 +1152,7 @@ impl App {
             ("update", _) => self.ask_update(),
             ("restart", _) => self.ask_restart(),
             ("doctor", _) => self.doctor(),
+            ("voice", _) => self.turn_voice(),
             ("context" | "usage", "") if self.sess.is_some() => self.figures(name),
             ("quit", _) => self.quit = true,
             ("new", _) => {
@@ -896,7 +1200,9 @@ impl App {
         let here = match kind {
             Kind::Config => Some(self.settings()),
             Kind::Helpers => Some(menu::helpers(&self.helpers)),
-            Kind::Hours | Kind::Dates => Some(self.recent.ways(kind)),
+            Kind::Apps => Some(menu::apps(&self.apps)),
+            Kind::Clock => Some(self.recent.ways()),
+            Kind::Notify => Some(menu::notify(&self.recent.notify, self.test_in())),
             Kind::Permissions => Some(menu::permissions(&snap.mode)),
             Kind::Efforts => Some(menu::efforts(&menu::choices(&self.commands, "effort"), &snap.effort)),
             Kind::Hosts => Some(menu::hosts(&self.hosts, self.host.as_ref().map(|h| h.name.as_str()))),
@@ -910,6 +1216,11 @@ impl App {
         self.ask_rows();
         if kind == Kind::Config {
             self.act("helper.list", json!({}));
+        }
+        // Again for the list itself, which can be opened long after the settings were. Not from
+        // another computer: nobody is asked about an app there, and each command holds the screen.
+        if matches!(kind, Kind::Config | Kind::Apps) && self.sess.is_some() && self.host.is_none() {
+            self.act("app.list", json!({}));
         }
     }
 
@@ -926,7 +1237,7 @@ impl App {
             _ => String::new(),
         };
         let does = if matches!(self.update, Some(Step::Offered(_))) { "update" } else { "doctor" };
-        menu::config(self.snap(), &self.place_name(), &self.helpers, &About { version: format!("{}{news}", number()), does, style: self.recent.style() })
+        menu::config(self.snap(), &self.place_name(), &self.helpers, &self.apps, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify })
     }
 
     /// Choose who does one of the side jobs: a provider, then one of its models.
@@ -950,8 +1261,9 @@ impl App {
                 (_, Kind::Permissions) => "permissions",
                 (_, Kind::Dirs) => "cwd",
                 (_, Kind::Helpers) => "helpers",
-                (_, Kind::Hours) => "time",
-                (_, Kind::Dates) => "date",
+                (_, Kind::Apps) => "apps",
+                (_, Kind::Clock) => "clock",
+                (_, Kind::Notify) => "notify",
                 _ => "provider",
             };
             self.menu.iter_mut().for_each(|m| m.select(value));
@@ -994,7 +1306,7 @@ impl App {
             // The provider being chosen from, or with no name the one in use.
             Kind::Models => ("model.list", if menu.provider.is_empty() { json!({}) } else { json!({ "name": menu.provider }) }),
             Kind::Sessions => ("session.list", json!({})),
-            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Helpers | Kind::Hours | Kind::Dates => return,
+            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Helpers | Kind::Apps | Kind::Clock | Kind::Notify => return,
         };
         self.act(action, fields);
     }
@@ -1111,15 +1423,33 @@ impl App {
             self.close_menu();
             return;
         }
-        self.recent.used(kind, &value);
-        if matches!(kind, Kind::Hours | Kind::Dates) {
-            // Before the settings are listed again, which say how it is now.
-            if let Err(why) = self.recent.write_as(kind, &value) {
+        if kind == Kind::Apps {
+            if self.took.replace(Instant::now()).is_some_and(|at| at.elapsed() < TWICE) {
+                return;
+            }
+            // The list stays, and the row goes once the worker has done it.
+            let name = menu.chosen().map(|item| item.label.clone()).unwrap_or_default();
+            self.forgot = Some((value.clone(), name));
+            self.act("app.forget", json!({ "id": value }));
+            return;
+        }
+        if matches!(kind, Kind::Clock | Kind::Notify) {
+            // The list stays, for the other things in it.
+            if value == menu::TEST {
+                return self.test_notice();
+            }
+            let kept = if kind == Kind::Clock { self.recent.write_as(&value) } else { self.recent.tell(&value) };
+            if let Err(why) = kept {
                 self.say(format!("This is not kept for the next time: {why}."));
             }
-            // The chats on the empty screen have dates too.
-            self.act("session.list", json!({}));
+            self.relist();
+            if kind == Kind::Clock && self.sess.is_some() {
+                // The chats on the empty screen have dates too.
+                self.act("session.list", json!({}));
+            }
+            return;
         }
+        self.recent.used(kind, &value);
         if kind == Kind::Helpers {
             self.menu = None;
         } else if self.back.is_some() {
@@ -1154,12 +1484,16 @@ impl App {
                 self.draft.finish_word(from, Fill::Chip(chip));
             }
             Kind::Dirs => self.act("session.cwd", json!({ "path": value })),
-            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Hours | Kind::Dates => {}
+            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Apps | Kind::Clock | Kind::Notify => {}
             Kind::Config => {
                 match value.as_str() {
                     "helpers" => self.pick(Kind::Helpers),
-                    "time" => self.pick(Kind::Hours),
-                    "date" => self.pick(Kind::Dates),
+                    "apps" => {
+                        self.took = Some(Instant::now());
+                        self.pick(Kind::Apps);
+                    }
+                    "clock" => self.pick(Kind::Clock),
+                    "notify" => self.pick(Kind::Notify),
                     _ => self.command(&value, ""),
                 }
                 self.back = self.menu.as_ref().map(|_| Kind::Config);
@@ -1171,6 +1505,25 @@ impl App {
                 }
             }
             Kind::Hosts => self.move_to(&value),
+        }
+    }
+
+    /// The seconds until the test one, while it is on its way.
+    fn test_in(&self) -> Option<u64> {
+        let left = self.testing?.saturating_duration_since(Instant::now());
+        Some(left.as_millis().div_ceil(1000).max(1) as u64)
+    }
+
+    /// Send a notification to see whether they come through, whatever the settings are. A
+    /// moment later, since a terminal can keep quiet about the window somebody is in.
+    fn test_notice(&mut self) {
+        // Held down, enter is one.
+        if self.took.replace(Instant::now()).is_some_and(|at| at.elapsed() < TWICE) {
+            return;
+        }
+        if self.testing.is_none() {
+            self.testing = Some(Instant::now() + TEST_IN);
+            self.relist();
         }
     }
 
@@ -1187,7 +1540,12 @@ impl App {
         match App::live(host, self.home.as_deref(), Start::Ask, None) {
             Ok(mut next) => {
                 next.draft = std::mem::take(&mut self.draft);
+                // The terminal is the same one, with what it was given.
+                next.pictures = std::mem::take(&mut self.pictures);
+                next.live = std::mem::take(&mut self.live);
+                next.size = self.size;
                 *self = next;
+                self.wake_voice();
             }
             Err(e) => self.say(format!("Could not start CuaCode on that computer: {e}")),
         }
@@ -1264,6 +1622,7 @@ impl App {
     pub fn key(&mut self, k: KeyEvent) {
         self.since_key = Instant::now();
         self.back_here();
+        self.voice.iter_mut().for_each(Voice::key);
         let gr = altgr(k);
         let action = if gr { None } else { self.keys.action(k.code, k.modifiers) };
         if action == Some(Action::Quit) {
@@ -1274,8 +1633,8 @@ impl App {
         // would hold the chat still for good.
         (self.pressed, self.select) = (None, None);
         // Reading what led to a question is part of answering it.
-        if action == Some(Action::Steps) && self.opened.is_none() {
-            return self.perform(Action::Steps);
+        if let Some(action @ (Action::Steps | Action::Watch)) = action.filter(|_| self.opened.is_none()) {
+            return self.perform(action);
         }
         if let Some(ask) = &mut self.prompt {
             if let Pressed::Answer(body) = ask.key(k) {
@@ -1311,6 +1670,7 @@ impl App {
 
     fn answer(&mut self, body: Value) {
         let Some(ask) = self.prompt.take() else { return };
+        self.notices.answered(&ask.id);
         if let Some(Err(e)) = self.sess.as_mut().map(|s| s.reply(&ask.id, "permission", body)) {
             self.say(e);
         }
@@ -1319,7 +1679,6 @@ impl App {
         if ask.is_question() {
             self.log.note(format!("{} {}", ask.question, ask.answer()).trim(), Mood::Info);
         }
-        self.mark.push(answered().to_string());
     }
 
     fn panel_key(&mut self, k: KeyEvent) {
@@ -1436,6 +1795,7 @@ impl App {
                     self.say(e);
                 }
             }
+            Action::Watch => self.resize(),
             Action::Host => self.pick(Kind::Hosts),
             Action::Detach => self.detach(),
             Action::Quit => self.leave_or_clear(),
@@ -1703,6 +2063,7 @@ impl App {
     fn click(&mut self, hit: Hit, at: Position) {
         match hit {
             Hit::Recall => self.recall(),
+            Hit::Watch => self.resize(),
             Hit::Copy(which) => {
                 let page = |open: &Opened| open.lines.iter().map(Line::to_string).collect::<Vec<_>>().join("\n");
                 let text = match which {
@@ -1813,12 +2174,15 @@ impl App {
         }
     }
 
+    /// The key that does this now, which the reader may have changed.
+    fn key_of(&self, action: Action) -> Option<String> {
+        self.keys.bound.iter().find(|b| b.action == action).and_then(|b| b.chords.first()).map(|c| c.to_string())
+    }
+
     /// What there is to know, on one page: the keys worth knowing, and every command.
     fn help(&self) -> Opened {
         let (bold, text, gray) = (Style::new().fg(theme::bright()).add_modifier(Modifier::BOLD), Style::new().fg(theme::text()), Style::new().fg(theme::gray()));
-        // As they are bound now, which the reader may have changed.
-        let key = |action: Action| self.keys.bound.iter().find(|b| b.action == action).and_then(|b| b.chords.first()).map(|c| c.to_string());
-        let keys = |rows: &[(Action, &str)]| rows.iter().filter_map(|&(a, what)| Some((key(a)?, what.to_string()))).collect::<Vec<_>>();
+        let keys = |rows: &[(Action, &str)]| rows.iter().filter_map(|&(a, what)| Some((self.key_of(a)?, what.to_string()))).collect::<Vec<_>>();
         let plain = |rows: &[(&str, &str)]| rows.iter().map(|&(k, what)| (k.to_string(), what.to_string())).collect::<Vec<_>>();
         let mut writing = plain(&[("@", "add a file or a folder"), ("$", "use a skill"), ("/", "run a command")]);
         writing.extend(keys(&[
@@ -1827,11 +2191,15 @@ impl App {
             (Action::Up, "bring back an older message"),
             (Action::Undo, "undo a deletion"),
         ]));
+        if cfg!(target_os = "macos") {
+            writing.extend(plain(&[("right opt", "hold, talk, let go")]));
+        }
         let chat = keys(&[
             (Action::Stop, "stop, or clear the message"),
             (Action::Quit, "clear the message, then quit"),
             (Action::Steps, "open or close every step"),
             (Action::Background, "move a command to the background"),
+            (Action::Watch, "resize or hide the app it works in"),
             (Action::AskUp, "go to the message before"),
             (Action::PageUp, "scroll up"),
             (Action::Host, "switch to another computer"),
@@ -1988,7 +2356,7 @@ impl App {
     /// Whether restarting now would interrupt nobody.
     fn at_rest(&self) -> bool {
         let busy = self.host.is_none() && (self.running() || self.snap().compacting == "start");
-        !busy && self.prompt.is_none() && self.pending.is_none() && self.log.waiting().is_empty() && self.since_key.elapsed() >= Duration::from_secs(1)
+        !busy && !self.talking() && !self.notices.waiting() && self.prompt.is_none() && self.pending.is_none() && self.log.waiting().is_empty() && self.since_key.elapsed() >= Duration::from_secs(1)
     }
 
     /// Put a version that is ready in place, and leave for it.

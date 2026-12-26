@@ -1,6 +1,7 @@
 from tools._parser.FromProvider import ToolCall
 from handler.agent import providers
 from handler import peers
+from handler.session import store
 
 # What a model is told about the block its own past was turned into. Each line is there for
 # something models did without it: started over, reported on the compaction, or edited a
@@ -53,7 +54,7 @@ def to_messages(records: list[dict], provider: str, vision: bool = None) -> list
         t = rec.get("t")
         if t == "user":
             flush()
-            attached, text = rec.get("images") or [], rec.get("text", "")
+            attached, text = rec.get("images") or [], store.spoken(rec.get("text", ""), rec.get("voice"))
             if msgs and msgs[-1] is compacted and isinstance(compacted["content"], str):
                 # The kept end can start on the person's own message, which then shares
                 # the turn the compacted block is in.

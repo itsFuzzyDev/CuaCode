@@ -1,0 +1,327 @@
+// CuaCode's hands and eyes on a Mac. One JSON object a line on stdin, one a line on stdout:
+//   {"id":1,"op":"act",...}  ->  {"id":1,"ok":{...}} or {"id":1,"error":"..."}
+// and, whenever a person presses something on the pill, {"event":"stop"}.
+// `tools/_mac.py` is the only thing that talks to it.
+import AppKit
+import ApplicationServices
+
+setbuf(stdout, nil)
+signal(SIGPIPE, SIG_IGN)          // a reader that is gone is an error to handle and not the end
+let said = NSLock()
+func say(_ o: [String: Any]) {
+    guard let d = try? JSONSerialization.data(withJSONObject: o) else { return }
+    said.lock(); FileHandle.standardOutput.write(d + Data("\n".utf8)); said.unlock()
+}
+
+final class Worker {
+    /// What the numbers in the last look at each window stand for, and the size of its picture.
+    private var pages: [UInt32: (items: [Item], scale: Double)] = [:]
+    private var file: String?
+    /// The last request that was called off. A stop can come before the request it is for has begun.
+    private let flag = NSLock(); private var off = 0, now = 0
+    var stopped: Bool { flag.lock(); defer { flag.unlock() }; return now <= off }
+    func halt(_ id: Int?) { flag.lock(); off = max(off, id ?? now); flag.unlock() }
+
+    func run(_ c: [String: Any]) throws -> [String: Any] {
+        let op = c["op"] as? String ?? "", id = c["id"] as? Int ?? 0
+        flag.lock(); now = id; flag.unlock()
+        if op == "release" { Awake.end(); Front.shared.working = nil; Live.shared.stop(); Cursor.shared.leave(); DispatchQueue.main.async { Pill.shared.hide() }; pages = [:]; return [:] }
+        if !Private.missing.isEmpty { throw Failure("This macOS does not have \(Private.missing.joined(separator: ", ")), which working in the background needs.") }
+        if op == "screen" { return ["image": Camera.data(try Camera.screen()).base64EncodedString(), "windows": Apps.windows()] }
+        if op == "windows" { return ["windows": Apps.windows()] }
+        guard AXIsProcessTrusted() else { throw Failure(Permission.control) }
+        // Every app is without windows then, and that is not what to say about it.
+        if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true {
+            throw Failure("The Mac is locked, and no app can be used until the person unlocks it. Files and the shell still work.")
+        }
+        file = c["file"] as? String
+        Apps.chat = file ?? ""
+        if stopped { throw Failure("Stopped by the person.") }
+        guard let name = c["app"] as? String, !name.isEmpty else { throw Failure("Say which app.") }
+        if op == "give back" { Apps.giveBack(name); return [:] }
+        if op == "whose" { return try Apps.whose(name, c["window"] as? String) }
+        // Until the turn is over: an app can come forward long after what made it, such as when a
+        // page has loaded.
+        Front.shared.working = name
+        switch op {
+        case "open":
+            try Apps.begin(name, c["open"] as? String, fresh: c["fresh"] as? Bool ?? false)
+            // Its window can be a moment behind the app, and what is in it a moment behind that.
+            let t = try Apps.target(name, window: nil, patience: 10)
+            if stopped { throw Failure("Stopped by the person.") }
+            using(t); Elements.settle(t)
+            return try look(t, c)
+        case "look":
+            let t = try Apps.target(name, window: c["window"] as? String); using(t)
+            return try look(t, c)
+        case "act": return try act(c, name)
+        default: throw Failure("There is no \(op).")
+        }
+    }
+
+    private func using(_ t: Target) {
+        Apps.hold(t)
+        Live.shared.use(t, file: file)
+        if !t.minimized { Cursor.shared.enter(t) }
+        let size = t.frame.size
+        say(["event": "using", "app": t.name, "window": t.title, "w": Int(size.width), "h": Int(size.height)])
+        DispatchQueue.main.async { Pill.shared.show(t.app, shape: size) }
+    }
+
+    // MARK: looking
+
+    private func look(_ t: Target, _ c: [String: Any]) throws -> [String: Any] {
+        Elements.rouse(t)
+        var page = Elements.read(t)
+        let size = t.frame.size, scale = min(1, 1500 / max(size.width, 1))
+        var notes: [String] = []
+        let read = c["read"] as? Bool ?? false
+        if read || !page.drawn.isEmpty, Elements.readPicture(t, scale: scale, all: read, into: &page), !read {
+            notes.append("\(t.name) draws part of this window itself and says nothing about it, so what is called text was read off the picture. What is not a word there is only in the picture: use its place, [x, y].")
+        }
+        // `keep` is for somebody else's eyes: the numbers the model has stay as they are.
+        if c["keep"] as? Bool != true { pages[t.id] = (page.items, scale) }
+        if Private.frontPid() == t.pid, !t.minimized, element(attr(t.root, "AXFocusedWindow")).flatMap(Private.windowID) == t.id {
+            notes.append("The person has this window in front and may be using it right now.")
+        }
+        if page.cut { notes.append("The list was cut because the window has a lot in it.") }
+        if page.below > 0 { notes.append("\(page.below) more are scrolled out of view.") }
+        if t.minimized { notes.append("The window is minimized. Only steps that name an element by its number work.") }
+        var out: [String: Any] = ["app": t.name, "window": t.title, "width": Int(size.width * scale), "height": Int(size.height * scale), "elements": page.lines.joined(separator: "\n")]
+        let asked = c["picture"] as? Bool ?? true
+        if asked {
+            do {
+                if let z = c["zoom"] as? [Double], z.count == 4 {
+                    let part = CGRect(x: z[0] / scale, y: z[1] / scale, width: z[2] / scale, height: z[3] / scale).intersection(CGRect(origin: .zero, size: size))
+                    guard !part.isNull, part.width >= 4, part.height >= 4 else { throw Failure("That part is outside the window, which is \(out["width"]!) by \(out["height"]!).") }
+                    let k = min(4, max(1, 1400 / part.width))
+                    out["image"] = Camera.data(try Camera.take(t.id, size: size, scale: k, part: part)).base64EncodedString()
+                    out["zoomed"] = "This picture is the part from \(Int(part.minX * scale)),\(Int(part.minY * scale)), made \(String(format: "%.2g", k / scale)) times larger. Steps still use the places of the whole window."
+                } else {
+                    out["image"] = Camera.data(try Camera.take(t.id, size: size, scale: scale)).base64EncodedString()
+                }
+                if t.chromium, !drawsHidden(t), t.hidden {
+                    notes.append("This window is covered completely and \(t.name) stops drawing then, so the picture can be out of date. The list is current.")
+                }
+            } catch let e as Failure { notes.append("There is no picture: \(e.say)") }
+        }
+        if !notes.isEmpty { out["notes"] = notes.joined(separator: " ") }
+        return out
+    }
+
+    /// Whether it was started with the words that keep it drawing.
+    private func drawsHidden(_ t: Target) -> Bool {
+        var mib = [CTL_KERN, KERN_PROCARGS2, t.pid], size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return false }
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0 else { return false }
+        return Data(buf[..<size]).range(of: Data("--disable-backgrounding-occluded-windows".utf8)) != nil
+    }
+
+    // MARK: doing
+
+    private func act(_ c: [String: Any], _ name: String) throws -> [String: Any] {
+        var t = try Apps.target(name, window: c["window"] as? String); using(t)
+        guard let steps = c["steps"] as? [[String: Any]], !steps.isEmpty else { throw Failure("There are no steps.") }
+        let had = pages[t.id], start = t, before = shade(t)
+        let hands = Hands(t); var done: [String] = [], wrong: String?
+        var windows = names(t), came: UInt32?
+        /// A window that a step brought up, and not the person: they can open one at any time.
+        func arrived(_ byStep: Bool) -> String? {
+            let now = names(t); defer { windows = now }
+            // Without the agent's own window in the list the person has gone to another desktop,
+            // and every window there would look new.
+            guard byStep, now.contains(where: { $0.0 == t.id }), let new = now.first(where: { n in !windows.contains { $0.0 == n.0 } }) else { return nil }
+            came = new.0
+            return new.1
+        }
+        func front() -> Bool { Private.frontPid() == t.pid && !Apps.allowed(t) }
+        var last = false
+        for (i, s) in steps.enumerated() {
+            if stopped { wrong = "Stopped by the person."; break }
+            let there = front()
+            do { done.append(try step(s, t, hands, had)) } catch let e as Failure { wrong = stopped ? "Stopped by the person." : "Step \(i + 1) did not work: \(e.say)"; break }
+            Live.shared.nudge()
+            last = ["click", "type", "key", "menu", "drag"].contains { s[$0] != nil } && !there && !front()
+            // A window that came up was not in the plan, unless it was the last thing in it.
+            if let title = arrived(last), i + 1 < steps.count {
+                wrong = "Stopped after step \(i + 1), because a window came up: \"\(title)\". The steps after it were not done."; break
+            }
+        }
+        if !stopped { usleep(150_000); Elements.settle(t, patience: 2.5); if came == nil { _ = arrived(last && !front()) } }
+        // Whatever window it ended in is the one to look at.
+        if let came { Apps.adopt(came, from: t) }
+        if !Apps.stays(t) { return ["app": t.name, "did": done, "notes": "The window is closed. app_open gives you another."].merging(wrong.map { ["stopped": $0] } ?? [:]) { a, _ in a } }
+        if let now = try? Apps.target(name, window: nil), now.id != t.id, came != nil || info(t.id) == nil || attr(t.window, "AXRole") == nil { t = now; using(t) }
+        var out: [String: Any]
+        do { out = try look(t, c) } catch let e as Failure { out = ["app": t.name, "notes": e.say] }
+        out["did"] = done
+        // Said, because a click that an app ignored looks the same from here as one it took.
+        if wrong == nil, t.id == start.id, let before, alike(before, shade(t)) {
+            out["notes"] = ["Nothing in the window looks different after this. The steps may not have reached it.", out["notes"] as? String ?? ""].joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        }
+        if let wrong { out["stopped"] = wrong }
+        return out
+    }
+
+    private func shade(_ t: Target) -> [UInt8]? {
+        guard let i = try? Camera.take(t.id, size: t.frame.size, scale: 1), let c = CGContext(data: nil, width: i.width, height: i.height, bitsPerComponent: 8, bytesPerRow: i.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return nil }
+        c.draw(i, in: CGRect(x: 0, y: 0, width: i.width, height: i.height))
+        return c.data.map { Array(UnsafeRawBufferPointer(start: $0, count: i.width * i.height)) }
+    }
+    /// The same but for a caret that blinks, which is a line of a few dozen points.
+    private func alike(_ a: [UInt8], _ b: [UInt8]?) -> Bool {
+        guard let b, a.count == b.count else { return false }
+        var n = 0
+        for i in a.indices where abs(Int(a[i]) - Int(b[i])) > 20 { n += 1; if n > 90 { return false } }
+        return true
+    }
+
+    private func names(_ t: Target) -> [(UInt32, String)] {
+        var out: [(UInt32, String)] = []
+        for w in attr(t.root, "AXWindows") as? [AXUIElement] ?? [] where ordinary(w) {
+            guard let id = Private.windowID(w) else { continue }
+            out.append((id, attr(w, "AXTitle") as? String ?? ""))
+            for k in attr(w, "AXChildren") as? [AXUIElement] ?? [] where attr(k, "AXRole") as? String == "AXSheet" {
+                out.append((Private.windowID(k) ?? id &+ 1, "a sheet"))
+            }
+        }
+        return out
+    }
+
+    private func step(_ s: [String: Any], _ t: Target, _ hands: Hands, _ had: (items: [Item], scale: Double)?) throws -> String {
+        let scale = had?.scale ?? 1
+        func item(_ v: Any?) throws -> Item? {
+            guard let n = v as? Int, !(v is [Any]) else { return nil }
+            guard let had, n >= 1, n <= had.items.count else { throw Failure("There is no [\(n)] in the last look at this window.") }
+            return had.items[n - 1]
+        }
+        func spot(_ v: Any?) throws -> CGPoint? {
+            guard let a = (v as? [Any])?.compactMap({ ($0 as? NSNumber)?.doubleValue }), a.count >= 2 else { return nil }
+            guard had != nil else { throw Failure("This window has not been looked at yet, so there is no picture to have a place in. Look at it first.") }
+            let p = CGPoint(x: a[0] / scale, y: a[1] / scale), z = t.frame.size
+            guard p.x >= 0, p.y >= 0, p.x < z.width, p.y < z.height else { throw Failure("\(Int(a[0])),\(Int(a[1])) is outside the window, which is \(Int(z.width * scale)) by \(Int(z.height * scale)).") }
+            return p
+        }
+        /// The cursor gets there first, and then it is done.
+        func show(_ p: CGPoint, pressed: Bool) {
+            Live.shared.nudge()
+            usleep(UInt32(Cursor.shared.go(p, in: t) * 1_000_000))
+            if pressed { Cursor.shared.press() }
+        }
+        func called(_ i: Item) -> String { i.label.isEmpty ? "the \(i.role.replacingOccurrences(of: "AX", with: "").lowercased())" : "\"\(i.label.prefix(60))\"" }
+
+        if let what = s["click"] {
+            let button = s["button"] as? String ?? "left", count = s["count"] as? Int ?? 1
+            var flags: CGEventFlags = []
+            for h in s["holding"] as? [String] ?? [] {
+                switch h { case "cmd": flags.insert(.maskCommand); case "shift": flags.insert(.maskShift); case "option": flags.insert(.maskAlternate); case "ctrl": flags.insert(.maskControl)
+                default: throw Failure("\(h) cannot be held. It is cmd, shift, option or ctrl.") }
+            }
+            if let i = try item(what) {
+                if let p = try? hands.place(of: i) { show(p, pressed: true) }
+                _ = try hands.click(i, button: button, count: count, flags: flags)
+                return "clicked \(called(i))"
+            }
+            guard let p = try spot(what) else { throw Failure("click takes the number of an element, or [x, y].") }
+            show(p, pressed: true)
+            try hands.click(p, button: button, count: count, flags: flags)
+            return "clicked at \(Int(p.x * scale)),\(Int(p.y * scale))"
+        }
+        if let text = s["type"] as? String {
+            var field: AXUIElement?
+            if let i = try item(s["into"]) {
+                let p = try hands.place(of: i); show(p, pressed: true)
+                try hands.click(p); usleep(80_000); field = i.element
+                if s["replace"] as? Bool == true { try hands.press("cmd+a"); try hands.press("delete") }
+            } else if let p = try spot(s["into"]) { show(p, pressed: true); try hands.click(p); usleep(80_000) }
+            let seen = try hands.type(text, into: field)
+            if seen == false { throw Failure("the text is not in the field afterwards. It may not have had the keyboard.") }
+            return "typed \(text.count) characters" + (seen == nil ? ", which the app does not confirm" : "")
+        }
+        if let k = s["key"] as? String {
+            let n = max(1, min(50, s["count"] as? Int ?? 1))
+            for _ in 0..<n where !stopped { try hands.press(k) }
+            return "pressed \(k)" + (n > 1 ? " \(n) times" : "")
+        }
+        if let m = s["menu"] as? String {
+            let path = m.split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard path.count > 1 else { throw Failure("menu takes a path, such as \"File > Save\".") }
+            try hands.choose(try Elements.menu(t, path: path))
+            return "chose \(m)"
+        }
+        if let v = s["scroll"] {
+            if let i = try item(v) {
+                guard let e = i.element, AXUIElementPerformAction(e, "AXScrollToVisible" as CFString) == .success else { throw Failure("\(called(i)) cannot be scrolled to. Scroll by an amount instead.") }
+                usleep(250_000); return "scrolled to \(called(i))"
+            }
+            guard let d = (v as? [Any])?.compactMap({ ($0 as? NSNumber)?.doubleValue }), d.count == 2 else { throw Failure("scroll takes [right, down] in pixels, or the number of an element to bring into view.") }
+            let z = t.frame.size
+            let p = try item(s["at"]).map { try hands.place(of: $0) } ?? (try spot(s["at"])) ?? CGPoint(x: z.width / 2, y: z.height / 2)
+            show(p, pressed: false)
+            try hands.scroll(p, dx: d[0] / scale, dy: d[1] / scale)
+            return "scrolled \(Int(d[0])),\(Int(d[1]))"
+        }
+        if let d = s["drag"] as? [Any], d.count == 2 {
+            func end(_ v: Any) throws -> CGPoint {
+                if let i = try item(v) { return try hands.place(of: i) }
+                guard let p = try spot(v) else { throw Failure("drag takes two ends, and each is the number of an element or [x, y].") }
+                return p
+            }
+            let a = try end(d[0]), b = try end(d[1])
+            show(a, pressed: true)
+            try hands.drag(a, b) { Cursor.shared.go(b, in: t, lasting: $0) }
+            return "dragged"
+        }
+        if let ms = (s["wait"] as? NSNumber)?.doubleValue {
+            let end = Date().addingTimeInterval(min(ms, 10_000) / 1000)
+            while Date() < end, !stopped { usleep(20_000) }
+            return "waited"
+        }
+        for (key, there) in [("until", true), ("until_gone", false)] {
+            guard let words = s[key] as? String, !words.isEmpty else { continue }
+            let most = min(60, max(0.5, (s["seconds"] as? NSNumber)?.doubleValue ?? 10)), end = Date().addingTimeInterval(most)
+            while !stopped {
+                Elements.rouse(t)
+                var page = Elements.read(t)
+                if !page.drawn.isEmpty { _ = Elements.readPicture(t, scale: 1, all: false, into: &page) }
+                if (t.title + "\n" + page.words).localizedCaseInsensitiveContains(words) == there { return there ? "saw \"\(words)\"" : "\"\(words)\" is gone" }
+                guard Date() < end else { throw Failure("\"\(words)\" was \(there ? "not there" : "still there") after \(Int(most)) seconds.") }
+                usleep(150_000)
+            }
+            return "stopped waiting"
+        }
+        throw Failure("a step has one of click, type, key, menu, scroll, drag, wait, until or until_gone. This one has \(s.keys.sorted().joined(separator: ", ")).")
+    }
+}
+
+let worker = Worker()
+func stopping() -> Bool { worker.stopped }
+let jobs = DispatchQueue(label: "jobs")
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+_ = Hands.layout
+Front.shared.watch()
+Reader.shared.start()
+Pill.shared.onStop = { worker.halt(nil); say(["event": "stop"]) }
+Pill.shared.onChat = {
+    guard let url = NSRunningApplication(processIdentifier: Apps.host)?.bundleURL else { return }
+    let c = NSWorkspace.OpenConfiguration(); c.activates = true
+    NSWorkspace.shared.openApplication(at: url, configuration: c)
+}
+Thread {
+    while let line = readLine() {
+        guard let c = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+        // Read here and not in turn: it is for the one that is running.
+        if c["op"] as? String == "halt" { worker.halt(c["id"] as? Int); continue }
+        jobs.async {
+            let id = c["id"] ?? 0
+            do { say(["id": id, "ok": try worker.run(c)]) }
+            catch let e as Failure { say(["id": id, "error": e.say]) }
+            catch { say(["id": id, "error": error.localizedDescription]) }
+        }
+    }
+    Awake.end()
+    exit(0)          // whoever started this is gone, and the pill goes with it
+}.start()
+app.run()

@@ -15,6 +15,10 @@ The mockups are written out in `docs/clovi-plan.md`.
    work starts or ends. What is being done is on the left. The figures are on the right,
    the time last, so that none of them moves another. That is on trial. `CLOVI_PILL=box` gives it a box of its own again,
    where the window has room for one.
+   There are two exceptions. The window the agent works in is one. It is over the message while the agent
+   is in it. The pill says which app that is when there is no call or named thought to say, for
+   a terminal that draws no pictures. The words somebody is saying are the other one: they
+   are in the message's box, in gray, after what is typed there.
 2. **Work is one line, called what it was for.** `Reading the news articles   10
    commands, thought for 7s`. The name is from the worker's small model and comes a moment
    late; without one the line says what was done. A long thought has one while it goes on,
@@ -29,8 +33,8 @@ The mockups are written out in `docs/clovi-plan.md`.
    border, over what is being worked on, waits for you, or just ended. It changes colours
    and never characters or places, and what is over is still. Anything new that moves is
    in `App::moving`, or it stops halfway.
-5. **Borders are for the message, the pill, a panel that needs an answer and the
-   preview beside the rail.** Lists, help and settings have none.
+5. **Borders are for the message, the pill, a panel that needs an answer, the preview
+   beside the rail and a picture.** Lists, help and settings have none.
 6. **Nothing is made up.** A time, a count or an ending the worker did not send is left
    out. An estimate has a `~`.
 7. **Nothing that was typed is lost.** Not to a resize, a panel, an update or a failed
@@ -61,6 +65,12 @@ The mockups are written out in `docs/clovi-plan.md`.
 - `rail.rs` - the marks beside the chat, in pixels where the terminal shows pictures
   (`icons::Strips`) and in characters elsewhere. Look at both.
   A mark is longest for the message being read, less so for the others on the screen.
+- `watch.rs` - the window the agent works in: how large it is, and when there is room. Its
+  height is from the size of the terminal alone, so that nothing typed, opened or changed in
+  that window moves the chat.
+- `notify.rs` - notifications: when one is sent, what it says and how it gets on the screen.
+- `voice.rs` - talking to the chat: the helper that listens, and what is done with what it
+  heard. `decide` is all of the rules and touches nothing.
 - `pill.rs`, `copy.rs`, `icons.rs`, `theme.rs`, `keys.rs` - one each.
 - `when.rs` - the time of day a turn ended, on this machine's clock, with its date once
   that is another day or eight hours ago.
@@ -78,7 +88,67 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
   is kept back here. Up with nothing typed, or a press on it, takes the newest one back.
 - **A notice says what kind of news it is**: a green tick for something done, a blue dot
   for something to know, an amber mark for something that did not work. None of them is gray.
+- **The apps it can use for longer than one chat are the worker's list** (`app.list`). `/settings`
+  has a row for it, and enter on an app in it takes that one back. A worker with no such list
+  answers with an error, which is not shown: the row is left out. It is not asked for from another
+  computer, where nobody is asked about an app and each command holds the screen for a second.
+  Enter held down there, or a double click, takes one back and not the next one too.
 - **The keys file is `~/.cuacode/clovi-keys.json`**, not quik's.
+
+- **The marks of `needs_you()` and `answered()` are not written here.** Some terminals show them
+  as text. quik and fastrs still write them.
+- **A setting with several parts is one row and one list.** "Date & time" and "Notifications"
+  open a list that stays when something in it is chosen, and esc goes back to the settings.
+  In `clovi.json` each part has its own name: `time`, `date`, `notify_done`, `notify_needs`
+  and `notify_words`.
+
+## Notifications
+
+For somebody who is in another app while the agent works. `notify.rs` has the rules and tests
+for each. `App` tells it what happened, and `main.rs` sends what comes out between two frames.
+
+- **Done** is a turn that ended by itself, well or not, once nothing that was sent is still
+  waiting. A turn that was stopped, a command and a chat that is read back are not told. A turn
+  that began without the person is: it is how a command left running says what came of it.
+- **Needs you** is a question or a permission, one for each.
+- Each waits a second first. An answer, or a turn that goes on by itself, takes it back, and so
+  does the person coming back unless the setting is "always".
+- Away is what the terminal says with its focus reports. Until it says something the person is
+  here. tmux only passes those on with `set -g focus-events on`.
+- **The words come from a model and from web pages.** `Note::new` is the only way to make one
+  and takes every control character out. The script for the Mac never has them in it. A
+  permission says the name of the tool and nothing of what it was given.
+- With "Show what it says" off, the name of the chat is left out too.
+- `notify::way` picks how, from the environment. Over ssh there is none unless the terminal
+  shows it itself, because the Mac it runs on is not the one the person is at.
+- No test may show one. `App` only puts it in `notices.out`, and only `main.rs` calls
+  `notify::send`.
+
+## Voice
+
+`/voice` turns it on and off, on a Mac and for a chat on this computer. It is kept as
+`voice` in `clovi.json`, once it has worked. Hold the right option key, talk, and let go.
+It works from any app.
+
+- The listening is done by a program of its own, `native/mac/voice`. Clovi runs its
+  `build.sh`, starts what that names and reads one JSON object a line from it: `ready`,
+  `listening`, `words`, `said`, `dropped` and `error`. It ends when its stdin closes, so
+  nothing else has to end it. One that ended is not started again until somebody asks.
+  Where it was left on and fails at a start, `/voice` tries once more, and is off if that
+  fails too.
+- `voice-chat` in the state directory has the pid of the chat last used, which is the one
+  that is talked to. It is written when voice starts, when the terminal gets the focus and
+  at a key.
+- **Speech never allows a tool.** A lone no refuses it. A yes does nothing, because it can be
+  misheard and what it would allow may not have been seen. An answer to a question goes to the
+  worker with `voice`, picked or in words, so that it can tell.
+- **Words are only words.** A `/` at the start and a word that starts with `$` or `@` are put
+  in quotes, so none of them runs a command or loads a skill. The way a message is sent stays
+  the same for all of them.
+- Words are sent only when nothing is typed and nothing is open. Otherwise they are added to
+  the message and wait there.
+- `/restart` tries the next version with a copy of the settings, out of sight. Voice is
+  started by the loop in `main.rs` and not by `App::live`, so that it does not listen too.
 
 ## The updater
 
@@ -92,6 +162,9 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
 
     cargo test -p cuacode-clovi
     ./run.sh clovi --frame 100x40 --fixture rust/fixtures/replay.jsonl
+
+`fixtures/watch.jsonl` is written by hand, for a turn that is working in an app. Its picture
+is `/tmp/cuacode-watch/screen.jpg`, and any JPEG moved there is shown.
 
 `--frame` prints one frame and needs no terminal. Icons need a terminal that speaks the
 kitty graphics protocol, and every other one gets characters instead: look at both.

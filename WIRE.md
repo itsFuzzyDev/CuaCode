@@ -124,7 +124,8 @@ running.
 
 ## A turn
 
-Send `chat`. What comes back, in this order:
+Send `chat`. With `"voice": true` in its data the words were spoken, and the model is
+told so by a `[voice]` in front of them. A typed `answer` to a question can carry it too. What comes back, in this order:
 
 1. `status` — `{"type":"chat_received","status":"..."}` for a `chat` that is
    about to generate. A `/command` that answered the whole message instead gets
@@ -140,7 +141,7 @@ Send `chat`. What comes back, in this order:
      `sections` and how many of them `failed` to be summarized, `before` and `after`
      (records), the `note` the model goes on from, and `stale` when that note is an old one.
    - `{"state":"user"}` — only on a replay, never on a live turn: the client
-     drew the user's own line when it sent it. `mid` is set on one that was sent
+     drew the user's own line when it sent it. `voice` is set on one that was sent with it. `mid` is set on one that was sent
      while the turn before it was still running.
    - `{"state":"turn_end"}` — only on a replay, after each turn: `secs`, `tokens`
      and `how` (`done`, `cancelled`, `error`, `max_rounds`, `deadline`). `how` is empty for a
@@ -199,6 +200,23 @@ on the account.
 
 A `notice` has a `tone` when it is news: `good` for something done, `warn` for something that
 did not work or was left out. Without one it is neither.
+
+### The window the agent is using
+
+On a Mac a turn that uses an app says so, whenever the app or the window changes:
+
+```json
+{"type":"status","data":{"state":"screen","on":true,"app":"Safari","window":"Start Page",
+ "w":1200,"h":697,"file":"/Users/me/.cuacode/sessions/20261106-103000-ab12/screen.jpg"}}
+{"type":"status","data":{"state":"screen","on":false}}
+```
+
+`file` is a picture of that window with the agent's cursor in it, at most 1000 pixels wide. It
+is replaced, by a rename, up to five times a second while something is happening, so a reader
+looks at when it changed and reads it again. It can be missing at first and is gone after `on`
+is false. `w` and `h` are the window's own size. A turn that ends, or a worker that dies, means
+the same as `on: false`. None of this is stored or replayed, and a frontend that shows no
+picture can ignore it.
 
 ### A `chat` sent while a turn is running
 
@@ -294,6 +312,15 @@ box has no person attached by definition, and a gate there is a hang.
 
 Exit codes: `0` for `stop` or stdin closing, `2` for the removed
 `--detach <file>` flag.
+
+### Apps on a Mac
+
+Before the agent uses a window the person has open it asks, as a question like any other. An
+answer for longer than the chat is kept by the worker. `app.list` answers with
+`{"state":"apps","apps":[{"id":"org.mozilla.firefox","name":"Firefox","left":"5 hours left"}]}`,
+and `app.forget` with an `id` takes one back and answers the same. Both answer while a turn
+runs, and are an error anywhere but on a Mac. An answer to a question that was given out loud
+has `"voice": true`, whether it was picked or in words, and never lasts longer than the chat.
 
 ## What the wire does not carry
 

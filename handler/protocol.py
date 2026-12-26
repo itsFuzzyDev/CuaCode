@@ -201,8 +201,12 @@ class IPC:
             d = e.data or {}
             text = d.get("text") or ""
             images = [a for a in (d.get("images") or []) if isinstance(a, dict) and a.get("b64")]
-            if text.strip() or images: out.append({"text": text, "images": images})
+            if text.strip() or images: out.append({"text": text, "images": images, **({"voice": True} if d.get("voice") else {})})
         return out
+
+    def stop(self):
+        """What a cancel from the frontend does, for a Stop that is somewhere else on the screen."""
+        self._cancel.set()
 
     def cancelled(self) -> bool:
         """True once a cancel has arrived for the run in flight, or the frontend is gone.

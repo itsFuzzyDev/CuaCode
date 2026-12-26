@@ -7,6 +7,7 @@ pub mod ink;
 pub mod input;
 pub mod keys;
 pub mod launch;
+pub mod live;
 pub mod markdown;
 pub mod page;
 pub mod picture;

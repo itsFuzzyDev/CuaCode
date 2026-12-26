@@ -20,13 +20,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use crate::app::{App, Hit, Place, REST, SPIN_EVERY, number};
-use crate::chat::{Look, Part};
+use crate::chat::{Look, Part, last_words};
 use crate::icons;
 use crate::menu::{EFFORTS, Item, Kind, Menu, ROWS, Slot};
 use crate::update::Step;
 use crate::pill::{self, Pill, dots};
 use crate::rail;
 use crate::theme;
+use crate::watch::{self, Size};
 
 /// The columns the rail and the air beside it take. Always kept free, so the text does
 /// not wrap differently once there is a first message.
@@ -86,6 +87,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let caret = frame(buf, area, &fit, app);
         let pictures = app.pictures.notice(buf);
         app.strips.out.extend(pictures);
+        if app.watched().is_none() || app.size == Size::Hidden {
+            app.strips.out.extend(app.live.stop());
+        }
         caret
     };
     if let Some(at) = caret {
@@ -97,6 +101,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 /// left. Returns where the caret goes.
 fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Position> {
     if area.width < 12 || area.height < 4 {
+        app.live.watch(None);
         return None;
     }
     let across = fit.across;
@@ -110,7 +115,10 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         *below -= height;
         Rect { y: *below, height, ..across }
     };
-    let message = take(&mut below, shown as u16 + 3);
+    // What is heard goes after what is typed, and under it where that leaves too little room.
+    let left = app.draft_width.saturating_sub(columns_of(app, rows[rows.len() - 1]));
+    let under = app.hearing().is_some() && !app.draft.is_empty() && (rows.len() > shown || left < HEARD);
+    let message = take(&mut below, shown as u16 + 3 + u16::from(under));
     let pill_at = (!fit.edge && app.pill().is_some()).then(|| take(&mut below, 3));
     let top = if fit.header { 2 + air } else { 0 };
     let waiting = steps::waiting(&app.log);
@@ -127,11 +135,12 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         None
     };
     let list = app.menu.as_mut().filter(|_| panel.is_none()).map(|m| {
-        // A list of models has headings, and room under it for the effort. The settings are
-        // seen whole where they can be.
+        // A list of models has headings, and room under it for the effort. The settings and
+        // the ways to write a time are seen whole where they can be.
         let most = match m.kind {
             Kind::Models => 14.min(room.saturating_sub(7)).max(ROWS),
-            Kind::Config => 10.min(room.saturating_sub(5)).max(ROWS),
+            Kind::Config => 11.min(room.saturating_sub(5)).max(ROWS),
+            Kind::Clock => 12.min(room.saturating_sub(5)).max(ROWS),
             _ => ROWS,
         };
         let rows = m.slots().len().clamp(1, most);
@@ -155,6 +164,10 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         m.fit(if m.dial { rows } else { height.saturating_sub(extra) });
         (take(&mut below, height as u16), extra)
     });
+
+    // The window being watched is over all that. What opens under it comes first, and it is
+    // left out for as long as there is no room for both.
+    let watching = watch::rows(app, area, across.width, below.saturating_sub(top)).map(|rows| take(&mut below, rows));
 
     // The last line of the chat keeps clear of whatever is under it. The row between is where
     // a word like `Copied` goes, so that it is never over the text.
@@ -186,6 +199,9 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         app.pictures.float(buf, Rect { width: across.width, ..chat }, &image, app.hover);
     }
     app.pictures.large(buf, Rect { width: across.width, ..chat });
+    if let Some(at) = watching {
+        watch::draw(buf, at, app);
+    }
     if let Some((at, panel)) = &panel {
         panel.draw(buf, *at, &mut app.hits);
     }
@@ -197,7 +213,11 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     }
     let caret = composer(buf, message, fit, app, &rows, shown);
     if let Some(at) = pill_at.or((fit.edge && message.height >= 4).then_some(message)) {
-        pill_row(buf, at, fit, app);
+        let words = pill_row(buf, at, fit, app);
+        // Once the picture is hidden this is what the mouse has left to bring it back with.
+        if app.watched().is_some() && app.pill() == Some(Pill::Working) {
+            app.hits.extend(words.map(|on| (on, Hit::Watch)));
+        }
     }
     caret
 }
@@ -399,8 +419,11 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
                 Part::Middle => buf.set_style(Rect { x, width: wide, ..rect }, Style::new().bg(on.colour)),
             }
             let tag = columns(&on.tag);
-            if tag > 0 && drawn.line.width() + tag + 5 + (icons::copy_width() as usize) < area.width as usize {
-                put(buf, x + wide - tag as u16 - PAD - icons::copy_width() - 1, y, &on.tag, theme::faint());
+            // The button that copies is after it, and a message has none.
+            let (button, ink) = if matches!(app.log.rows.get(drawn.row), Some(Row::User { .. })) { (0, theme::gray()) } else { (icons::copy_width() + 1, theme::faint()) };
+            let edge = (tag as u16 + PAD + button).min(wide);
+            if tag > 0 && drawn.line.width() as u16 + 2 <= on.from as u16 + wide - edge {
+                put(buf, x + wide - edge, y, &on.tag, ink);
             }
         }
         buf.set_line(area.x, y, &drawn.line, area.width);
@@ -567,7 +590,7 @@ fn preview(buf: &mut Buffer, chat: Rect, right: u16, mark: u16, (from, until): (
     let width = PREVIEW.min(right.saturating_sub(chat.x));
     let ask = app.railed.filter(|&(_, ask)| (from..until).contains(&ask)).map_or(from, |(_, ask)| ask);
     let row = app.chat.asks[ask].0;
-    let Row::User { text, images } = &app.log.rows[row] else { return };
+    let Row::User { text, images, .. } = &app.log.rows[row] else { return };
     let inner = (width as usize).saturating_sub(4);
     let asked = if text.is_empty() { cuacode::attach::names(images).join(" ") } else { text.clone() };
     let mut lines = head(&asked, inner, 2, theme::bright());
@@ -805,9 +828,15 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
             let across = "─".repeat(at.width as usize);
             put(buf, at.x, at.y, &across, theme::line());
             rows.y += 3;
-            let choose = if menu.sets() { KEYS } else { "enter to choose" };
+            let choose = match menu.kind {
+                Kind::Apps if menu.len() == 0 => String::new(),
+                Kind::Apps => "enter to take it back, ".into(),
+                Kind::Notify => "enter to change, ".into(),
+                _ if menu.sets() => format!("{KEYS}, "),
+                _ => "enter to choose, ".into(),
+            };
             let search = if menu.len() > menu.rows { ", type to search" } else { "" };
-            put(buf, edge, at.bottom() - 1, &dots(&format!("{choose}, esc to close{search}"), room), theme::gray());
+            put(buf, edge, at.bottom() - 1, &dots(&format!("{choose}esc to close{search}"), room), theme::gray());
             if menu.tuned {
                 effort_row(buf, edge, at.bottom() - 3, room, menu);
             }
@@ -829,6 +858,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     if menu.shown.is_empty() {
         let said = match (menu.ready, menu.error.as_str()) {
             (_, why) if !why.is_empty() => why,
+            (true, _) if menu.kind == Kind::Apps && menu.len() == 0 => "No app is allowed for longer than one chat.",
             (true, _) => "No matches",
             (false, _) => "Loading...",
         };
@@ -843,7 +873,9 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     let named = |i: &Item| if menu.typed.is_empty() { i.label.clone() } else { i.shown() };
     // One width for the first column however far the list is scrolled.
     let widest = all().map(|i| columns(&named(i)) + if i.now { 2 } else { 0 }).max().unwrap_or(0);
-    let hints = !names_only && all().any(|i| !i.hint.is_empty());
+    // How long an app is still allowed is short, and is what that list is for. So is how
+    // each kind of notification is set.
+    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify)) && all().any(|i| !i.hint.is_empty());
     let most = room.saturating_sub((text - edge) as usize + mark);
     let first = if hints { widest.min(most * 3 / 5) } else { most };
     let hint = text + (mark + first) as u16 + 3;
@@ -1012,8 +1044,9 @@ fn meter(buf: &mut Buffer, x: u16, y: u16, level: &str) {
 
 // ---- the pill
 
-fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
-    let Some(state) = app.pill() else { return };
+/// Returns where its words are.
+fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) -> Option<Rect> {
+    let state = app.pill()?;
     let cost = match (&app.after, app.running()) {
         (Some(after), false) => after.cost.clone(),
         _ => pill::running_cost(&app.log, &app.speed),
@@ -1027,7 +1060,7 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
     let room = (at.width as usize).saturating_sub(around as usize);
     let (face, figures) = if fit.edge { pill::split(&state, &doing, tick, cost, room) } else { (pill::face(&state, &doing, tick, cost, room), String::new()) };
     if face.text.is_empty() && figures.is_empty() {
-        return;
+        return None;
     }
     let mut runs = face.runs();
     if fit.edge && state == Pill::Working {
@@ -1076,11 +1109,14 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
             shimmer(buf, words, light, time);
         }
     }
+    Some(Rect { x, y, width: columns(&face.text[..face.said]) as u16, height: 1 })
 }
 
 // ---- the message
 
 const STOP: &str = "esc to stop";
+/// The least room for what is heard beside what is typed.
+const HEARD: usize = 24;
 
 fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize, usize)], shown: usize) -> Option<Position> {
     if at.height < 4 {
@@ -1103,9 +1139,16 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
         }
         app.hits.push((Rect { x: text, y, width: app.draft_width as u16, height: 1 }, Hit::Text(stretch.0, stretch.1)));
     }
-    let last = at.y + shown as u16;
-    let mut used = columns_of(app, rows[first + shown - 1]);
-    if app.draft.is_empty() {
+    let under = at.height as usize > shown + 3;
+    let last = at.y + shown as u16 + u16::from(under);
+    let mut used = if under { 0 } else { columns_of(app, rows[first + shown - 1]) };
+    if let Some(heard) = app.hearing().filter(|_| used == 0 || used + HEARD <= app.draft_width) {
+        // Quiet, because none of it is in the message yet.
+        let from = if used > 0 { used + 1 } else { 0 };
+        let heard = last_words(heard, app.draft_width.saturating_sub(from + 2));
+        put_runs(buf, text + from as u16, last, &[("● ".into(), Style::new().fg(theme::blue())), (heard.clone(), Style::new().fg(theme::gray()))]);
+        used = from + 2 + columns(&heard);
+    } else if app.draft.is_empty() {
         let said = "Ask anything. @ files, $ skills, / commands";
         // How to stop what is running comes before what else can be typed.
         let beside = if app.running() && !asking { columns(STOP) + 3 } else { 2 };
@@ -1274,6 +1317,210 @@ mod tests {
         assert_eq!(ended(seen(&mut app, 24, 30)), format!("Done in 1s · {time}"));
     }
 
+    /// A screen with voice on, whose helper does this.
+    #[cfg(unix)]
+    fn talking(name: &str, mut app: App, does: &str) -> (App, std::path::PathBuf) {
+        let (dir, build) = crate::voice::tests::stand_in(name, does);
+        app.voice = Some(crate::voice::Voice::start(build, dir.clone(), false));
+        (app, dir)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_heard_is_shown_beside_what_is_typed_and_does_not_change_it() {
+        use crate::voice::tests::until;
+        // The next line of it for every line it is told, and it is told one for each folder.
+        let does = r#"echo '{"event":"ready"}'
+read -r x; echo '{"event":"listening"}'
+read -r x; echo '{"event":"words","text":"and then run all of the tests"}'
+read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
+        let (mut app, dir) = talking("shown", working(), does);
+        let next = |app: &mut App| {
+            let was = app.hearing().map(str::to_string);
+            app.voice.as_mut().unwrap().names_in(format!("/nowhere/{was:?}"));
+            until("the next line", || {
+                app.voice.as_mut().unwrap().hear();
+                app.hearing() != was.as_deref()
+            });
+        };
+        until("it is ready", || {
+            app.voice.as_mut().unwrap().hear();
+            app.voice.as_ref().unwrap().ready
+        });
+        let row = |rows: &[String], what: &str| rows.iter().position(|r| r.contains(what)).unwrap_or_else(|| panic!("{what} {rows:#?}"));
+        next(&mut app);
+        let rows = seen(&mut app, 100, 30);
+        let still = row(&rows, "● Listening");
+        assert!(!rows.iter().any(|r| r.contains("Ask anything")));
+        next(&mut app);
+        assert_eq!(row(&seen(&mut app, 100, 30), "● and then run all of the tests"), still);
+        app.draft.set("fix it");
+        assert_eq!(row(&seen(&mut app, 100, 30), "fix it ● and then run all of the tests"), still);
+        // The end of it where there is no room for all.
+        assert!(seen(&mut app, 45, 20).iter().any(|r| r.contains("fix it ● ...") && r.contains("the tests")));
+        // And under it where there is hardly any.
+        app.draft.set(&"word ".repeat(16));
+        let rows = seen(&mut app, 100, 30);
+        assert_eq!(row(&rows, "● and then run"), row(&rows, "word word") + 1, "{rows:#?}");
+        for (w, h) in [(160, 50), (50, 20), (30, 10), (20, 6), (12, 4), (5, 2)] {
+            seen(&mut app, w, h);
+        }
+        assert_eq!(app.draft.plain().unwrap(), "word ".repeat(16));
+        next(&mut app);
+        assert!(!seen(&mut app, 100, 30).iter().any(|r| r.contains("● and")));
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What becomes of the screen once this has been said to it.
+    #[cfg(unix)]
+    fn told(name: &str, app: App, text: &str, send: bool) -> App {
+        let said = json!({ "event": "said", "text": text, "send": send });
+        // Once somebody talks again, what was said before has been dealt with.
+        let (mut app, dir) = talking(name, app, &format!("cat <<'END'\n{{\"event\":\"ready\"}}\n{{\"event\":\"listening\"}}\n{said}\n{{\"event\":\"words\",\"text\":\"over\"}}\nEND\ncat > /dev/null"));
+        crate::voice::tests::until("it is said", || {
+            app.pump();
+            app.hearing() == Some("over")
+        });
+        app.voice = None;
+        std::fs::remove_dir_all(dir).unwrap();
+        app
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_said_is_done_where_it_belongs() {
+        let last = |app: &App| match app.log.rows.last() {
+            Some(Row::Notice { head, .. }) => head.clone(),
+            _ => String::new(),
+        };
+        let asked = |data: Value| {
+            let mut app = working();
+            app.prompt = Some(crate::voice::tests::asking(data));
+            app
+        };
+        let question = || asked(json!({ "kind": "question", "name": "ask_user", "question": "Delete it?", "options": ["Yes, all of it", "No"] }));
+        let app = told("picks", question(), "Yes.", true);
+        assert!(app.prompt.is_none());
+        assert_eq!(last(&app), "Delete it? Yes, all of it");
+        assert_eq!(last(&told("answers", question(), "only the old ones", true)), "Delete it? only the old ones");
+        let mut typing = question();
+        typing.prompt.as_mut().unwrap().key(KeyCode::Char('m').into());
+        let app = told("typing", typing, "yes", true);
+        assert_eq!((app.prompt.unwrap().typed.as_str(), app.draft.plain().unwrap().as_str()), ("m", "yes"));
+
+        let tool = || asked(json!({ "name": "shell", "args": { "command": "rm -rf build" } }));
+        assert!(told("refuses", tool(), "No", true).prompt.is_none());
+        let app = told("not-yes", tool(), "yes", true);
+        assert!(app.prompt.is_some() && app.draft.is_empty() && last(&app).starts_with("Approve this one in the chat"));
+        let app = told("not-more", tool(), "allow it", true);
+        assert!(app.prompt.is_some() && app.draft.plain().unwrap() == "allow it");
+        // One that is not on the screen yet has not been read.
+        let mut held = working();
+        held.pending = tool().prompt;
+        held.key(KeyCode::Left.into());
+        let app = told("not-seen", held, "no", true);
+        assert!(app.pending.is_some() && app.draft.plain().unwrap() == "no");
+
+        assert_eq!(told("stops", working(), "Stop it.", true).pill(), Some(Pill::Stopping));
+
+        // There is no worker behind these, and sending says so. The words stay.
+        let sent = |app: &App| last(app).starts_with("No chat is open here");
+        let app = told("sends", working(), "check the footer", true);
+        assert!(sent(&app) && app.draft.plain().unwrap() == "check the footer");
+        let app = told("no-command", working(), "/help me with $ship", true);
+        assert!(sent(&app) && app.opened.is_none());
+        assert_eq!(app.draft.plain().unwrap(), "\"/help\" me with \"$ship\"");
+        let app = told("not-sent", working(), "@main.rs", false);
+        assert!(!sent(&app) && app.menu.is_none());
+        assert_eq!(app.draft.plain().unwrap(), "\"@main.rs\"");
+        let mut listed = working();
+        listed.menu = Some(Menu::new(Kind::Sessions, None));
+        let app = told("list", listed, "check it", true);
+        assert!(!sent(&app) && app.menu.is_some() && app.draft.plain().unwrap() == "check it");
+        // Where the caret is, with a space on either side.
+        let mut typed = working();
+        typed.draft.set("fix thisnow");
+        (0..3).for_each(|_| typed.draft.left());
+        let app = told("adds", typed, "and that", true);
+        assert_eq!(app.draft.plain().unwrap(), "fix this and that now");
+        assert!(!sent(&app) && app.flash.is_some());
+    }
+
+    #[test]
+    fn a_spoken_message_is_marked_now_and_when_the_chat_is_opened_again() {
+        let marks = |app: &mut App| seen(app, 80, 30).iter().filter(|r| r.contains("● ") && r.contains("  voice")).count();
+        let mut app = App::new(None);
+        app.log.send_as("look up the weather", Vec::new(), true);
+        assert_eq!(marks(&mut app), 1);
+        let mut again = App::new(None);
+        feed(&mut again, "token", json!({ "state": "user", "token": "look up the weather", "voice": true }));
+        feed(&mut again, "token", json!({ "state": "user", "token": "no, next friday", "mid": true, "voice": true }));
+        feed(&mut again, "token", json!({ "state": "user", "token": "typed" }));
+        assert_eq!(marks(&mut again), 2);
+        // The dot is there where the word has no room, and no word is drawn over.
+        let long = "one two three four five six seven eight nine ten eleven twelve";
+        let mut again = App::new(None);
+        feed(&mut again, "token", json!({ "state": "user", "token": long, "voice": true }));
+        for w in 12..90 {
+            let rows = seen(&mut again, w, 24);
+            assert!(rows.iter().any(|r| r.contains("● one")), "{w} {rows:#?}");
+            let all = rows.join(" ").replace(" voice", " ").split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(w < 30 || all.contains(long), "{w} {all}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_fails_is_said_once_and_not_started_again() {
+        let (mut app, dir) = talking("fails", working(), r#"echo x >> starts; echo '{"event":"listening"}'; echo '{"event":"error","say":"No microphone here."}'"#);
+        crate::voice::tests::until("it has ended", || {
+            app.pump();
+            app.voice.is_none()
+        });
+        app.pump();
+        assert_eq!(app.hearing(), None);
+        assert_eq!(app.log.rows.iter().filter(|r| matches!(r, Row::Notice { head, .. } if head == "No microphone here.")).count(), 1);
+        assert_eq!(std::fs::read_to_string(dir.join("starts")).unwrap(), "x\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn voice_is_kept_once_it_works_and_not_when_turning_it_on_fails() {
+        let turned_on = |name: &str, does: &str, was: bool| {
+            let mut app = working();
+            let (dir, build) = crate::voice::tests::stand_in(name, does);
+            app.recent = crate::menu::Recent::load(&dir.join("clovi.json"));
+            app.recent.talk(was).unwrap();
+            app.voice = Some(crate::voice::Voice::start(build, dir.clone(), true));
+            assert_eq!(app.hearing(), Some("Starting voice"));
+            crate::voice::tests::until("it works or does not", || {
+                app.pump();
+                app.hearing().is_none()
+            });
+            let on = crate::menu::Recent::load(&dir.join("clovi.json")).voice;
+            app.voice = None;
+            std::fs::remove_dir_all(dir).unwrap();
+            let Some(Row::Notice { head, .. }) = app.log.rows.last() else { panic!("nothing is said") };
+            (on, head.clone())
+        };
+        let how = "Voice is on. Hold the right option key, talk, and let go.";
+        assert_eq!(turned_on("works", r#"echo '{"event":"ready"}'; cat"#, false), (true, how.into()));
+        // Left on from before, it would say this at every start and could not be turned off.
+        let fails = r#"echo '{"event":"error","say":"No microphone here."}'"#;
+        assert_eq!(turned_on("never", fails, true), (false, "No microphone here.".into()));
+    }
+
+    #[test]
+    fn voice_is_only_for_a_chat_on_this_computer() {
+        let mut app = working();
+        "/voice".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        assert!(app.voice.is_none() && app.draft.is_empty());
+        assert!(matches!(app.log.rows.last(), Some(Row::Notice { head, .. }) if head.starts_with("Voice works only")));
+    }
+
     /// Nothing to assert: a reply with one of everything in it, to be looked at.
     #[test]
     fn a_small_window_has_the_pill_in_the_edge_of_the_message_and_nothing_moves_for_it() {
@@ -1417,6 +1664,128 @@ mod tests {
         let x = rows[y as usize].find("esc to close").unwrap() as u16;
         click(&mut app, x + 2, y);
         assert!(app.opened.is_none());
+    }
+
+    /// The settings, with what the worker says about the apps it can use.
+    fn with_apps(said: Value) -> App {
+        let mut app = working();
+        "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        feed(&mut app, "status", said);
+        app.relist();
+        app
+    }
+
+    fn apps(left: &[(&str, &str, &str)]) -> Value {
+        let row = |(id, name, left): &(&str, &str, &str)| json!({ "id": id, "name": name, "left": left });
+        json!({ "state": "apps", "apps": left.iter().map(row).collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn an_app_that_was_allowed_for_longer_can_be_taken_back() {
+        let (firefox, notes) = (("org.mozilla.firefox", "Firefox", "always"), ("com.apple.Notes", "Notes", "5 hours left"));
+        let mut app = with_apps(apps(&[firefox, notes]));
+        let rows = seen(&mut app, 100, 40);
+        let at = rows.iter().position(|r| r.contains("Apps it can use") && r.contains("2 apps")).unwrap_or_else(|| panic!("{rows:#?}"));
+        assert!(rows.iter().any(|r| r.contains("Version")), "all of the settings are seen {rows:#?}");
+        click(&mut app, 20, at as u16);
+        let rows = seen(&mut app, 100, 40);
+        for (_, name, left) in [firefox, notes] {
+            assert!(rows.iter().any(|r| r.contains(name) && r.contains(left)), "{rows:#?}");
+        }
+        assert!(rows.iter().any(|r| r.contains("enter to take it back, esc to close")), "{rows:#?}");
+
+        // In a narrow window too.
+        let rows = seen(&mut app, 34, 20);
+        assert!(rows.iter().any(|r| r.contains("Notes") && r.contains("5 hours left")), "{rows:#?}");
+
+        // The second half of a double click on the row in the settings takes nothing back.
+        app.took = Some(Instant::now());
+        app.key(KeyCode::Enter.into());
+        feed(&mut app, "status", apps(&[notes]));
+        assert!(app.flash.is_none());
+        feed(&mut app, "status", apps(&[firefox, notes]));
+        app.relist();
+        app.menu.as_mut().unwrap().select(firefox.0);
+
+        // It is there until the worker says that it is gone, also when an older answer comes first.
+        app.took = None;
+        app.key(KeyCode::Enter.into());
+        feed(&mut app, "status", apps(&[firefox, notes]));
+        app.relist();
+        assert!(app.flash.is_none() && chosen(&app) == firefox.0);
+        feed(&mut app, "status", apps(&[notes]));
+        app.relist();
+        assert_eq!(chosen(&app), notes.0);
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("Firefox has to ask again")));
+
+        // Held down, enter does not go on to the app that is there now.
+        app.flash = None;
+        app.took = Some(Instant::now());
+        app.key(KeyCode::Enter.into());
+        feed(&mut app, "status", apps(&[]));
+        assert!(app.flash.is_none());
+        feed(&mut app, "status", apps(&[notes]));
+        app.relist();
+        app.took = None;
+        app.key(KeyCode::Enter.into());
+        feed(&mut app, "status", apps(&[]));
+        app.relist();
+        let rows = seen(&mut app, 100, 40);
+        assert!(!rows.iter().any(|r| r.contains("take it back") || r.contains("No matches")), "{rows:#?}");
+        // Nothing to take back, so enter does nothing.
+        app.key(KeyCode::Enter.into());
+        assert!(app.menu.is_some());
+        app.key(KeyCode::Esc.into());
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Apps it can use") && r.contains("none")));
+    }
+
+    #[test]
+    fn a_list_that_changes_keeps_the_row_somebody_is_on() {
+        let (a, b, c) = (("a", "Firefox", "always"), ("b", "Notes", "always"), ("c", "Safari", "always"));
+        // The settings, when the answer puts a row in above the one they are on.
+        let mut app = with_apps(json!({ "state": "error", "action": "app.list", "error": "no" }));
+        app.menu.as_mut().unwrap().select("clock");
+        feed(&mut app, "status", apps(&[a, b, c]));
+        app.relist();
+        assert_eq!(chosen(&app), "clock");
+        // The apps, when they have gone on to the next one before the first is gone.
+        app.menu.as_mut().unwrap().select("apps");
+        app.key(KeyCode::Enter.into());
+        app.took = None;
+        app.key(KeyCode::Enter.into());
+        app.key(KeyCode::Down.into());
+        feed(&mut app, "status", apps(&[b, c]));
+        app.relist();
+        assert_eq!(chosen(&app), b.0);
+    }
+
+    #[test]
+    fn a_worker_without_a_list_of_apps_has_no_row_for_them_and_no_error() {
+        let errors = |app: &App| app.log.rows.iter().filter(|r| matches!(r, Row::Error(_))).count();
+        let shown = |app: &mut App| seen(app, 100, 40).iter().any(|r| r.contains("Apps it can use"));
+        for said in [
+            json!({ "state": "error", "error": "unknown action: 'app.list'" }),
+            json!({ "state": "error", "error": "unknown action: 'app.forget'" }),
+            json!({ "state": "error", "action": "app.list", "error": "That did not work. Not on a Mac." }),
+        ] {
+            let mut app = with_apps(said);
+            assert!(!shown(&mut app) && errors(&app) == 0);
+        }
+        assert!(shown(&mut with_apps(apps(&[]))));
+        // One that could not be taken back is still allowed, and that is said.
+        let mut app = with_apps(apps(&[("a", "A", "always")]));
+        app.menu.as_mut().unwrap().select("apps");
+        app.key(KeyCode::Enter.into());
+        app.took = None;
+        app.key(KeyCode::Enter.into());
+        feed(&mut app, "status", json!({ "state": "error", "action": "app.forget", "error": "That did not work. The disk is full." }));
+        assert_eq!(chosen(&app), "a");
+        assert_eq!(errors(&app), 1);
+        // When its time is up later, nobody has taken it back.
+        app.flash = None;
+        feed(&mut app, "status", apps(&[]));
+        assert!(app.flash.is_none());
     }
 
     fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
@@ -1717,32 +2086,193 @@ mod tests {
         }
     }
 
-    /// The settings say how times are written, and a choice shows at once: on the row it was
-    /// opened from and in the chat.
+    /// Open one of the settings by typing for it.
+    fn setting(app: &mut App, typed: &str) {
+        "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        typed.chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+    }
+
+    /// The settings say how times are written, and a choice shows at once: in the list, which
+    /// stays, on the row it was opened from and in the chat.
     #[test]
     fn the_time_and_the_date_are_written_the_way_the_settings_say() {
         let mut app = working();
         feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
         app.after = None;
-        let mut choose = |setting: &str, value: &str| {
-            app.menu = None;
-            "/config".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
-            app.menu = Some(Menu::new(Kind::Config, None));
-            let about = crate::menu::About { version: String::new(), does: "doctor", style: app.recent.style() };
-            app.menu.as_mut().unwrap().fill(crate::menu::config(&app.still.clone(), "", &Value::Null, &about), &app.recent);
-            app.menu.as_mut().unwrap().select(setting);
-            app.key(KeyCode::Enter.into());
-            assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("✔")), "what is on now");
+        for typed in ["time", "date", "t", "d"] {
+            setting(&mut app, typed);
+            assert_eq!(app.menu.as_ref().unwrap().kind, Kind::Clock, "{typed}");
+            app.key(KeyCode::Esc.into());
+            assert_eq!(chosen(&app), "clock", "back on the row");
+            app.key(KeyCode::Esc.into());
+        }
+        setting(&mut app, "time");
+        let mut choose = |value: &str| {
             app.menu.as_mut().unwrap().select(value);
             app.key(KeyCode::Enter.into());
-            assert_eq!(chosen(&app), setting, "back on the row");
-            (app.menu.as_ref().unwrap().chosen().unwrap().hint.clone(), seen(&mut app, 100, 50).into_iter().find(|r| r.contains("Done in")).unwrap())
+            assert_eq!((app.menu.as_ref().unwrap().kind, chosen(&app).as_str()), (Kind::Clock, value), "the list stays");
+            seen(&mut app, 100, 50)
         };
-        let (row, ended) = choose("time", "12h");
-        assert!(row.ends_with('M') && ended.trim_end().ends_with('M'), "{row} {ended}");
-        let (row, ended) = choose("time", "24h");
-        assert!(!row.ends_with('M') && ended.trim_end().ends_with(&row[row.len() - 1..]), "{row} {ended}");
-        assert_eq!(choose("date", "year-month-day").0.len(), 10);
+        let marked = |rows: &[String]| rows.iter().filter(|r| r.contains('✔')).map(|r| r.trim_matches([' ', '>']).split('✔').next().unwrap().trim().to_string()).collect::<Vec<_>>();
+        let ended = |rows: &[String]| rows.iter().find(|r| r.contains("Done in")).unwrap().trim_end().to_string();
+        let rows = choose("time 12h");
+        assert!(ended(&rows).ends_with('M'), "{rows:#?}");
+        for head in ["Time", "Date"] {
+            assert!(rows.iter().any(|r| r.trim() == head), "{rows:#?}");
+        }
+        assert_eq!(rows.iter().filter(|r| r.contains("from your system")).count(), 2, "all of it is seen");
+        assert!(!ended(&choose("time 24h")).ends_with('M'));
+        assert_eq!(marked(&choose("date year-month-day")), ["24h", "year-month-day"], "one of each");
+        app.key(KeyCode::Esc.into());
+        let (time, date) = app.recent.style().sample();
+        let row = app.menu.as_ref().unwrap().chosen().unwrap();
+        assert_eq!((row.value.as_str(), row.hint.clone()), ("clock", format!("{date}, {time}")));
+        assert!(date.len() == 10 && !time.ends_with('M'));
+    }
+
+    /// Let the second go by that there is to come back in, and say how many came out.
+    fn notified(app: &mut App) -> usize {
+        app.pump();
+        let early = app.notices.out.len();
+        std::thread::sleep(Duration::from_millis(1100));
+        app.pump();
+        assert_eq!(early, 0, "not at once");
+        std::mem::take(&mut app.notices.out).len()
+    }
+
+    fn away() -> App {
+        let mut app = working();
+        app.focus(false);
+        app
+    }
+
+    fn done(app: &mut App) {
+        feed(app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+    }
+
+    #[test]
+    fn somebody_who_is_away_is_told_that_it_is_done() {
+        let mut app = away();
+        token(&mut app, "content", json!("## All of them pass\nMore."));
+        done(&mut app);
+        assert!(app.due().is_some_and(|at| at <= Instant::now() + Duration::from_secs(1)), "it wakes up for that");
+        assert_eq!(notified(&mut app), 1);
+        // Here, or back in time.
+        for back in [false, true] {
+            let mut app = if back { away() } else { working() };
+            done(&mut app);
+            if back {
+                app.focus(true);
+            }
+            assert_eq!(notified(&mut app), 0);
+        }
+        // Stopped, by a key and by the worker's word for it.
+        let mut app = away();
+        app.key(KeyCode::Esc.into());
+        done(&mut app);
+        assert_eq!(notified(&mut app), 0);
+        let mut app = away();
+        feed(&mut app, "token", json!({ "state": "cancelled", "token": "cancelled", "status": "cancelled" }));
+        assert_eq!(notified(&mut app), 0);
+        let mut app = away();
+        feed(&mut app, "token", json!({ "state": "error", "status": "error", "token": "429", "short": "Rate limited" }));
+        assert_eq!(notified(&mut app), 1);
+    }
+
+    #[test]
+    fn a_command_and_an_old_chat_are_no_news() {
+        let mut app = App::new(None);
+        app.focus(false);
+        app.log.send("/usage", Vec::new());
+        feed(&mut app, "token", json!({ "state": "notice", "token": "nothing yet" }));
+        feed(&mut app, "status", json!({ "status": "idle" }));
+        assert_eq!(notified(&mut app), 0);
+        // Every ending there is in it is read back and not seen.
+        for line in include_str!("../../fixtures/replay.jsonl").lines() {
+            app.feed(wire::parse(line).unwrap());
+        }
+        assert!(!app.log.rows.is_empty());
+        assert_eq!(notified(&mut app), 0);
+    }
+
+    #[test]
+    fn it_is_not_done_while_something_that_was_sent_waits() {
+        let mut app = away();
+        app.log.send("/compact", Vec::new());
+        app.log.sent_as("msg-1");
+        // Its id is on what the turn says too, so it is told apart by what is said about it.
+        let other = |app: &mut App, data: Value| app.feed(wire::parse(&json!({ "type": "token", "id": "msg-0", "data": data }).to_string()).unwrap());
+        other(&mut app, json!({ "state": "done", "token": "done", "status": "done" }));
+        assert_eq!(notified(&mut app), 0);
+        feed(&mut app, "status", json!({ "type": "chat_read" }));
+        assert!(app.running());
+        assert_eq!(notified(&mut app), 0);
+        // The command is no news, but now the turn before it is over for good.
+        feed(&mut app, "status", json!({ "status": "idle" }));
+        app.pump();
+        assert_eq!(std::mem::take(&mut app.notices.out).len(), 1);
+        assert_eq!(notified(&mut app), 0);
+    }
+
+    #[test]
+    fn somebody_who_is_away_is_told_that_it_needs_them() {
+        let ask = |app: &mut App, id: &str| {
+            let line = json!({ "type": "permission", "id": id, "data": { "name": "shell", "kind": "permission", "args": { "command": "rm -rf build" } } });
+            app.feed(wire::parse(&line.to_string()).unwrap());
+        };
+        let mut app = away();
+        app.still.title = "Fix the build".into();
+        ask(&mut app, "p1");
+        std::thread::sleep(Duration::from_millis(1100));
+        app.pump();
+        let told = format!("{:?}", std::mem::take(&mut app.notices.out));
+        assert!(told.contains("Fix the build") && told.contains("shell") && !told.contains("rm"), "only the tool: {told}");
+        assert_eq!(notified(&mut app), 0, "once");
+        assert!(!format!("{:?}", app.mark).contains("cua-code"), "the marks of old are gone");
+        app.prompt = app.pending.take().or(app.prompt.take());
+        app.key(KeyCode::Char('y').into());
+        ask(&mut app, "p2");
+        app.prompt = app.pending.take();
+        app.key(KeyCode::Char('n').into());
+        assert!(app.prompt.is_none() && app.mark.is_empty());
+        assert_eq!(notified(&mut app), 0, "answered in time");
+    }
+
+    #[test]
+    fn notifications_are_set_in_a_list_that_stays() {
+        let mut app = working();
+        setting(&mut app, "notif");
+        let row = |app: &mut App, w: u16, name: &str| seen(app, w, 40).into_iter().find(|r| r.contains(name)).unwrap();
+        for w in [100, 50] {
+            assert!(row(&mut app, w, "When it is done").contains("when I'm away"));
+        }
+        for said in ["always", "off", "when I'm away", "always"] {
+            app.key(KeyCode::Enter.into());
+            assert!(row(&mut app, 100, "> When it is done").ends_with(said));
+        }
+        app.menu.as_mut().unwrap().select(crate::notify::WORDS);
+        app.key(KeyCode::Enter.into());
+        assert!(row(&mut app, 100, "> Show what it says").ends_with("off"));
+        app.menu.as_mut().unwrap().select(crate::menu::TEST);
+        app.key(KeyCode::Enter.into());
+        app.key(KeyCode::Enter.into());
+        // There is time to go to another app first.
+        assert!(row(&mut app, 100, "> Send a test").ends_with("in 3, go to another app"));
+        app.pump();
+        assert!(app.notices.out.is_empty() && app.due().is_some_and(|at| at <= Instant::now() + Duration::from_secs(1)));
+        app.testing = Some(Instant::now());
+        app.pump();
+        app.pump();
+        assert_eq!(std::mem::take(&mut app.notices.out).len(), 1, "held down it is one");
+        assert!(app.flash.is_some() && app.menu.is_some() && row(&mut app, 100, "> Send a test").ends_with("3 seconds after enter"));
+        app.key(KeyCode::Esc.into());
+        assert_eq!(chosen(&app), "notify");
+        assert!(row(&mut app, 100, "> Notifications").contains("always when it is done"));
+        for (w, h) in [(160, 50), (50, 20), (30, 10), (20, 6), (12, 4), (5, 2)] {
+            seen(&mut app, w, h);
+        }
     }
 
     /// A command goes by the name of its step, and the figures are at the far end, where they
@@ -1838,6 +2368,131 @@ mod tests {
         assert!(rows.iter().any(|r| r.contains("400 \u{d7} 160") && r.contains("esc to close")), "{rows:#?}");
         app.key(crossterm::event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(holds(&seen(&mut app, 100, 40)), 8);
+    }
+
+    /// Wait for a picture of the watched window to have been read and taken in.
+    fn arrive(app: &mut App) {
+        let since = Instant::now();
+        while app.mark.is_empty() && since.elapsed() < Duration::from_secs(20) {
+            app.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.mark.drain(..).filter(|m| m.contains("U=1")).count(), 1);
+    }
+
+    /// The window the agent works in is over the message once there is a picture of it, at the
+    /// size that was asked for, and moves the chat when it comes and when it goes.
+    #[test]
+    fn the_window_being_worked_in_can_be_watched() {
+        let file = std::env::temp_dir().join(format!("clovi-watch-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let on = |app: &str| json!({ "state": "screen", "on": true, "app": app, "window": "Start", "file": file, "w": 400, "h": 160 });
+        let holds = |rows: &[String]| rows.iter().filter(|r| r.contains('\u{10eeee}')).count();
+        let mut app = working();
+        app.pictures.start_with((10, 20));
+        seen(&mut app, 100, 40);
+        let chat = app.area;
+        // No picture yet, so only the pill says it.
+        feed(&mut app, "status", on("Safari"));
+        let rows = seen(&mut app, 100, 40);
+        assert!(app.area == chat && rows.iter().any(|r| r.starts_with("  ╭─ ") && r.contains(" Using Safari ")), "{rows:#?}");
+        let shot = cuacode::attach::Image { name: String::new(), b64: SHOT.into() };
+        std::fs::write(&file, cuacode::attach::Shown::from(&shot).bytes().unwrap()).unwrap();
+        arrive(&mut app);
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("─ Safari  Start ─")), "{rows:#?}");
+        assert_eq!((holds(&rows), chat.height - app.area.height), (10, 12));
+        assert!(app.moving());
+        // Another app is another name and moves nothing.
+        feed(&mut app, "status", on("Notes"));
+        let with = app.area;
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("─ Notes  Start ─")) && app.area == with);
+        assert_eq!(holds(&seen(&mut app, 100, 20)), 0, "too high for this window, until there is a smaller one");
+        assert_eq!(holds(&seen(&mut app, 100, 40)), 10);
+        app.mark.clear();
+        // A press makes it large, and the next one hides it. The pill is what is left to press.
+        let press = |app: &mut App, what: &str| {
+            let rows = seen(app, 100, 40);
+            let y = rows.iter().position(|r| r.contains(what)).unwrap_or_else(|| panic!("{what} {rows:#?}"));
+            let x = rows[y].chars().take_while(|&c| c != what.chars().next().unwrap()).count();
+            click(app, x as u16, y as u16);
+        };
+        press(&mut app, "Notes  Start");
+        assert_eq!((app.size, holds(&seen(&mut app, 100, 40))), (Size::Large, 10), "until there is a large one");
+        arrive(&mut app);
+        assert_eq!(holds(&seen(&mut app, 100, 40)), 20);
+        // What opens comes first where there is no room for both. Closed, the picture is back
+        // at once.
+        "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        assert_eq!(holds(&seen(&mut app, 100, 40)), 0);
+        app.key(KeyCode::Esc.into());
+        assert_eq!(holds(&seen(&mut app, 100, 40)), 20);
+        press(&mut app, "Notes  Start");
+        assert_eq!((app.size, holds(&seen(&mut app, 100, 40)), app.area), (Size::Hidden, 0, chat));
+        let (word, until) = app.flash.clone().unwrap();
+        assert!(word.contains("Live preview hidden, ctrl+o") && until > Instant::now() + Duration::from_secs(7), "{word}");
+        press(&mut app, "Using Notes");
+        seen(&mut app, 100, 40);
+        arrive(&mut app);
+        assert_eq!((app.size, holds(&seen(&mut app, 100, 40))), (Size::Modest, 10));
+        app.strips.out.clear();
+        feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+        assert_eq!((holds(&seen(&mut app, 100, 40)), app.area), (0, chat));
+        let after = String::from_utf8(std::mem::take(&mut app.strips.out)).unwrap();
+        assert_eq!(after.matches("a=d,d=I").count(), 2, "both of its numbers are taken back");
+        assert!(app.live.size().is_none());
+        app.key(crossterm::event::KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        assert_eq!(app.size, Size::Modest, "there is nothing to change");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// Whole or not at all in a window of any size, over a message that stays as it is, and what
+    /// is being read further up stays where it is.
+    #[test]
+    fn a_watched_window_is_never_in_the_way() {
+        let file = std::env::temp_dir().join(format!("clovi-way-{}.png", std::process::id()));
+        let shot = cuacode::attach::Image { name: String::new(), b64: SHOT.into() };
+        std::fs::write(&file, cuacode::attach::Shown::from(&shot).bytes().unwrap()).unwrap();
+        let mut app = working();
+        app.boxed = false;
+        app.pictures.start_with((10, 20));
+        for n in 0..60 {
+            app.log.note(format!("line {n}"), cuacode::transcript::Mood::Info);
+        }
+        "typed".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        seen(&mut app, 100, 40);
+        app.scroll(-30);
+        let before = seen(&mut app, 100, 40);
+        feed(&mut app, "status", json!({ "state": "screen", "on": true, "app": "Safari", "window": "a title\nof two lines", "file": file }));
+        seen(&mut app, 100, 40);
+        arrive(&mut app);
+        let after = seen(&mut app, 100, 40);
+        // The mark of the message beside it is lower or higher as there is less of the chat.
+        let chat = |rows: &[String]| rows.iter().skip(app.area.y.into()).take(app.area.height.into()).map(|r| r.chars().take(80).collect::<String>().trim_end().to_string()).collect::<Vec<_>>();
+        assert_eq!(chat(&before), chat(&after));
+        let frame = |rows: &[String]| rows.iter().filter(|r| r.contains('\u{10eeee}')).map(|r| (r.chars().filter(|&c| c == '\u{10eeee}').count(), r.matches('│').count())).collect::<Vec<_>>();
+        let ends = |what: char| after.iter().filter_map(|r| r.split_once(what)).map(|(before, _)| columns(before)).collect::<Vec<_>>();
+        assert_eq!(ends('╮')[0], ends('╯')[0], "{after:#?}");
+        assert!(frame(&after).iter().all(|&row| row == frame(&after)[0]), "{after:#?}");
+        for size in [Size::Modest, Size::Large] {
+            app.size = size;
+            for (w, h) in (1..130).step_by(7).flat_map(|w| (1..60).step_by(3).map(move |h| (w, h))) {
+                let rows = seen(&mut app, w, h);
+                let high = frame(&rows).len();
+                assert!(high == 0 || app.live.size().is_some_and(|(_, all)| usize::from(all) == high + 2), "{high} rows at {w}x{h}");
+                assert!(w < 20 || h < 5 || rows.iter().any(|r| r.contains("typed")), "{w}x{h} {rows:#?}");
+                app.pump();
+                app.mark.clear();
+                app.live.watch(None);
+            }
+        }
+        let _ = std::fs::remove_file(&file);
+        // A thought with a name is said by that, watched or not.
+        token(&mut app, "thinking", json!("It is sorted by time."));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains(" Using Safari ─")));
+        feed(&mut app, "token", json!({ "state": "step_name", "token": "Sorting by price", "of": "It is sorted by time." }));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains(" Sorting by price ─")));
     }
 
     #[test]
