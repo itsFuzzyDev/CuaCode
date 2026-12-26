@@ -233,12 +233,13 @@ class Session:
         # per later commit and counted it once per later commit (2026-10-09).
         self._pending.clear()
         self._mark = 0
+        past = self.past()
         self.meta.update(updated=store.now_iso(), records=len(self._records),
-                         turns=sum(1 for r in self._records if r.get("t") == "assistant"),
+                         turns=past.get("turns", 0) + sum(1 for r in self._records if r.get("t") == "assistant"),
                          read_files=gate.snapshot(),
                          # Rolled up here so a conversation is answered from the meta
                          # files alone; recomputed, so a rewound round takes its cost.
-                         usage=usage.of_records(self._records))
+                         usage=usage.plus(past.get("usage") or {}, usage.of_records(self._records)))
         store.write_json(self.dir / "meta.json", self.meta)
 
     def _split(self, rec: dict) -> dict:
@@ -284,6 +285,7 @@ class Session:
         history to save tokens would be a bad trade to make silently.
         """
         fold = fold or {}
+        past = self.past()          # before this one is among the archives it may read
         # Archive first, and only then replace: a crash between the two leaves the
         # full history on disk and a fold that never happened, which is the safe
         # failure. The other order loses the original.
@@ -295,19 +297,33 @@ class Session:
             archive = None
         self._records = list(records)
         self._pending = []
-        self._mark = len(self._records)
+        self._mark = 0              # an index into pending, which is empty now
         # What happened, kept on the session rather than only in the summary: the
         # summary is what the model reads, this is what a person can check.
+        # What the folded rounds cost was spent all the same. Kept as a total, since the
+        # records it is added up from are only in the archive now.
+        self.meta["past"] = usage.plus(past, usage.past_of(store.dropped(before, self._records)))
         entry = {"ts": store.now_iso(), "n": n,
                  "records_before": len(before), "records_after": len(self._records),
                  "folded": fold.get("folded", 0), "freed": fold.get("freed", 0),
-                 "words": len(str(fold.get("summary") or "").split()),
+                 "words": len(str(fold.get("state") or "").split()),
                  "archive": archive}
         self.meta.setdefault("compactions", []).append(entry)
         self.meta["compacted"] = len(self.meta["compactions"])
         if self._records:
             store.write_jsonl(self.dir / "messages.jsonl", self._records)
             store.write_json(self.dir / "meta.json", self.meta)
+
+    def past(self) -> dict:
+        """What the rounds compacted away came to: {"usage", "turns"}. Worked out from the
+        archives, once, for a conversation compacted before this was kept."""
+        if self.meta.get("compactions") and "past" not in self.meta:
+            self.meta["past"] = usage.past_of(store.archived(self.dir, self.records()))
+        return self.meta.get("past") or {}
+
+    def spent(self) -> dict:
+        """What this conversation has cost, compacted rounds and uncommitted ones included."""
+        return usage.plus(self.past().get("usage") or {}, usage.of_records(self.records()))
 
     def next_archive(self) -> tuple[int, str]:
         """This fold's number, and the archive path it will write, relative to the

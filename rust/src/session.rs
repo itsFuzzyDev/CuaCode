@@ -50,6 +50,12 @@ pub struct Snapshot {
     /// can say about the job in progress.
     pub compact_folded: i64,
     pub compact_freed: i64,
+    /// How many of its model calls have come back, and of how many. Zero of zero when the
+    /// worker did not say.
+    pub compact_step: i64,
+    pub compact_steps: i64,
+    /// What was going on when it started, which is going on again when it is over.
+    pub compact_over: State,
 
     pub context_left: i64,
     pub context_used: i64,
@@ -140,21 +146,39 @@ pub struct Session {
 
 /// What a `compacting` envelope does to the snapshot.
 ///
-/// A fold typed at the prompt runs with no turn in flight. Without moving the
-/// state to Running the frame has no reason to reserve a status row, so the fold
-/// happens with nothing on the screen at all -- which is exactly the complaint
-/// this exists to answer. And it goes back to Idle rather than Done, because a
-/// fold is a step inside whatever is happening, not the end of a turn.
+/// One asked for at the prompt runs with no turn in flight, so the state is moved to
+/// Running for the frame to have a reason to say anything. One inside a turn is a step of
+/// it, and the turn is still going when it ends, so the state goes back to what it was.
 ///
 /// Free, rather than a method, so it can be asserted without a spawned worker.
 pub fn compact_state(snap: &mut Snapshot, stage: &str, folded: i64, freed: i64) {
-    snap.compacting = stage.to_string();
-    snap.compact_folded = folded;
-    snap.compact_freed = freed;
+    let on = snap.compacting == "start";
     match stage {
-        "start" => snap.state = State::Running,
-        "done" => snap.state = State::Idle,
-        _ => {}
+        "start" | "step" => {
+            if !on {
+                snap.compact_over = snap.state.clone();
+            }
+            snap.compacting = "start".into();
+            snap.state = State::Running;
+        }
+        _ => {
+            if on {
+                snap.state = snap.compact_over.clone();
+            }
+            snap.compacting = stage.to_string();
+        }
+    }
+    (snap.compact_folded, snap.compact_freed) = (folded, freed);
+    (snap.compact_step, snap.compact_steps) = (0, 0);
+}
+
+impl Snapshot {
+    /// `Compacting the chat, 3 of 14`, while one is going on.
+    pub fn compacting_words(&self) -> Option<String> {
+        (self.compacting == "start").then(|| match (self.compact_step, self.compact_steps) {
+            (step, steps) if step > 0 && steps > 0 => format!("Compacting the chat, {step} of {steps}"),
+            _ => "Compacting the chat".to_string(),
+        })
     }
 }
 
@@ -337,6 +361,12 @@ impl Session {
         if ev.state() == "compacting" {
             compact_state(&mut self.snap, p.stage.as_deref().unwrap_or(""),
                           p.folded.unwrap_or(0), p.freed.unwrap_or(0));
+            (self.snap.compact_step, self.snap.compact_steps) = (p.step.unwrap_or(0), p.steps.unwrap_or(0));
+            // It ended with every call answered, so the chat is a new and shorter one. How
+            // full that is, nobody has measured until the next round is billed.
+            if self.snap.compacting == "done" && self.snap.compact_steps > 0 && self.snap.compact_step == self.snap.compact_steps {
+                (self.snap.context_used, self.snap.context_left) = (0, 0);
+            }
         }
         // Cleared by any state that says a turn ended, like the knock above: a
         // fold that never reported its end must not leave the screen saying it.
@@ -591,8 +621,12 @@ mod tests {
     fn a_fold_inside_a_turn_leaves_the_turn_alone() {
         let mut snap = Snapshot { state: State::Tools, ..Snapshot::default() };
         compact_state(&mut snap, "start", 2, 100);
+        compact_state(&mut snap, "step", 2, 100);
+        (snap.compact_step, snap.compact_steps) = (3, 14);
+        assert_eq!(snap.compacting_words().as_deref(), Some("Compacting the chat, 3 of 14"));
         compact_state(&mut snap, "done", 0, 0);
-        assert_eq!(snap.state, State::Idle);
+        assert_eq!(snap.state, State::Tools);
+        assert_eq!(snap.compacting_words(), None);
     }
 
     /// The next conversation's status row is its own: the figures of the one just

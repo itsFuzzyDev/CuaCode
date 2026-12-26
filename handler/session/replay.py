@@ -2,6 +2,26 @@ from tools._parser.FromProvider import ToolCall
 from handler.agent import providers
 from handler import peers
 
+# What a model is told about the block its own past was turned into. Each line is there for
+# something models did without it: started over, reported on the compaction, or edited a
+# file from memory.
+COMPACTED = """<compacted>
+This conversation outgrew the context, so its earlier part was compacted into what is
+below. You are the same agent in the same conversation, part-way through the work. Go on
+from the messages after this block. Do not start over, do not redo what is listed as done,
+and do not bring up the compaction unless you are asked about it.
+
+- What the person said is below word for word and it all still holds, a later message over
+  an earlier one. Where the note disagrees with their words or with the files, the note is
+  wrong.
+- File contents and command output from before this point are gone. Read a file again
+  before you change it.
+- When a detail matters and is not here, look before you guess: `history(id)` gives a
+  section's summary, and `history(id, mode="full")` its original messages.
+
+"""
+
+
 def to_messages(records: list[dict], provider: str, vision: bool = None) -> list[dict]:
     """Records -> provider messages, by running the same adapters the live loop
     runs, so a reload cannot drift from what the agent actually sent.
@@ -21,6 +41,7 @@ def to_messages(records: list[dict], provider: str, vision: bool = None) -> list
     p = providers.new(provider)
     p.vision = config.can_see(provider) if vision is None else vision
     msgs, calls, i, pending = [], [], 0, []
+    compacted = None        # the turn a compact record became, while it is the last one
 
     def flush():
         nonlocal pending
@@ -32,8 +53,12 @@ def to_messages(records: list[dict], provider: str, vision: bool = None) -> list
         t = rec.get("t")
         if t == "user":
             flush()
-            attached = rec.get("images") or []
-            turn = p.user_message(rec.get("text", ""), [i.get("b64", "") for i in attached])
+            attached, text = rec.get("images") or [], rec.get("text", "")
+            if msgs and msgs[-1] is compacted and isinstance(compacted["content"], str):
+                # The kept end can start on the person's own message, which then shares
+                # the turn the compacted block is in.
+                text = msgs.pop()["content"] + "\n\n" + text
+            turn = p.user_message(text, [i.get("b64", "") for i in attached])
             # Same helper and source as the live path, so a reopened turn is the one
             # that was sent.
             providers.append_user_text(turn, providers.attachment_note(attached))
@@ -57,29 +82,22 @@ def to_messages(records: list[dict], provider: str, vision: bool = None) -> list
             else:
                 msgs.append({"role": "user", "content": text})
         elif t == "compact":
-            # A folded middle: a state note and an index of sections. It takes the
-            # place of the records it replaced, so it has to open the conversation as
-            # a user turn: a session whose history starts with an assistant message is
-            # rejected outright. Its own frame says what it is, so nothing downstream
-            # mistakes a section for something the person typed, and nothing mistakes
-            # the past for the present.
+            # What the earlier conversation was replaced with. It opens the history as a
+            # user turn, since one that starts with an assistant message is rejected, and
+            # its frame says what it is: nothing downstream may take it for something the
+            # person typed, or take the past for the present.
             flush()
-            text = ("<compacted>\nThe earlier part of this conversation was compacted into "
-                    "the state note and the section index below. The note describes the "
-                    "conversation now. The sections describe its past, and are history by "
-                    "the time you read them. `history(id)` reads one in more detail, and "
-                    "`history(id, mode=\"full\")` reads the original records behind it. "
-                    "The original messages are not in this context.\n\n"
-                    + (rec.get("text") or "") + "\n</compacted>")
+            text = COMPACTED + (rec.get("text") or "") + "\n</compacted>"
+            # In the same turn, because a second user message right behind this one is a
+            # 400 on anthropic, and marked as under way, or it reads as just asked.
+            if rec.get("request"):
+                text += ("\n\nThis is the request you were in the middle of when that happened. The "
+                         "messages after it are your work on it so far.\n\n" + rec["request"])
             if msgs and msgs[-1].get("role") == "user":
                 providers.append_user_text(msgs[-1], text)
             else:
                 msgs.append({"role": "user", "content": text})
-            # The request the fold swallowed comes back word for word, in the same
-            # user turn and for the same reason the note went there: a second user
-            # message right behind this one is a 400 on anthropic.
-            if rec.get("request"):
-                providers.append_user_text(msgs[-1], rec["request"])
+            compacted = msgs[-1]
         elif t == "assistant":
             flush()
             # Rebuilt from the canonical calls, which are names and args and nothing dialect

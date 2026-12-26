@@ -141,7 +141,8 @@ def replay(w, env):
             # The records this replaced are gone, the first turn's ending included, so a
             # later turn must not be charged for its time or tokens.
             turn = None
-            w.ipc.reply(env, "token", {"state": "notice", "token": "Earlier messages were compacted"})
+            w.ipc.reply(env, "token", {"state": "notice", "token": "Earlier messages were compacted",
+                                       **({"compacted": r["shown"]} if r.get("shown") else {})})
         elif t == "peer":
             w.ipc.reply(env, "token", {"state": "peer", "token":
                 "Message from %s\n%s" % (r.get("from_name") or "?", _peer_text(r.get("text") or ""))})
@@ -323,7 +324,7 @@ def _usage_report(w, env):
     except (TypeError, ValueError): days = 0
     rep = usage.rollup(days)
     # This conversation's own, including the rounds not yet committed.
-    rep["session"] = {"id": w.sess.id, **(usage.of_records(w.sess.records()) or {})}
+    rep["session"] = {"id": w.sess.id, **w.sess.spent()}
     w.ipc.reply(env, "usage", rep)
 
 

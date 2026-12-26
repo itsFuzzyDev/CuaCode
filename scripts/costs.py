@@ -178,7 +178,9 @@ def sessions(discount: dict, only: list = None, cutoff: str = "") -> list[dict]:
         sid = meta.get("id") or ""
         if want and sid not in want: continue
         try:
-            records = store.read_jsonl(store.path(sid) / "messages.jsonl")
+            # What compaction moved to the archive was billed like the rest.
+            live = store.read_jsonl(store.path(sid) / "messages.jsonl")
+            records = store.archived(store.path(sid), live) + live
         except ValueError:
             metas.append(meta); continue
         if records:

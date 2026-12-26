@@ -109,6 +109,9 @@ def test_a_compacted_history_claims_nothing_for_the_turn_whose_records_are_gone(
     ends = [d for d in got if d["state"] == "turn_end"]
     assert ends == [{"state": "turn_end", "how": "done", "secs": 5.0, "at": DAY + 25, "tokens": 12}], ends
     assert {"state": "notice", "token": "Earlier messages were compacted"} in got
+    shown = {"freed": 9000, "said": 4, "note": "the job"}
+    got = replayed([{"t": "compact", "ts": at(12), "text": "x", "shown": shown}])
+    assert got[0].get("compacted") == shown, "a reopened chat cannot say what its compaction kept"
 
 
 def test_a_peer_message_reopens_without_the_tag_the_model_reads():

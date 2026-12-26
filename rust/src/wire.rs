@@ -77,6 +77,23 @@ impl Token {
     }
 }
 
+/// What a compaction did, as the worker counted it. A figure it did not send is absent.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Compacted {
+    /// Tokens, near enough.
+    pub freed: Option<i64>,
+    /// The person's messages that are still there word for word.
+    pub said: Option<i64>,
+    pub sections: Option<i64>,
+    /// Sections nobody could summarize.
+    pub failed: Option<i64>,
+    /// The note the model carries on from, in markdown.
+    pub note: String,
+    /// The note is the one from the compaction before: a new one could not be written.
+    pub stale: bool,
+}
+
 /// The scalar payload keys, flattened. Everything the worker has ever sent is
 /// optional, because it sends what it has and nothing else.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -156,6 +173,14 @@ pub struct Payload {
     pub folded: Option<i64>,
     #[serde(default)]
     pub freed: Option<i64>,
+    /// How many of the calls a compaction makes have come back, and of how many.
+    #[serde(default)]
+    pub step: Option<i64>,
+    #[serde(default)]
+    pub steps: Option<i64>,
+    /// On the notice a compaction leaves: what it did, for a frontend to say its own way.
+    #[serde(default)]
+    pub compacted: Option<Compacted>,
     #[serde(default)]
     pub result: Option<Value>,
 }

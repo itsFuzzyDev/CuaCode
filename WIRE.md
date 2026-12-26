@@ -62,7 +62,8 @@ There are four groups:
 - **a turn** — `chat`, plus `cancel`, `background`, `permission.mode`.
 - **the conversation** — `session.*`, `project.*`.
 - **settings** — `provider.*`, `model.list`, `vision.use`, and `helper.list` /
-  `helper.use`: which model looks at images, names steps, compacts and approves.
+  `helper.use`: which model looks at images, names steps, summarizes
+  the old parts of a compacted chat and approves.
   `helper.use` takes `role`, `name` (the provider, blank for nobody) and `model`.
 - **the menus** — `command.list`, `skill.list`, `fs.list`, `fs.find`, `dir.list`,
   `provider.list`, `session.list`, `tool.detail`, `context.report`,
@@ -102,7 +103,10 @@ Send `chat`. What comes back, in this order:
    waits only for `done` sits on its timeout after every `/cwd`.
 2. `token` events, streamed:
    - `{"state":"notice"}` — a `/command`'s answer, or a runtime block put in
-     front of the model. `token` is the text.
+     front of the model. `token` is the text. With `compacted` it is what a compaction
+     did, live and on a replay: `freed` (tokens), `said` (the person's messages kept),
+     `sections` and how many of them `failed` to be summarized, `before` and `after`
+     (records), the `note` the model goes on from, and `stale` when that note is an old one.
    - `{"state":"user"}` — only on a replay, never on a live turn: the client
      drew the user's own line when it sent it. `mid` is set on one that was sent
      while the turn before it was still running.
@@ -132,8 +136,10 @@ Send `chat`. What comes back, in this order:
    - `{"state":"rate"}` — a live estimate while the model is generating, with
      `thinking_tokens` and `reply_tokens` so far.
    - `{"state":"retry"}` — the request failed transiently and is being retried.
-   - `{"state":"compacting"}` — the conversation is being compacted, `stage` is `start` or `done`.
-     `start` can come twice for one compaction; `done` ends it.
+   - `{"state":"compacting"}` — the conversation is being compacted. `stage` is `start`, then
+     `step` for each of its model calls that comes back (`step` of `steps`), then `done`.
+     `step` equals `steps` on a `done` that compacted, and is 0 on one that was stopped or
+     failed and changed nothing. `cancel` stops it.
    - `{"state":"session_title"}` — the conversation was named or renamed.
 4. Exactly one terminator:
    - `{"state":"done"}` — the model finished. `msg_count` is the history length.

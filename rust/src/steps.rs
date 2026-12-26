@@ -10,6 +10,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::transcript::{End, Fact, How, Outcome, Row, Transcript};
+use crate::wire::Compacted;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -593,6 +594,38 @@ pub fn cost(secs: Option<f64>, tools: usize, tokens: Option<(i64, bool)>) -> Vec
     }
     out.extend(tokens.map(|(n, guess)| format!("{}{} tokens", if guess { "~" } else { "" }, amount(n))));
     out
+}
+
+/// `Compacted the chat, 274k tokens freed, 24 of your messages kept`.
+pub fn compacted(did: &Compacted) -> String {
+    let mut out = vec!["Compacted the chat".to_string()];
+    out.extend(did.freed.filter(|n| *n > 0).map(|n| format!("{} tokens freed", amount(n))));
+    out.extend(did.said.filter(|n| *n > 0).map(|n| match n {
+        1 => "your message kept".to_string(),
+        _ => format!("{n} of your messages kept"),
+    }));
+    if did.stale {
+        out.push("without a new note".to_string());
+    }
+    out.join(", ")
+}
+
+/// What there is to read about it: the note the model goes on from, and what went wrong.
+pub fn compacted_page(did: &Compacted) -> String {
+    let mut out = Vec::new();
+    if did.stale {
+        out.push("A new note could not be written, so the model goes on from the one before.".to_string());
+    }
+    if let Some(n) = did.failed.filter(|n| *n > 0) {
+        let parts = did.sections.map_or(n.to_string(), |all| format!("{n} of {all}"));
+        out.push(format!("Parts of the old chat with no summary: {parts}. The model can still read them in full."));
+    }
+    if did.note.trim().is_empty() {
+        out.push("There is no note about where things stood.".to_string());
+    } else {
+        out.push(did.note.trim().to_string());
+    }
+    out.join("\n\n")
 }
 
 pub fn count(n: usize, what: &str) -> String {

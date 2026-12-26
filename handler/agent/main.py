@@ -1,4 +1,5 @@
 import os, re, socket, ssl, time
+from pathlib import Path
 from tools.loader import dispatch, registry, visible, wire_result
 from tools._parser.ToProvider import to_provider
 from handler.agent import compact, effort, images, interrupt, providers
@@ -257,10 +258,8 @@ def _compact_plan(used: int, limit: int, ctx=None) -> tuple:
     is empty when there is nothing worth compacting. Reads only, so the loop can ask
     first and say what is coming before the wait starts."""
     from handler.agent import compact as c
-    # Read off ctx, where the worker puts it, and fall back to the live session for
-    # a call made outside a turn. Not the other way round: a test, a subagent or a
-    # future frontend that starts its own loop has no global to inherit, and a fold
-    # that quietly did nothing because of that would look like a fold that failed.
+    # Read off ctx, where the worker puts it, and fall back to the live session for a
+    # call made outside a turn.
     sess = ctx.get("session") if hasattr(ctx, "get") else None
     if sess is None:
         from integrations.memory import naming
@@ -269,85 +268,89 @@ def _compact_plan(used: int, limit: int, ctx=None) -> tuple:
     return sess, c.plan(sess.records(), used=used, limit=limit) or {}
 
 
-def _compact_now(messages: list, used: int, limit: int, ctx=None) -> str:
-    """Fold this conversation down to its target, in place. "" when nothing was folded.
+def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop=None):
+    """Compact this conversation, in place, yielding `compacting` chunks as it goes.
 
-    Two lists have to move together and only one of them is here. `messages` is the
-    provider-shaped history generate() is about to send, and the caller holds a
-    reference to it -- rebinding it would leave main.py sending the old one next
-    turn. So it is rewritten in place with a slice assignment, and the records the
-    session keeps are told separately, because the records are what the next reload
-    is built from and they still hold the full original.
+    Returns what happened as {"text", "shown"}, or None when there was nothing worth
+    doing. Raises compact.Unwritten, with nothing changed, when it was stopped or the
+    note could not be written. `must` is for a conversation the provider has already
+    refused: it cannot go on as it is, so it is compacted without a note.
 
-    The session is reached through ctx, not imported: this module is also the
-    subagent loop, which runs for a caller with no session at all, and a subagent
-    folding a conversation nobody owns would be writing to disk on behalf of a
-    parent it cannot see.
+    `messages` is the list the caller goes on sending, so it is rewritten in place, from
+    the records, which are what a reload is built from.
     """
+    from handler import gate
     from handler.agent import compact as c
     sess, steps = _compact_plan(used, limit, ctx)
-    if not steps: return ""
-    records = sess.records()
-    # A fold is a model call, and one takes as long as it takes: seconds on a long
-    # middle, and now one call per section on top of the note. The frontend is told
-    # before the wait starts, because a screen that just stops for no stated reason
-    # reads as a hang, and this is the one pause in a turn where the worker is
-    # blocked on something the person cannot see.
-    emit = ctx.get("emit") if hasattr(ctx, "get") else None
-    if callable(emit):
-        try: emit({"type": "compacting", "stage": "start", "folded": steps["folded"],
-                   "freed": steps["freed"], "sections": len(steps["sections"])})
-        except Exception as e:
-            # The screen will sit on whatever it had while a model call runs, with
-            # nothing saying what the wait is for. Said, so a fold that looks like a
-            # hang has a reason on the log.
-            faults.note("compaction's start event", e, "the screen shows no compaction in progress")
-    # Named before anything is written: sections.json points its ranges into the
-    # archive this fold is about to make, and it goes to disk first, so a crash
-    # leaves sections with no fold rather than a fold with no sections.
-    _, archive = sess.next_archive()
-    old = c.load_sections(sess.dir)
-    entries, failed, said = [], 0, {}
+    if not steps: return None
+    records, jobs = sess.records(), len(steps["sections"]) + 1
+    what = {"folded": steps["folded"], "freed": steps["freed"], "of": jobs}
+    yield {"type": "compacting", "stage": "start", "done": 0, **what}
     try:
-        for a, b in steps["sections"]:
-            got = c.summarize(records[a:b], ctx=ctx)
-            if "error" in got: failed += 1
-            entries.append(c.entry(len(old["sections"]) + len(entries) + 1, got,
-                                   archive, a, b, records[a:b]))
-        said = c.note(old.get("state", ""), entries, records, ctx=ctx)
-    finally:
-        # Whatever happened, and especially if it raised: the frontend's state is not
-        # allowed to be left saying "compacting" because a provider went away.
-        if callable(emit):
-            try: emit({"type": "compacting", "stage": "done"})
-            except Exception as e:
-                # A frontend left saying "compacting" draws a spinner forever.
-                faults.note("compaction's done event", e, "the frontend may still show it as running")
-    # The note is the only part allowed to fail without failing the fold: an old
-    # note is stale, and a stale note plus real sections beats no history at all.
-    state = old.get("state", "")
-    if "error" not in said: state = said["state"]
-    sections = old["sections"] + entries
-    c.save_sections(sess.dir, {"state": state, "sections": sections})
-    # Rebuild the provider messages from the folded records rather than editing the
-    # list: the fold removes assistant/tool groups, and the only thing that knows
-    # how to turn a record list back into this dialect is replay.
-    # Read before the fold: fold() rewrites `records` in place, so a length taken
-    # after it is the count that went out, not the one that came in.
-    before = len(records)
-    steps["text"] = c.record_text(state, sections)
-    sess.rewrite(c.fold(records, steps["start"], steps["end"], steps), fold=steps)
-    messages[:] = sess.messages()
-    # The transcript's mark. Says what it did, how much it saved, and -- because it
-    # is the thing a person will want when a summary reads wrong -- that the
-    # original is still on disk.
-    after = len(records)
-    # Four characters to a token, which is the estimate the rest of this uses.
-    out = (f"Compacted {before} records to {after}, freeing about {usage.amount(steps['freed'] / 4)} tokens. "
-           f"The full chat is kept in {archive}.")
-    if failed: out += f" {failed} part{' has' if failed == 1 else 's have'} no summary, because the model that writes them failed."
-    if "error" in said: out += " The note on where things stand is the previous one, because the new one failed."
-    return out
+        n, archive = sess.next_archive()
+        old = c.load_sections(sess.dir)
+        # Left by a compaction that died before the session was rewritten: they point into
+        # the archive this one is about to write.
+        before = [s for s in old["sections"] if s.get("archive") != archive]
+        went = records[steps["start"]:steps["end"]]
+        past = c.earlier(sess.dir, before) + went
+        spoken = c.said(past)
+        # Said once, where the replay puts it as the request under way.
+        if steps["request"] and spoken and spoken[-1] == steps["request"]: spoken.pop()
+        room = c.said_room(steps["target"])
+        who = {"provider": getattr(sess, "provider", "") or "", "model": sess.meta.get("model") or ""}
+        work = c.write(records, steps, old["state"], c.said_text(c.said(past + records[steps["end"]:]), room)[0],
+                       ctx=ctx, who=who, must=must, stop=stop)
+        while True:
+            try: done = next(work)
+            except StopIteration as over:
+                note, wrote = over.value
+                break
+            yield {"type": "compacting", "stage": "step", "done": done, **what}
+        sections = before + [c.entry(len(before) + i, got, archive, a, b, records[a:b])
+                             for i, (got, (a, b)) in enumerate(zip(wrote, steps["sections"]), 1)]
+        state = note.get("state") or old["state"]
+        kept = records[steps["end"]:]
+        steps["state"] = state
+        asked, kept_said = c.said_text(spoken, room)
+        steps["text"] = c.record_text(
+            state, sections, asked, c.plan_text(sess.dir), c.changed_files(past),
+            c.skills_text(past, c._share(steps["target"], c.SKILL_SHARE, c.SKILL_MOST)))
+        failed = sum("error" in got for got in wrote)
+        # Four characters to a token, which is the estimate the rest of this uses.
+        shown = {"before": len(records), "after": len(kept) + 1,
+                 "freed": round(steps["freed"] / 4), "sections": len(wrote), "failed": failed,
+                 "said": kept_said + bool(steps["request"]), "note": state, "stale": "error" in note, "n": n}
+        steps["shown"] = shown
+        # Sections first, so a crash between the two leaves sections nobody points at
+        # rather than a conversation pointing at sections that are not there.
+        c.save_sections(sess.dir, {"state": state, "sections": sections})
+        sess.rewrite(c.fold(records, steps["end"], steps), fold=steps)
+        messages[:] = sess.messages()
+        # A file whose text went with the old messages has to be read again before it is
+        # edited, whatever the model thinks it remembers.
+        base = (ctx.get("cwd") if hasattr(ctx, "get") else "") or str(Path.home())
+        seen = c.still_read(kept, base)
+        for path in list(gate.read_files):
+            if path not in seen: gate.forget(path)
+    except Exception:
+        # Whatever happened: no screen may be left saying it is still going on.
+        yield {"type": "compacting", "stage": "done", "done": 0, **what}
+        raise
+    yield {"type": "compacting", "stage": "done", "done": jobs, **what}
+    text = f"Compacted the chat, which freed about {usage.amount(shown['freed'])} tokens"
+    if failed: text += f". {failed} of {len(wrote)} parts have no summary, because the model that writes them failed"
+    if "error" in note: text += ". The note on where things stand could not be written, so it goes on from the one before"
+    return {"text": text, "shown": shown}
+
+
+def _compact_now(messages: list, used: int, limit: int, ctx=None, must=False) -> str:
+    """compacting() for a caller with no use for its progress. "" when nothing was done."""
+    work = compacting(messages, used, limit, ctx=ctx, must=must)
+    while True:
+        try: next(work)
+        except StopIteration as over: return over.value["text"] if over.value else ""
+
 
 def _todo_note(ctx) -> str:
     """One line about a plan nobody has touched in a while, or "". The file is not in the prompt
@@ -476,33 +479,17 @@ def _rate(phase: str, think_chars: int, reply_chars: int,
             "thought": context.tokens_for_chars(think_chars),
             "tps": round(tokens / secs, 1) if secs >= 0.2 else 0.0}
 
-_NO_EMIT = object()
-
 def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settings: dict = None,
              system="", cancelled=None, ask=None, auto=None, allow: list = None, extra: dict = None,
-             provider_obj=None, detach=None, steer=None, peer_sid=None):
+             provider_obj=None, detach=None, steer=None, peer_sid=None, owns_chat=True):
     """The agent loop for a whole turn, and the subagent loop. Yields typed chunks: round, thinking,
     content, tool_calls, model, usage, rate, assistant, tool_output, done, background, retry, cancelled,
     failed, notice, peer_waiting. mark is the round's rollback point; steer is asked once per round,
     after the results. peer_sid is the session whose mailbox the round seam drains, so a message from
     another agent is handed over as soon as a round ends rather than when the turn does.
+    owns_chat is whether `messages` are those of the session in ctx. A subagent shares its
+    parent's ctx and has a list of its own: compacting for it would rewrite the parent's chat.
     """
-    # A nested run (subagent, digest, decider, summarizer) shares this ctx and replaces
-    # emit with its own outbox. Put back what was here before, every way out: the parent's
-    # next fold sends its done to whichever emit it finds, and a stale one loses it.
-    ctx = ctx if isinstance(ctx, dict) else {}
-    previous = ctx.get("emit", _NO_EMIT)
-    try:
-        yield from _generate(API_KEY, ctx, messages, settings, system, cancelled, ask, auto,
-                             allow, extra, provider_obj, detach, steer, peer_sid)
-    finally:
-        if previous is _NO_EMIT: ctx.pop("emit", None)
-        else: ctx["emit"] = previous
-
-def _generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settings: dict = None,
-              system="", cancelled=None, ask=None, auto=None, allow: list = None, extra: dict = None,
-              provider_obj=None, detach=None, steer=None, peer_sid=None):
-    """generate()'s body: the loop itself, with ctx["emit"] pointing at its own outbox."""
     from handler import config           # imported late: config imports providers
     settings = settings or {}
     # Default here, not in the signature: the list is appended to and truncated
@@ -535,13 +522,6 @@ def _generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settin
     if extra: reg = {**reg, **extra}
     tools = to_provider(tools=reg, provider=p.name)
     stop = cancelled or (lambda: False)
-    # Chunks a helper wanted sent but cannot yield itself: a function called from
-    # inside this loop is not this generator, so it appends here and the loop drains
-    # it. A fold is the only producer, because it is the only thing in a round that
-    # blocks on a model the caller cannot see.
-    outbox: list[dict] = []
-    ctx = ctx if isinstance(ctx, dict) else {}
-    ctx["emit"] = outbox.append
     # Rounds since the plan was last spoken to. Counted here, not in the tool: the
     # interesting number is how many rounds went by without a todo call.
     since_todo = 0
@@ -551,6 +531,9 @@ def _generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settin
     # The prompt size the provider last charged for, carried across rounds: `usage` is
     # cleared at the top of each one, which made a trigger read off it always zero.
     usage, measured = {}, 0
+    # Set once the note could not be written, so that every round of a long turn does not
+    # pay to find that out again.
+    unwritten = False
     # Whether a peer message is waiting. Asked on the idle poll for the whole round, because
     # a worker sits through a long tool call with nothing on stdout and the main loop that
     # would drain the mailbox is parked in here for all of it. Answered at the round seam
@@ -606,23 +589,25 @@ def _generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settin
         images.evict(messages, keep=int(settings.get("keep_images", images.DEFAULT_KEEP)))
         # Before the request, and only once per round: a conversation over its trigger
         # folds now rather than waiting for the provider to refuse it.
-        limit = compact.trigger(settings)
+        limit = compact.trigger(settings) if owns_chat and not unwritten else 0
         if limit:
             # The larger of the two: measured is exact but a round old, the estimate
             # covers what has been appended since. Both sides count the whole prompt,
             # so a count in config means the same thing on either side.
             used = max(measured, full_prompt())
-            # Said here because this generator can yield and the function it is about to
-            # call cannot: from in there it reached the screen when the wait was over.
-            if _compact_plan(used, limit, ctx)[1]: yield {"type": "compacting", "stage": "start"}
-            folded = _compact_now(messages, used, limit, ctx=ctx)
-            if folded: measured = 0        # it described a history that no longer exists
-            # Both halves of the fold go out before the notice: start, then done,
-            # then what it bought.
-            for ev in outbox: yield ev
-            outbox.clear()
-            if folded and "could not" not in folded:
-                yield {"type": "notice", "text": folded, "compacted": True}
+            try: did = yield from compacting(messages, used, limit, ctx=ctx, stop=stop)
+            except compact.Unwritten as e:
+                did, unwritten = None, True
+                if not stop():
+                    yield {"type": "notice", "local": True, "text":
+                           "This chat is long enough to compact, but the note to carry on from could not be written, "
+                           f"so it was left as it is. The error was: {e}"}
+            if did:
+                measured = 0        # it described a history that no longer exists
+                mark = len(messages)
+                # The rebuilt history has every screenshot of the part that was kept.
+                images.evict(messages, keep=int(settings.get("keep_images", images.DEFAULT_KEEP)))
+                yield {"type": "notice", "local": True, "text": did["text"], "compacted": did["shown"]}
         # Opening the request is itself a wait, and cancelling abandons the socket
         # rather than waiting on a read nobody reads.
         attempt, stream, first = 0, None, None
@@ -658,21 +643,22 @@ def _generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settin
             # refused at 90k that folds to 73k is still refused. So it folds again, as
             # long as each fold is still freeing something. MAX_FOLDS is the backstop
             # against a fold that frees nothing looping forever.
-            if _overflow(payload) and folds < MAX_FOLDS:
+            if owns_chat and _overflow(payload) and folds < MAX_FOLDS:
                 before = max(measured, full_prompt())
                 if folds == 0:
-                    yield {"type": "notice", "text": "This chat is too long for the model. Compacting it, then trying again.",
-                           "compacted": True}
+                    yield {"type": "notice", "local": True,
+                           "text": "This chat is too long for the model. Compacting it, then trying again."}
                 # Half of what is in hand: this request was refused at this size, so a
                 # fold that halves it is the smallest one that can plausibly clear the
                 # window it was refused by.
-                if _compact_plan(before, max(before // 2, 1), ctx)[1]:
-                    yield {"type": "compacting", "stage": "start"}
-                said = _compact_now(messages, used=before, limit=max(before // 2, 1), ctx=ctx)
-                for ev in outbox: yield ev
-                outbox.clear()
+                try: did = yield from compacting(messages, before, max(before // 2, 1), ctx=ctx, must=True, stop=stop)
+                except compact.Unwritten: continue      # stopped, which the next look at it sees
                 folds += 1
                 measured = 0
+                mark = len(messages)
+                if did:
+                    images.evict(messages, keep=int(settings.get("keep_images", images.DEFAULT_KEEP)))
+                    yield {"type": "notice", "local": True, "text": did["text"], "compacted": did["shown"]}
                 after = full_prompt()
                 # Progress is the only reason to go round again. A fold that frees
                 # nothing would ask the same provider the same question forever.

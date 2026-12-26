@@ -72,10 +72,13 @@ class FakeProvider:
                                 "function": {"name": c.name, "arguments": json.dumps(c.args)}} for c in calls]}
     def result_messages(self, pairs):
         return [{"role": "tool", "tool_call_id": c.id, "content": json.dumps(r)} for c, r in pairs]
-    def native_calls(self, calls): return calls
+    def native_calls(self, calls):
+        from tools._parser.FromProvider import ToolCall
+        return [ToolCall("call_%d" % i, c["name"], c["args"]) for i, c in enumerate(calls)]
     def parse_calls(self, calls):
         from tools._parser.FromProvider import ToolCall
-        return [ToolCall(c["id"], c["function"]["name"], json.loads(c["function"]["arguments"])) for c in calls]
+        return [c if isinstance(c, ToolCall) else
+                ToolCall(c["id"], c["function"]["name"], json.loads(c["function"]["arguments"])) for c in calls]
     def context_window(self, model): return 0
 
 
@@ -168,7 +171,7 @@ def drive(prompt, messages, world, budget_rounds=6):
         "long": "the earlier work, in short: files were read and one was edited. " * 4,
         "short": "files were read and one was edited.",
         "topic": "a folded stretch", "use_when": "read before touching the earlier files"}
-    compact.note = lambda prev, fresh, records, ctx=None: {"state": "the conversation now"}
+    compact.note = lambda prev, asked, records, ctx=None, who=None: {"state": "the conversation now"}
     sess = FakeSession()
     sess.adopt(messages)
     try:
@@ -269,7 +272,6 @@ check("a later round does not refuse again", all(not r for _, r in world.request
 
 # 7. _compact_now's own report. `records` is folded in place, so the count has to be
 #    read before fold() slices it; reading it after reported 75 records to -487.
-import re as _re
 recs = [{"t": "user", "text": "the request " * 40}]
 recs += [{"t": "assistant", "content": "work " * 400, "calls": []} for _ in range(40)]
 recs += [{"t": "user", "text": "and then the last thing"}]
@@ -280,16 +282,16 @@ real_summarize, real_note = compact.summarize, compact.note
 compact.summarize = lambda rs, ctx=None: {"long": "the middle, in short. " * 20,
                                           "short": "the middle, in short.",
                                           "topic": "the middle", "use_when": "read before the middle"}
-compact.note = lambda prev, fresh, records, ctx=None: {"state": "the middle, folded"}
+compact.note = lambda prev, asked, records, ctx=None, who=None: {"state": "the middle, folded"}
 try:
     said = agent_main._compact_now([], used=compact.tokens(recs), limit=limit,
                                    ctx={"session": sess})
 finally:
     compact.summarize, compact.note = real_summarize, real_note
-m = _re.search(r"Compacted (\d+) records to (\d+)", said or "")
-check("the report names the count that went in and the count that came out",
-      bool(m) and int(m.group(1)) == len(recs) and int(m.group(2)) == len(sess._records),
-      (said, len(recs), len(sess._records)))
+mark = next(r for r in sess._records if r.get("t") == "compact").get("shown") or {}
+check("what a screen is told names the count that went in and the count that came out",
+      (mark.get("before"), mark.get("after")) == (len(recs), len(sess._records)) and said.startswith("Compacted"),
+      (said, mark, len(recs), len(sess._records)))
 
 # 7b. A fold with a dead summarizer still keeps its range, and a dead note keeps the
 #     previous one. Both are reported; neither is allowed to lose the fold.
@@ -298,10 +300,17 @@ sess._records = list(recs)
 compact.save_sections(sess.dir, {"state": "the note from last time", "sections": []})
 real_summarize, real_note = compact.summarize, compact.note
 compact.summarize = lambda rs, ctx=None: {"error": "no provider"}
-compact.note = lambda prev, fresh, records, ctx=None: {"error": "no provider"}
+compact.note = lambda prev, asked, records, ctx=None, who=None: {"error": "no provider"}
 try:
+    # With somewhere else to go, a compaction that cannot say where things stand is not
+    # made at all: nothing on disk moves and the caller is told.
+    refused = ""
+    try: agent_main._compact_now([], used=compact.tokens(recs), limit=limit, ctx={"session": sess})
+    except compact.Unwritten as e: refused = str(e)
+    check("with no note nothing is compacted", "no provider" in refused and sess._records == recs and not sess.folds, refused)
+    # The provider has already refused the conversation, so it goes ahead without one.
     said = agent_main._compact_now([], used=compact.tokens(recs), limit=limit,
-                                   ctx={"session": sess})
+                                   ctx={"session": sess}, must=True)
 finally:
     compact.summarize, compact.note = real_summarize, real_note
 kept = compact.load_sections(sess.dir)
@@ -309,15 +318,14 @@ check("a failed summary still leaves a section, with its range",
       len(kept["sections"]) == 1 and kept["sections"][0]["short"] == compact.FAILED
       and kept["sections"][0]["end"] > kept["sections"][0]["start"], kept["sections"])
 check("a failed note keeps the previous one, and the fold says so",
-      kept["state"] == "the note from last time" and "previous one" in (said or ""),
+      kept["state"] == "the note from last time" and "from the one before" in (said or ""),
       (kept["state"], said))
 check("and the fold still happened, with one compact record",
       sum(1 for r in sess._records if r.get("t") == "compact") == 1, sess._records[:3])
 
-# 7c. A fold that carries a request replays legally for a provider that rejects
-#     two user turns in a row: the compact merges into the user message in front of
-#     it and the request goes into that same block, and plan never leaves a user
-#     record at the seam where the compact would be.
+# 7c. A fold that carries a request replays legally for a provider that rejects two user
+#     turns in a row: it goes in the block's own turn, and so does a message of the
+#     person's that the kept end starts on.
 from handler.session import replay
 seam = ([{"t": "user", "text": "opening ask " * 500}] +
         [{"t": "assistant", "content": "work " * 400, "calls": []} for _ in range(40)] +
@@ -325,8 +333,8 @@ seam = ([{"t": "user", "text": "opening ask " * 500}] +
         [{"t": "assistant", "content": "answer " * 400, "calls": []} for _ in range(40)])
 p = compact.plan(seam, used=compact.tokens(seam), limit=compact.tokens(seam) * 2 // 3)
 check("a fold plans over the carried request",
-      bool(p) and p["start"] == 1 and p["request"] == "the request inside the fold", p)
-compact.fold(seam, p["start"], p["end"], dict(p, text="NOTE"))
+      bool(p) and p["start"] == 0 and p["request"] == "the request inside the fold", p)
+compact.fold(seam, p["end"], dict(p, text="NOTE"))
 msgs = replay.to_messages(seam, "anthropic")
 roles = [m["role"] for m in msgs]
 check("no two user turns in a row after a fold with a request",
@@ -354,77 +362,99 @@ check("...which is the difference between folding and not at a 50k trigger",
       as_text > 50_000 and compact.tokens(pictured) < 50_000,
       (compact.tokens(pictured), as_text))
 
-# 9. A nested run shares the parent's ctx, and must hand back the emit it found.
-#    A subagent, digest, decider or summarizer runs generate() with its parent's ctx.
-#    Once it left ctx["emit"] pointing at its own outbox, the parent's next fold sent
-#    its "done" there: the screen got "start" and stayed compacting for the rest of
-#    the turn.
-nested_events, outer_calls, in_nested = [], {"n": 0}, {"on": False}
-nested_sess = FakeSession()
-nested_msgs = ([{"role": "user", "content": "the original request: build the thing " * 40}]
-               + [m for i in range(40) for m in (
-                   {"role": "assistant", "content": "step %d: read and wrote a file %s" % (i, "x" * 200)},
-                   {"role": "tool", "tool_call_id": "c%d" % i, "content": "result %d %s" % (i, "y" * 200)})]
-               + [{"role": "user", "content": "now finish it"}])
-nested_sess.adopt(nested_msgs)
-nested_ctx = {"session": nested_sess}
-
-def opened_after_nested(p, provider, model, msgs, tools_, system, params):
-    if in_nested["on"]:
-        return ("ok", (iter([]), None))
-    outer_calls["n"] += 1
-    if outer_calls["n"] == 1:
-        # Stands in for the summarizer's subagent: a whole generate() on the same ctx,
-        # finishing normally before the parent is refused and folds.
-        in_nested["on"] = True
-        try:
-            for chunk in agent_main.generate(
-                    ctx=nested_ctx, messages=[{"role": "user", "content": "nested"}],
-                    settings={"provider": "openai", "model": "fake-1"},
-                    system="nested test", cancelled=lambda: False,
-                    provider_obj=FakeProvider(Window(window_chars=200_000))):
-                nested_events.append(chunk)
-        finally:
-            in_nested["on"] = False
-        return ("err", Exception("413 request too large"))
-    return ("ok", (iter([]), None))
-
+# 9. A subagent has the parent's ctx and a conversation of its own. When it is refused for
+#    size it is refused: compacting for it would rewrite the parent's chat, and hand the
+#    subagent the parent's messages.
+from handler.agent import subagent
+parent = FakeSession()
+parent._records = list(recs)
 real_opened = agent_main._opened
-real_summarize, real_note = compact.summarize, compact.note
-agent_main._opened = opened_after_nested
-compact.summarize = lambda recs, ctx=None: {
-    "long": "the earlier work, in short: files were read and one was edited. " * 4,
-    "short": "files were read and one was edited.",
-    "topic": "a folded stretch", "use_when": "read before touching the earlier files"}
-compact.note = lambda prev, fresh, records, ctx=None: {"state": "the conversation now"}
+agent_main._opened = lambda *a: ("err", Exception("413 request too large"))
 try:
-    nested_parent = list(agent_main.generate(
-        ctx=nested_ctx, messages=nested_msgs,
-        settings={"provider": "openai", "model": "fake-1"},
-        system="you are a test", cancelled=lambda: False,
-        provider_obj=FakeProvider(Window(window_chars=200_000))))
+    out = subagent.run(subagent.AgentSpec(name="researcher", tools=[], provider="openai", model="fake-1"),
+                       "a task of its own", ctx={"session": parent})
 finally:
     agent_main._opened = real_opened
+check("a subagent that does not fit is told so", "413" in out.get("error", ""), out)
+check("and the parent's chat is untouched", parent._records == recs and not parent.folds, len(parent._records))
+
+# 9b. An older version left the opening in front of its record and in no section. What was
+#     said in it is still there however many compactions later.
+aged = FakeSession()
+(aged.dir / "archive").mkdir()
+opening, middle = {"t": "user", "text": "THE FIRST ASK"}, {"t": "user", "text": "A LATER ASK"}
+(aged.dir / "archive/01.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (opening, middle)))
+compact.save_sections(aged.dir, {"state": "", "sections": [{"id": 1, "archive": "archive/01.jsonl", "start": 1, "end": 2}]})
+aged.meta["compactions"] = [{}]
+aged._records = [opening, {"t": "compact", "text": "old"}] + [r for r in recs if r["t"] == "assistant"]
+real_summarize, real_note = compact.summarize, compact.note
+compact.summarize = lambda rs, ctx=None: {"long": "l", "short": "s", "topic": "t", "use_when": "w"}
+compact.note = lambda prev, asked, records, ctx=None, who=None: {"state": "n"}
+try: agent_main._compact_now([], compact.tokens(aged._records), compact.tokens(aged._records) // 2, ctx={"session": aged})
+finally: compact.summarize, compact.note = real_summarize, real_note
+text = aged._records[0]["text"]
+check("an older chat's opening is on the new record, once", aged._records[0]["t"] == "compact" and
+      (text.count("THE FIRST ASK"), text.count("A LATER ASK")) == (1, 1) and "THE FIRST ASK" in "".join(
+          compact.said(compact.earlier(aged.dir, compact.load_sections(aged.dir)["sections"][:1]))), text[-400:])
+
+# 10. Stopping one leaves the conversation as it was, and does not wait for the calls.
+import threading
+import time
+stopped, gate_ = FakeSession(), threading.Event()
+stopped._records = list(recs)
+real_summarize, real_note = compact.summarize, compact.note
+def slow(*a, ctx=None, **k):
+    while not ctx["cancelled"](): time.sleep(0.01)
+    return {"error": "cancelled"}
+compact.summarize = compact.note = slow
+work = agent_main.compacting([], compact.tokens(recs), limit, ctx={"session": stopped}, stop=gate_.is_set)
+try:
+    stages = [next(work)["stage"]]
+    threading.Timer(0.05, gate_.set).start()
+    began = time.monotonic()
+    try:
+        for ev in work: stages.append(ev["stage"])
+        ended = ""
+    except compact.Unwritten as e: ended = str(e)
+finally:
     compact.summarize, compact.note = real_summarize, real_note
+check("stopping changes nothing", "stopped" in ended and stopped._records == recs and not stopped.folds, ended)
+check("says that it is over, and at once", stages == ["start", "done"] and time.monotonic() - began < 2, stages)
 
-check("the nested run finished", any(e.get("type") == "done" for e in nested_events), nested_events[-3:])
-stages = [e.get("stage") for e in nested_parent if e.get("type") == "compacting"]
-check("a fold after a nested run delivers its start", "start" in stages, stages)
-check("a fold after a nested run delivers its done", "done" in stages, stages)
-check("and the nested run gave the parent its emit back", "emit" not in nested_ctx, nested_ctx.get("emit"))
-
-# Every way out of the generator puts back the emit it found, including a caller
-# closing it early with a round budget still open.
-def earlier_emit(ev): pass
-closed_ctx = {"emit": earlier_emit}
-closed_gen = agent_main.generate(
-    ctx=closed_ctx, messages=[{"role": "user", "content": "hi"}],
-    settings={"provider": "openai", "model": "fake-1"},
-    system="you are a test", cancelled=lambda: False,
-    provider_obj=FakeProvider(Window(window_chars=200_000)))
-next(closed_gen)
-closed_gen.close()
-check("a generator closed early restores the previous emit", closed_ctx.get("emit") is earlier_emit, closed_ctx.get("emit"))
+# 11. What the model is handed: the person's words, the plan, the files, the skills, and
+#     an edit gate that has forgotten what is no longer in front of it.
+from handler import gate
+from tools.todo import state as todo
+from tools.todo.state import FILE as TODO
+full = FakeSession()
+big = "work " * 400
+def call(name, args, result):
+    return [{"t": "assistant", "content": big, "calls": [{"name": name, "args": args}]},
+            {"t": "tool", "name": name, "result": result}]
+full._records = ([{"t": "user", "text": "build the page"},
+                  {"t": "recall", "text": 'skill loaded: terse\n\n<skill name="terse" dir="/s/terse">\nSay little.\n</skill>'}]
+                 + call("file", {"action": "read", "path": "/tmp/old.css"}, {"result": {}})
+                 + call("file", {"action": "edit", "path": "/tmp/old.css"}, {"result": {}})
+                 + [{"t": "user", "note": True, "text": "x\n\n<user_message>\nnever use blue\n</user_message>"},
+                    {"t": "user", "note": True, "text": "todo: 1/2 done"}]
+                 + [r for _ in range(60) for r in call("shell", {"command": "ls"}, {"result": "ok"})]
+                 + call("file", {"action": "read", "path": "/tmp/new.css"}, {"result": {}}))
+(full.dir / TODO).write_text(json.dumps({"items": [{"id": 1, "text": "check the footer", "state": todo.PENDING}], "next_id": 2}))
+old_css, new_css = (str(Path(p).resolve()) for p in ("/tmp/old.css", "/tmp/new.css"))
+gate.reset(); gate.mark(old_css); gate.mark(new_css)
+real_summarize, real_note = compact.summarize, compact.note
+compact.summarize = lambda rs, ctx=None: {"long": "l", "short": "The page was built", "topic": "t", "use_when": "w"}
+compact.note = lambda prev, asked, records, ctx=None, who=None: {"state": "THE NOTE"}
+wire = []
+try: agent_main._compact_now(wire, compact.tokens(full._records), compact.tokens(full._records) // 2, ctx={"session": full})
+finally: compact.summarize, compact.note = real_summarize, real_note
+handed = wire[0]["content"]
+for what in ("THE NOTE", "never use blue", "build the page", "check the footer", "/tmp/old.css", "Say little.", "The page was built"):
+    check(f"the model is handed {what!r}", handed.count(what) == 1, handed[:3000])
+check("and not the runtime's own notes as the person's", "1/2 done" not in handed)
+check("the last request is marked as under way", handed.rstrip().endswith("never use blue"), handed[-200:])
+check("a file it no longer sees has to be read again", gate.read_files == {new_css}, gate.read_files)
+gate.reset()
 
 print()
 if FAILS:

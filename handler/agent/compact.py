@@ -1,96 +1,89 @@
-"""Folding a long conversation down before the window runs out.
+"""Compacting a long conversation before the window runs out.
 
 The prompt is re-sent every round, so a conversation that grows past the window
-does not degrade, it stops: the provider answers 413 and the loop treats that as
-final. This keeps the head, keeps the tail, and replaces the middle with the past
-cut into sections, plus one note saying where things stand.
+does not degrade, it stops. This keeps the recent end of it as it was, and puts one
+record in the place of everything before that.
 
-## Sections and a note
+## What the record holds
 
-The foldable middle is cut into stretches of about SECTION_TOKENS and each stretch
-is summarized once, from its original records, into a topic and a summary that
-makes it findable later. A section is frozen: a later fold writes sections for
-the tail it is folding and leaves the old ones alone. No summary is rewritten, and
-none is a summary of a summary.
+- **The note.** Where the work stands, written by the conversation's own model from
+  the conversation itself. It is the one part a model carries on from, so it is not
+  left to a small helper and is not made out of other summaries.
+- **What the person said**, word for word. A summary of a correction is not the
+  correction, and a model that lost one does the wrong thing with confidence.
+- **What the runtime knows for a fact**: the plan, the files that were changed, the
+  skills in force. Read out of the records, never remembered by a model.
+- **An index of sections.** The past cut into stretches of about SECTION_TOKENS, each
+  summarized once from its own records and then left alone. `history` opens one.
 
-The state note is the other half. It is rewritten on every fold, from the previous
-note, the sections this fold wrote, the last few raw records and the first thing
-asked. Sections describe the past; the note describes now. The record says so in
-its own words, because a section read as current state is worse than no section.
+Everything but the note and the summaries is rebuilt from the archives each time, so
+nothing in it wears away from one compaction to the next.
 
 ## Where the trigger sits
 
 A ratio, not a number, because the same conversation belongs in a 256k window and a
-1M one. But a single ratio cannot serve both. At 70% of 1M there is 300k of slack,
-which means every round re-sends half a million cached tokens before anything is
-folded. So the ratio steps down as the window grows:
+1M one. It steps down as the window grows, since 70% of 1M is a lot to re-send every
+round:
 
-    256k or under  -> 70%      (179k of room left, one more round of tool output)
-    1M or over     -> 40%      (600k of room left, same headroom, bigger window)
+    256k or under  -> 70%
+    1M or over     -> 40%
     linear between, clamped outside
 
-Chosen, not tuned. `compact` in config.json overrides it, and `compact: 0` turns it
-off. /compress sets that key.
+`compact` in config.json overrides it, and `compact: 0` turns it off. /compact sets
+that key. Compacting aims for FOLD_TO of the trigger, or the next round is over the
+line again.
 
-## What folding down to
+## What it may never do
 
-Folding to exactly the trigger is a bug with a delay on it: the next round is over
-the line again and folds again. So a fold targets FOLD_TO of the trigger, which
-leaves real room to work in.
+- Leave the conversation worse than it found it. With no note there is no compaction,
+  unless the provider has already refused the conversation as it is.
+- Cut a tool result away from the call that produced it, which every provider
+  rejects. The kept end starts on a user turn or an assistant one.
+- Summarize a summary. An older compact record is an index and is in no section.
 
-## What survives
-
-- The head, verbatim. The opening of a conversation is where the request that
-  framed everything lives.
-- The tail, verbatim. Recent work in progress, and the tool results the next
-  decision is read off.
-- The current request, verbatim, even when it is folded. A long single turn puts
-  the user's message at the beginning and then hundreds of rounds of tool work
-  after it; refusing to fold past it would make compaction useless exactly when it
-  is needed, and folding it away without replacement would lose the thing the
-  whole turn is for. So the last user turn inside the folded range is carried on
-  the summary record as `request` and replayed word for word after it.
-
-## What a fold may never do
-
-Cut a tool result away from the assistant call that produced it. A tool message
-with no call in front of it is a 400 on every provider. So the boundary is moved
-backwards, past whole assistant/tool groups, until the kept side starts on
-something that can legally open a round. The same rule holds for every section cut,
-and a compact record never lands inside one: it is an index, rebuilt on every fold,
-so a section covering it would file a summary of a summary.
-
-The plan is pure -- records in, two numbers in, cut points out -- because the
-arithmetic is the part that breaks, and it is testable without a provider.
+plan() is pure, records and two numbers in and cut points out, because the
+arithmetic is the part that breaks.
 """
 import bisect
+import contextvars
 import json
+import re
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 # Run as a file, the package root is two levels up and not on the path; this
 # module's own check is the reason anyone would run it that way.
 if __name__ == "__main__": sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from handler import context
+from handler import context, faults
 from handler.session import store
 
-HEAD_CHARS = 6000          # the opening, kept verbatim, until the target is small
-HEAD_SHARE = 0.10          # of the target, when that is the smaller of the two
-HEAD_MIN = 1500
-TAIL_SHARE = 0.30          # of the target, kept verbatim
-TAIL_MIN = 3000
-FOLD_TO = 0.60             # of the trigger: fold down to here, not to the line
-MIN_FOLD_RECORDS = 3       # a fold of two records is not worth a model call
-MIN_SAVING_CHARS = 4000    # nor one that frees almost nothing
+TAIL_SHARE = 0.40          # of the target, kept as it was
+TAIL_MIN = 40_000          # characters, as long as that is not most of the target
+TAIL_MOST = 0.60           # of the target
+SAID_SHARE = 0.12          # of the target, for what the person said
+SAID_MIN = 4000
+SAID_MOST = 60_000
+SAID_ONE = 4000            # one message: a pasted log is not worth its length twice
+SKILL_SHARE = 0.08         # of the target, for the skills in force
+SKILL_MOST = 24_000
+FILES_MOST = 40
+FOLD_TO = 0.60             # of the trigger: compact down to here, not to the line
+MIN_FOLD_RECORDS = 3       # two records are not worth a model call
+MIN_SAVING_CHARS = 4000    # nor is freeing almost nothing
 
 # One section is about this much of the window. Small enough that a reader can
 # open one without paying for the rest, large enough that a long conversation does
 # not become fifty sections.
 SECTION_TOKENS = 30_000
 LONG_WORDS = 300           # a section's detail, hard-capped
-NOTE_WORDS = 300           # the state note, hard-capped
-NOTE_TAIL = 20             # raw records the note is written from
+NOTE_WORDS = 900           # what the note is asked to keep to
+NOTE_MOST = 1500           # and where it is cut whatever it was asked
+NOTE_READS = 800_000       # characters of conversation the note is written from, at most
+NOTE_BLIND = 300_000       # and when nobody knows the size of its writer's window
+SHORT_INDEXED = 24         # the newest sections say in the index what came of them
+WRITERS = 4                # model calls at once
 THINKING_CHARS = 6000      # reasoning shown to the summarizer, per section
 THINKING_EDGE = 250        # characters kept off each end of it
 
@@ -133,27 +126,54 @@ SUMMARY_SCHEMA = {"properties": {
     "topic": {"type": "string", "description": "Two to five words naming the task."}},
     "required": ["long", "short", "use_when", "topic"]}
 
-STATE_PROMPT = """You keep a running note on where a working conversation stands, so an agent carrying on in a smaller window knows what is true now.
+STATE_PROMPT = """You are part-way through a long working conversation, and the earlier part of it is about to leave your context. Write the note you will carry on from.
 
-Write one note, under {budget} words. It describes the present, not the history.
+You will have this note, the person's messages word for word, and the most recent
+messages as they were. Everything else you read here will be gone. Write what you would
+otherwise get wrong or have to find out again.
 
-- The task, in the user's own terms, when the first thing asked still describes it.
-- Where it stands, and the next concrete step.
-- What is open, broken or unverified.
-- Files and paths touched, exactly as written.
-- Anything that would be actively wrong to repeat: a failed approach, a dead end.
+Use these headings, and leave one out when there is nothing under it:
+
+## Goal
+What the person wants now, in their terms. When they changed their mind, the latest.
+
+## How they want it done
+Every standing instruction, correction and preference: what they like, what they
+rejected and why, what not to touch. These are the easiest to lose and cost the most.
+
+## Done
+What is finished, and which of it was checked and how. Do not call a thing done or
+verified that the conversation does not show was.
+
+## In progress
+Exactly where the work is: the file, the function, what was just tried and what
+came of it.
+
+## Next
+The next concrete step, then what follows it.
+
+## Open
+Broken, unverified, waiting on the person, or asked for and not started.
+
+## Facts to keep
+Paths, names, commands that work, ports, ids, versions, numbers, exactly as written.
+Decisions and the reason for each.
+
+## Do not repeat
+What was tried and failed, and why.
 
 Rules:
-- No preamble. No "the state is". Start with the task.
-- Facts, not narration.
-- If it runs long, drop finished items first.
-- Never invent a detail to fill a gap. If what you were given does not say, leave
-  it out.
+- Under {budget} words. If it runs long, cut finished work first and what the person
+  asked for last.
+- Facts, not narration, and no preamble.
+- The end of the conversation is what is true. Where the previous note disagrees with
+  what came after it, the previous note is out of date.
+- Never invent a detail to fill a gap.
 - Write in the language the conversation is in."""
 
 STATE_SCHEMA = {"properties": {
     "state": {"type": "string",
-              "description": "What is true now: the task, where it stands, the next step, what is open."}},
+              "description": "The note, in markdown, under the headings asked for."}},
     "required": ["state"]}
 
 
@@ -201,52 +221,29 @@ def _chars(rec: dict) -> int:
 def _safe_cut(records: list, cut: int) -> int:
     """Move a cut point backwards until the kept side can open a round.
 
-    records[:cut] is folded and records[cut:] is kept, so what has to be true is
-    about records[cut], not records[cut - 1]: if it is a tool result, the assistant
-    call that produced it is on the folded side and the kept side opens with a tool
-    message, which every provider rejects.
+    records[cut:] is kept, so records[cut] has to be a person or the agent. A tool
+    result there has lost the call that produced it, which every provider rejects. A
+    recalled note or a peer's words have lost the message they rode in on.
     """
-    while 0 < cut < len(records) and records[cut].get("t") == "tool":
+    while 0 < cut < len(records) and records[cut].get("t") not in ("user", "assistant"):
         cut -= 1
     return cut
 
 
-def _safe_start(records: list, start: int, end: int) -> int:
-    """Move the fold's opening forward until the *folded* side is a legal round too.
-
-    The other half of the same problem, and the one that is easy to miss. If the
-    fold begins on a tool record, the assistant call that produced it is folded away
-    while its result is kept -- an orphaned result, which is illegal in the other
-    direction. So the fold may not start on a tool result; it moves forward to the
-    end of that group, and then back to a legal point.
-    """
-    while start < end and records[start].get("t") == "tool":
-        start += 1
-    # Now it may sit on an assistant whose calls are all folded with it, which is
-    # fine, or on a user turn, which is the cleanest place. Never past end.
-    return min(start, end)
+def _share(target_tokens: int, share: float, most: int) -> int:
+    """Characters one part of the record may take, for a target this size."""
+    return min(most, int(max(target_tokens, 1) * context.CHARS_PER_TOKEN * share))
 
 
-def _ends(target_tokens: int) -> tuple[int, int]:
-    """How many characters the head and the tail may keep, for a fold targeting this size.
-
-    Both scale with the target, because keeping a fixed 6k head and 4k tail is a
-    fold that cannot land under a 20k trigger: the two ends alone are most of the
-    window and the next round folds again immediately. The mins still apply to a
-    big target, where they are what stops a fold throwing away the opening of the
-    conversation to save a few hundred characters.
-    """
+def _tail_room(target_tokens: int) -> int:
+    """Characters of the recent end that stay as they were. The least it keeps gives
+    way to the target: a small window filled by its own tail compacts again at once."""
     room = max(target_tokens, 1) * context.CHARS_PER_TOKEN
-    head = max(HEAD_MIN, min(HEAD_CHARS, int(room * HEAD_SHARE)))
-    tail = max(TAIL_MIN, int(room * TAIL_SHARE))
-    # The guarantee, which outranks the floors: after the fold the head, the tail
-    # and a summary have to fit in the target with room to spare, or this fold is
-    # only a prelude to the next one.
-    budget = int(room * 0.80)
-    if head + tail > budget:
-        scale = budget / (head + tail)
-        head, tail = int(head * scale), int(tail * scale)
-    return head, tail
+    return int(min(max(TAIL_MIN, room * TAIL_SHARE), room * TAIL_MOST))
+
+
+def said_room(target_tokens: int) -> int:
+    return max(SAID_MIN, _share(target_tokens, SAID_SHARE, SAID_MOST))
 
 
 def sections_of(records: list, start: int, end: int) -> list[tuple[int, int]]:
@@ -283,50 +280,171 @@ def sections_of(records: list, start: int, end: int) -> list[tuple[int, int]]:
 def plan(records: list, used: int, limit: int) -> dict | None:
     """What to fold, or None. Pure: records and two token counts in, a plan out.
 
-    `limit` is the trigger. The fold targets FOLD_TO of it, so the next round is
-    not over the line again the moment this one lands.
+    `limit` is the trigger, and FOLD_TO of it is the target. Nothing at the front is
+    kept as it was: the opening of a long conversation is usually a job that is long
+    done, and what the person said in it is on the record word for word.
     """
     if limit <= 0 or used <= limit: return None
     target = int(limit * FOLD_TO)
-    head, tail = _ends(target)
+    tail = _tail_room(target)
 
-    # Head: whole records until the head budget is covered.
-    taken, start = 0, 0
-    while start < len(records) and taken < head:
-        taken += _chars(records[start]); start += 1
+    # Everything after the last compact record. That record is an index, rebuilt every
+    # time, and filing it in a section would be a summary of a summary.
+    last = max((i for i, r in enumerate(records) if r.get("t") == "compact"), default=-1)
+    start = last + 1
 
-    # Tail: whole records from the end until the tail budget is covered.
+    # Whole records from the end until the tail has what it may keep.
     taken, end = 0, len(records)
     while end > start and taken < tail:
         end -= 1; taken += _chars(records[end])
     end = _safe_cut(records, end)
-    # The kept side may not open on a user turn either: the compact replays as a
-    # user message, and a user turn right behind it is the second in a row. A
-    # trailing user turn is folded instead, and the last one is carried as
-    # `request`, so nothing the person said is lost.
-    while end < len(records) and records[end].get("t") == "user":
-        end += 1
-    # Both edges, or the fold creates the exact shape it is supposed to avoid: an
-    # assistant call on one side of the cut and its result on the other.
-    start = _safe_start(records, start, end)
-    # An older compact record is an index, not history: it is rebuilt from
-    # sections.json by this fold. Filing it in a section would be a summary of a
-    # summary, so the head keeps it and the fold opens after it.
-    last = max((i for i, r in enumerate(records) if r.get("t") == "compact"), default=-1)
-    if start <= last: start = _safe_start(records, last + 1, end)
 
     if end - start < MIN_FOLD_RECORDS: return None
     freed = sum(_chars(r) for r in records[start:end])
     if freed < MIN_SAVING_CHARS: return None
-    # The request still in force, if the fold swallowed it. Carried verbatim on
-    # the summary so a turn's own opening survives being folded.
+    # The request still in force, when the kept end does not have it. Marked as such on
+    # the record, or a model reads the last thing said to it as new. A turn long enough
+    # to be compacted twice said nothing since the last one, so it is on that record.
     request = ""
-    for r in reversed(records[start:end]):
-        if r.get("t") == "user" and (r.get("text") or "").strip():
-            request = r["text"]; break
+    if not said(records[end:]):
+        asked = said(records[start:end])
+        request = asked[-1] if asked else (records[last].get("request") or "" if last >= 0 else "")
     return {"start": start, "end": end, "freed": freed, "folded": end - start,
-            "request": request, "target": target, "head": head, "tail": tail,
+            "request": request, "target": target, "tail": tail,
             "sections": sections_of(records, start, end)}
+
+
+_TYPED = re.compile(r"<user_message>\n?(.*?)\n?</user_message>", re.S)
+
+
+def typed(rec: dict) -> str:
+    """What the person said in this record, or "". A user record is also how the runtime
+    puts its own words in front of the model, and those are not theirs."""
+    if rec.get("t") != "user": return ""
+    text, names = rec.get("text") or "", [i.get("name") or "image" for i in rec.get("images") or []]
+    if parts := rec.get("said"):
+        text = "\n\n".join(m.get("text") or "" for m in parts)
+        names = [n for m in parts for n in m.get("images") or []]
+    elif rec.get("note") or "<user_message>" in text:
+        # From before a record kept the two apart.
+        text, names = "\n\n".join(_TYPED.findall(text)), []
+    text = text.strip()
+    if names: text = (text + "\n" if text else "") + "[attached: " + ", ".join(names) + "]"
+    return text
+
+
+def said(records: list) -> list[str]:
+    """Everything the person said in these records, oldest first."""
+    out = []
+    for i, rec in enumerate(records):
+        # The words in front of a message that started a turn are the runtime's.
+        led = not rec.get("note") and i + 1 < len(records) and records[i + 1].get("t") == "peer"
+        text = "" if led else typed(rec)
+        if text and (not out or out[-1] != text): out.append(text)
+    return out
+
+
+def said_text(messages: list[str], room: int) -> tuple[str, int]:
+    """Their messages within `room`, and how many that is: the first, then as many of the
+    newest as fit, saying how many are missing between. Never a summary of one."""
+    short = [_middle(t, SAID_ONE) for t in messages]
+    if not short: return "", 0
+    spent, first = len(short[0]), len(short)
+    while first > 1 and spent + len(short[first - 1]) <= room:
+        first -= 1; spent += len(short[first])
+    out = [f"[1] {short[0]}"]
+    if first > 1: out.append(f"({first - 1} more here, not shown for length. The sections have them.)")
+    out += [f"[{i + 1}] {short[i]}" for i in range(first, len(short))]
+    return "\n\n".join(out), 1 + len(short) - first
+
+
+def _results(records: list):
+    """Every call in these records with the result that answered it."""
+    for i, rec in enumerate(records):
+        if rec.get("t") != "assistant": continue
+        for n, call in enumerate(rec.get("calls") or [], i + 1):
+            got = records[n] if n < len(records) and records[n].get("t") == "tool" else {}
+            yield call, got.get("result") if isinstance(got.get("result"), dict) else {}
+
+
+def changed_files(records: list) -> list[str]:
+    """Paths the file tool changed, newest first. What a shell command changed is not
+    known here, and the note is asked for it."""
+    out = {}
+    for call, result in _results(records):
+        args = call.get("args") or {}
+        if call.get("name") == "file" and args.get("action") in ("write", "edit", "move", "delete") \
+                and args.get("path") and "error" not in result:
+            path = str(args["path"])
+            out.pop(path, None); out[path] = args["action"]
+    return [p + (f" ({a}d)" if a in ("move", "delete") else "") for p, a in reversed(out.items())]
+
+
+_SKILL = re.compile(r'<skill name="([^"]*)" dir="([^"]*)">.*?</skill>', re.S)
+
+
+def skills_text(records: list, room: int) -> str:
+    """The skills loaded in these records, newest first: in full while there is room,
+    and past that by the file to read."""
+    found = {}
+    for rec, pair in [(r, None) for r in records if r.get("t") in ("user", "recall")] + \
+                     [(None, p) for p in _results(records) if p[0].get("name") == "skill"]:
+        if pair:
+            got = pair[1].get("result")
+            if isinstance(got, dict) and got.get("name"):
+                found[got["name"]] = (got.get("dir") or "", f"<skill name=\"{got['name']}\" dir=\"{got.get('dir') or ''}\">\n"
+                                      f"{got.get('instructions') or ''}\n</skill>")
+        else:
+            for m in _SKILL.finditer(rec.get("text") or ""): found[m[1]] = (m[2], m[0])
+    out = []
+    for name, (where, body) in reversed(found.items()):
+        if len(body) <= room:
+            room -= len(body); out.append(body)
+        else: out.append(f"{name}: read {where}/SKILL.md before going on with what it is for")
+    return "\n\n".join(out)
+
+
+def plan_text(session_dir) -> str:
+    """The to-do list as it stands, or "" when nothing on it is open."""
+    from tools.todo import state
+    try: items = state.load({"session_dir": str(session_dir)})["items"]
+    except Exception as e:
+        faults.note("the to-do list", e, "the compacted chat goes on without it")
+        return ""
+    if not any(i.get("state") in state.OPEN for i in items): return ""
+    return "\n".join(f"- [{i.get('state')}] {i.get('id')}. {i.get('text')}" for i in items)
+
+
+def earlier(session_dir, sections: list) -> list[dict]:
+    """The records every section so far was cut from, out of the archives, and the opening
+    of the conversation, which an older version kept and so filed in no section."""
+    out, open_ = [], {}
+    for n, s in enumerate(sections):
+        name = str(s.get("archive") or "")
+        if name not in open_:
+            try: open_[name] = store.read_jsonl(Path(session_dir) / name)
+            except (OSError, ValueError) as e:
+                faults.note(f"reading {name}", e, "what was said in it is not carried over")
+                open_[name] = []
+        out += open_[name][int(s.get("start") or 0) if n else 0:int(s.get("end") or 0)]
+    return out
+
+
+def still_read(records: list, base: str) -> set[str]:
+    """Files whose whole text is still in front of the model, as the edit gate names them."""
+    out = set()
+    for call, result in _results(records):
+        args = call.get("args") or {}
+        if call.get("name") == "file" and args.get("action") in ("read", "write") and args.get("path") \
+                and "error" not in result:
+            out.add(str((Path(base) / Path(str(args["path"])).expanduser()).resolve()))
+    return out
+
+
+def _middle(text: str, n: int) -> str:
+    """`text` with its middle cut out when it is over n characters."""
+    if len(text) <= n: return text
+    return f"{text[:n * 2 // 3].rstrip()}\n[{len(text) - n:,} characters cut]\n{text[-(n // 3):].lstrip()}"
 
 
 def _edges(text: str, n: int = THINKING_EDGE) -> str:
@@ -345,7 +463,11 @@ def _render(records: list, thinking: bool = False) -> str:
     out, thoughts = [], []
     for r in records:
         t = r.get("t")
-        if t == "user": out.append("USER: " + (r.get("text") or ""))
+        if t == "user":
+            words = typed(r)
+            if words: out.append("USER: " + words)
+            elif r.get("text"): out.append("RUNTIME: " + _middle(r["text"], 600))
+        elif t == "peer": out.append(f"ANOTHER AGENT, {r.get('from_name') or 'unnamed'}: " + (r.get("text") or ""))
         elif t == "assistant":
             said = (r.get("content") or "").strip()
             if said: out.append("AGENT: " + said)
@@ -370,13 +492,13 @@ def _render(records: list, thinking: bool = False) -> str:
 def _words(text: str, n: int) -> str:
     """`text` cut to n words, with a marker when it was. A cap that holds, not one
     a model is asked to respect: a summary twice its budget is paid every round."""
-    parts = text.split()
-    return text if len(parts) <= n else " ".join(parts[:n]).rstrip(" .,;:") + " ..."
+    ends = [m.end() for m in re.finditer(r"\S+", text)]
+    return text if len(ends) <= n else text[:ends[n - 1]].rstrip(" .,;:") + " ..."
 
 
 def compactor(cfg: dict = None) -> dict:
-    """Which provider and model write the sections and the note. Blank means the
-    conversation's own, which is what a fold did before there was a setting."""
+    """Which provider and model write the sections. Blank means the conversation's own.
+    The note is always the conversation's own model's: see note()."""
     from handler import config
     cfg = cfg if cfg is not None else config.load()
     got = cfg.get("compactor")
@@ -384,21 +506,20 @@ def compactor(cfg: dict = None) -> dict:
     return {"provider": str(got.get("provider") or ""), "model": str(got.get("model") or "")}
 
 
-def _ask(system: str, schema: dict, prompt: str, ctx=None) -> dict:
+def _ask(system: str, schema: dict, prompt: str, ctx=None, who: dict = None, effort: str = "low") -> dict:
     from handler.agent.subagent import AgentSpec, run as run_agent
-    who = compactor()
-    spec = AgentSpec(name="compactor", tools=[], effort="low", max_rounds=2,
+    who = who or compactor()
+    spec = AgentSpec(name="compactor", tools=[], effort=effort, max_rounds=2,
                      system=system, schema=schema,
                      provider=who["provider"], model=who["model"])
-    # Capped: the summarizer's own window is smaller than the conversation's, and a
-    # fold that cannot be read is worse than no fold.
-    return run_agent(spec, prompt[:300_000], ctx=ctx)
+    # A copy: several of these run at once, and a run writes into the ctx it is given.
+    return run_agent(spec, prompt, ctx=dict(ctx or {}))
 
 
 def summarize(records: list, ctx=None) -> dict:
     """One section, one model call: {topic, use_when, short, long} or {error}."""
     out = _ask(SUMMARY_PROMPT.replace("{budget}", str(LONG_WORDS)), SUMMARY_SCHEMA,
-               _render(records, thinking=True), ctx=ctx)
+               _middle(_render(records, thinking=True), NOTE_BLIND), ctx=ctx)
     if "error" in out: return {"error": out["error"]}
     got = out.get("output") or {}
     long = _words(str(got.get("long") or "").strip(), LONG_WORDS)
@@ -408,26 +529,90 @@ def summarize(records: list, ctx=None) -> dict:
         # Two sentences off the front of the detail, capped: a fallback for a model
         # that filled long and left this empty, not a second summary call.
         short = _words(" ".join(long.split(".")[:2]).strip() + ".", 60)
-    topic = " ".join(str(got.get("topic") or "").split()[:5])
+    topic = " ".join(str(got.get("topic") or "").split()[:8])
     return {"long": long, "short": short, "topic": topic,
             "use_when": str(got.get("use_when") or "").strip()}
 
 
-def note(previous: str, fresh: list, records: list, ctx=None) -> dict:
-    """The state note, rewritten from the old one, this fold's sections, the tail
-    still in context and the first thing asked. {state} or {error}."""
-    first = next((r.get("text") or "" for r in records if r.get("t") == "user"), "")
-    tail = records[-NOTE_TAIL:]
-    body = ("The note so far:\n\n" + (previous.strip() or "(none yet)") + "\n\n"
-            + "Sections this compaction just wrote, oldest first:\n\n"
-            + ("\n\n".join(f"[{e['id']}] {e['long']}" for e in fresh if e.get("long"))
-               or "(none: no section could be summarized)")
-            + "\n\nThe first thing that was asked:\n\n" + first[:4000]
-            + f"\n\nThe last {len(tail)} records, still in context:\n\n" + _render(tail))
-    out = _ask(STATE_PROMPT.replace("{budget}", str(NOTE_WORDS)), STATE_SCHEMA, body, ctx=ctx)
-    if "error" in out: return {"error": out["error"]}
-    text = _words(str((out.get("output") or {}).get("state") or "").strip(), NOTE_WORDS)
-    return {"state": text} if text else {"error": "the note came back empty"}
+def _note_room(who: dict) -> int:
+    """Characters of conversation the note's writer can be shown: half its window."""
+    from handler import config
+    from handler.agent import providers
+    name = who["provider"] or config.load().get("active") or "ollama"
+    try: window = config.context_window(name, who["model"] or config.model_for(name))
+    except Exception as e:
+        faults.note(f"the context window of {name}", e, "the note is written from less of the chat")
+        window = 0
+    return min(NOTE_READS, int(window * context.CHARS_PER_TOKEN / 2)) if window else NOTE_BLIND
+
+
+def note(previous: str, asked: str, records: list, ctx=None, who: dict = None) -> dict:
+    """Where things stand, written from the conversation itself. {state} or {error}.
+
+    `who` is the conversation's own provider and model. The compactor setting is for the
+    sections: a small model doing those costs a worse index, and a small model doing this
+    is every later round working from its idea of what was going on. It is asked only when
+    the conversation's own could not answer.
+    """
+    who = who or {"provider": "", "model": ""}
+    tries, out = [who] + [w for w in [compactor()] if w != who and w["provider"]], {}
+    for w in tries:
+        told = _render(records, thinking=True)
+        room = _note_room(w)
+        # The newest of it, when not all of it fits: the previous note covers the oldest.
+        if len(told) > room: told = "[earlier messages cut for length]\n" + told[-room:]
+        body = ("The previous note:\n\n" + (previous.strip() or "(none, this is the first)")
+                + "\n\nEverything the person has said:\n\n" + (asked or "(nothing)")
+                + "\n\nThe conversation since the previous note, oldest first:\n\n" + told
+                + "\n\nThat is where the conversation stands. Write the note.")
+        out = _ask(STATE_PROMPT.replace("{budget}", str(NOTE_WORDS)), STATE_SCHEMA, body,
+                   ctx=ctx, who=w, effort="medium")
+        text = _words(str((out.get("output") or {}).get("state") or "").strip(), NOTE_MOST)
+        if text: return {"state": text}
+        stop = (ctx or {}).get("cancelled")
+        if callable(stop) and stop(): break
+    return {"error": out.get("error") or "the note came back empty"}
+
+
+class Unwritten(Exception):
+    """Nothing was compacted, and nothing was changed: the note could not be written, or
+    the person stopped it."""
+
+
+def write(records: list, plan: dict, previous: str, asked: str, ctx=None, who: dict = None,
+          must: bool = False, stop=None):
+    """The note and one summary per section, as many at once as WRITERS allows. Yields
+    how many are done, and returns (note, summaries in order).
+
+    Raises Unwritten when the note fails, unless `must`: then the conversation cannot go
+    on as it is, and a stale note is better than none of it.
+    """
+    stop = stop or (lambda: False)
+    side = {**(ctx or {}), "cancelled": stop}
+    cuts = plan["sections"]
+    pool = ThreadPoolExecutor(WRITERS, thread_name_prefix="compact")
+    try:
+        def go(fn, *args, **kw):
+            return pool.submit(contextvars.copy_context().run, fn, *args, **kw)
+        # First in, so the one that decides whether any of this happens is not waited for.
+        first = go(note, previous, asked, records[plan["start"]:], ctx=side, who=who)
+        rest = {go(summarize, records[a:b], ctx=side): n for n, (a, b) in enumerate(cuts)}
+        state, got, done = {}, [{"error": "not written"}] * len(cuts), 0
+        for job in as_completed([first, *rest]):
+            try: out = job.result()
+            except Exception as e: out = {"error": f"{type(e).__name__}: {e}"}
+            if stop(): raise Unwritten("it was stopped")
+            if job is first:
+                state = out
+                if "error" in out and not must: raise Unwritten(out["error"])
+            else: got[rest[job]] = out
+            done += 1
+            yield done
+    finally:
+        # Not waited for: a stopped one ends by itself, and one whose note failed is
+        # finishing a summary nobody will read.
+        pool.shutdown(wait=False, cancel_futures=True)
+    return state, got
 
 
 def entry(n: int, got: dict, archive: str, a: int, b: int, records: list) -> dict:
@@ -442,37 +627,44 @@ def entry(n: int, got: dict, archive: str, a: int, b: int, records: list) -> dic
     return out
 
 
-def record_text(state: str, sections: list) -> str:
-    """The compact record's text: what is true now, then one line per section.
-    Rebuilt from sections.json on every fold, never carried forward."""
-    lines = ["State now:", state.strip() or "(no note yet)", "",
-             "Sections, oldest first. Each one is the past as it was at the compaction that "
-             "wrote it, not current state: the note above is current. "
-             "history(id) opens one. Each line is id, topic, when to read it, size."]
-    for s in sections:
+def record_text(state: str, sections: list, asked: str = "", plan: str = "",
+                files: list = (), skills: str = "") -> str:
+    """The compact record's text. Rebuilt every time, never carried forward."""
+    parts = ["# Where things stand\n\n" + (state.strip() or "(no note could be written: go by the messages "
+                                             "below, and read a section before relying on what happened in it)")]
+    if plan: parts.append("# The to-do list\n\n" + plan)
+    if files:
+        more = f"\n- and {len(files) - FILES_MOST} more" if len(files) > FILES_MOST else ""
+        parts.append("# Files changed so far, newest first\n\n" + "\n".join(f"- {f}" for f in files[:FILES_MOST]) + more)
+    if skills: parts.append("# Skills loaded earlier\n\nNobody is asking for these again. Follow one where "
+                             "what you are doing still calls for it.\n\n" + skills)
+    lines = ["# Sections, oldest first", "",
+             "The past, as it was when each was written. `history(id)` opens one."]
+    for n, s in enumerate(sections):
         topic = (s.get("topic") or "untitled").strip().rstrip(".")
-        bits = [f"{s['id']}.", topic + "."]
-        when = (s.get("use_when") or "").strip().rstrip(".")
-        if when: bits.append(when + ".")
-        bits.append(f"{s.get('size', 0) // 1000}k chars")
-        lines.append(" ".join(bits))
-    return "\n".join(lines)
+        # What came of it, for the ones still likely to matter. The rest say when to look.
+        recent = n >= len(sections) - SHORT_INDEXED
+        about = ((s.get("short") if recent else "") or s.get("use_when") or "").strip().rstrip(".")
+        lines.append(f"{s['id']}. {topic}." + (f" {about}." if about else "") + f" {s.get('size', 0) // 1000}k chars")
+    parts.append("\n".join(lines))
+    if asked:
+        parts.append("# What the person said, word for word, oldest first\n\n" + asked)
+    return "\n\n".join(parts)
 
 
-def fold(records: list, start: int, end: int, steps: dict) -> list:
-    """records with [start, end) replaced by one compact record, in place.
+def fold(records: list, end: int, steps: dict) -> list:
+    """records[:end] replaced by one compact record, in place.
 
-    Every older compact record goes with it: the index is rebuilt from
-    sections.json, so a second copy is a stale one taking up the head.
+    Everything in front of `end` goes, an older compact record and whatever an older
+    version kept of the opening with it. The index is rebuilt from sections.json and what
+    the person said is on the new record, so either would be the same thing twice.
     """
     rec = {"t": "compact", "ts": store.now_iso(), "text": steps["text"],
-           "folded": end - start, "freed": steps["freed"]}
+           "folded": end - steps["start"], "freed": steps["freed"]}
+    # What a screen says about it, now and when the conversation is opened again.
+    if steps.get("shown"): rec["shown"] = steps["shown"]
     if steps.get("request"): rec["request"] = steps["request"]
-    # No join across the seam: plan never leaves a user turn at `end` (see there),
-    # so dropping an older compact cannot put two user records together, and
-    # rewriting a record to fit the seam would move its words and lose its images.
-    before = [r for r in records[:start] if r.get("t") != "compact"]
-    records[:] = before + [rec] + list(records[end:])
+    records[:] = [rec] + records[end:]
     return records
 
 
@@ -558,17 +750,15 @@ def check():
     p = plan(big, used=before, limit=limit)
     assert p, "expected a plan at this size"
     after = before - context.tokens_for_chars(p["freed"]) + context.tokens_for_chars(400)
-    assert p["start"] > 0 and p["end"] <= len(big), p
-    # Kept side opens on something legal: not a tool result, and not a user turn
-    # either, since the compact replays as a user message right in front of it.
-    assert p["end"] == len(big) or big[p["end"]].get("t") not in ("tool", "user"), p
+    assert p["start"] == 0 and p["end"] < len(big), p
+    # Kept side opens on something legal.
+    assert big[p["end"]].get("t") in ("user", "assistant"), p
     # It folds below the trigger rather than down to it, or the next round folds again.
     assert after < limit * FOLD_TO, (after, limit, p)
+    assert p["request"] == "", "the last request is in the kept end, so it is not said twice"
 
-    # A later request that the fold swallows is carried on the record, not lost.
-    # Pattern of a long turn: an opening, then a second request, then the work it
-    # set off, then the tail. The head keeps the opening; the second request is in
-    # the middle and has to come back with the summary.
+    # A long turn: a request, then more work than the tail holds. It is still what the
+    # work is for, so it is carried on the record.
     turn = ([{"t": "user", "text": "opening ask" * 40}] +
             [{"t": "assistant", "content": "filler " * 300, "calls": []} for _ in range(60)] +
             [{"t": "user", "text": "SECOND REQUEST: rename the field"}] +
@@ -578,16 +768,43 @@ def check():
     assert q, "expected a plan"
     assert q["request"].startswith("SECOND REQUEST"), q["request"][:40]
 
-    # A conversation that ends on the user's own turn folds that turn rather than
-    # keeping it: a user record at the seam would be the second user message in a
-    # row once the compact merged. The turn comes back as `request`, word for word.
+    # One that is longer than the tail by itself stays where it is, as the last thing said.
     last_word = ([{"t": "user", "text": "opening " * 60}] +
                  [{"t": "assistant", "content": "work " * 400, "calls": []} for _ in range(120)] +
-                 [{"t": "user", "text": "and now the last word " * 2500}])
+                 [{"t": "user", "text": "and now the last word " * 9000}])
     pw = plan(last_word, used=tokens(last_word), limit=tokens(last_word) * 2 // 3)
-    assert pw, "expected a plan"
-    assert pw["end"] == len(last_word), (pw["end"], len(last_word))
-    assert pw["request"].startswith("and now the last word"), pw["request"][:40]
+    assert pw and pw["end"] == len(last_word) - 1 and not pw["request"], pw
+
+    # Compacted twice within one turn: nothing was said since, so the request is the one
+    # the last compaction carried.
+    long_turn = ([{"t": "compact", "text": "a note", "request": "THE JOB"}] +
+                 [{"t": "assistant", "content": "work " * 400, "calls": []} for _ in range(120)])
+    pl = plan(long_turn, used=tokens(long_turn), limit=tokens(long_turn) * 2 // 3)
+    assert pl and pl["request"] == "THE JOB", pl
+
+    # What a person said, apart from what the runtime put in front of the model.
+    mixed = [{"t": "user", "text": "build it"}, {"t": "recall", "text": "3 memories"},
+             {"t": "user", "note": True, "text": "todo: 1/2 done"},
+             {"t": "user", "note": True, "text": "the user sent this\n\n<user_message>\nin blue\n</user_message>"},
+             {"t": "user", "note": True, "text": "x", "said": [{"text": "no, red", "images": ["a.png"]}]},
+             {"t": "user", "text": "Another agent wrote"}, {"t": "peer", "text": "hello"}]
+    assert said(mixed) == ["build it", "in blue", "no, red\n[attached: a.png]"], said(mixed)
+    # The first and the newest survive a small room, and the gap is owned up to.
+    few, shown = said_text([f"message {n} " + "x" * 100 for n in range(50)], 1000)
+    assert few.startswith("[1] message 0 ") and "[50] message 49 " in few and "not shown" in few, few
+    assert shown == few.count(" message "), (shown, few)
+    assert _words("## A\n- one\n- two three", 4) == "## A\n- one ...", _words("## A\n- one\n- two three", 4)
+
+    # Files and skills are read off the records: a failed edit changed nothing.
+    did = lambda name, args, result: [{"t": "assistant", "calls": [{"name": name, "args": args}]},
+                                      {"t": "tool", "name": name, "result": result}]
+    work = (did("file", {"action": "edit", "path": "/a"}, {"result": {}}) + did("file", {"action": "write", "path": "/b"}, {"result": {}})
+            + did("file", {"action": "edit", "path": "/c"}, {"error": "old string not found"})
+            + did("file", {"action": "read", "path": "/d"}, {"result": {}}))
+    assert changed_files(work) == ["/b", "/a"], changed_files(work)
+    assert still_read(work, "/") == {str(Path(p).resolve()) for p in ("/b", "/d")}, still_read(work, "/")
+    skill = [{"t": "recall", "text": 'skill loaded: x\n\n<skill name="x" dir="/s/x">\nbe brief\n</skill>'}]
+    assert "be brief" in skills_text(skill, 500) and skills_text(skill, 5).startswith("x: read /s/x/SKILL.md")
 
     # Three sections, cut on user turns, covering the fold exactly once. One block
     # is a request and the work after it, sized at one section.
@@ -632,7 +849,7 @@ def check():
              [{"t": "user", "text": "carry on"}])
     p2 = plan(again, used=tokens(again), limit=tokens(again) * 2 // 3)
     assert p2, "expected a second plan"
-    assert p2["start"] > 1, p2["start"]
+    assert p2["start"] == 2, p2["start"]
     assert all(a > 1 for a, _ in p2["sections"]), p2["sections"]
 
     # A failed summary still leaves an entry with its range, and the index names
@@ -648,40 +865,26 @@ def check():
                   "archive/03.jsonl", n * 10, n * 10 + 10, [{"t": "user", "text": "y"}])
             for n in (1, 2, 3)]
     text = record_text("the task, where it stands, the next step", kept + [lost])
-    assert text.startswith("State now:\nthe task"), text[:40]
+    assert text.startswith("# Where things stand\n\nthe task"), text[:40]
     for n in (1, 2, 3, 7):
         assert sum(1 for line in text.splitlines() if line.startswith(f"{n}. ")) == 1, (n, text)
-    assert "read before touching file 2" in text
+    assert "S2" in text, "the index says what came of a section"
 
-    # Folding is in place and shrinks the list by exactly what it replaced.
+    # Compacting is in place, and leaves one record in front of what was kept.
     n = len(big)
-    steps = dict(p, text="a note and an index")
-    fold(big, p["start"], p["end"], steps)
-    assert len(big) == n - p["folded"] + 1, (len(big), n, p["folded"])
-    assert big[p["start"]].get("t") == "compact"
+    fold(big, p["end"], dict(p, text="a note and an index"))
+    assert len(big) == n - p["end"] + 1 and big[0].get("t") == "compact", (len(big), n, p["end"])
+    fold(turn, q["end"], dict(q, text="s"))
+    assert turn[0].get("request", "").startswith("SECOND REQUEST")
 
-    # The carried request survives the fold itself, not just the plan.
-    n2 = len(turn)
-    fold(turn, q["start"], q["end"], dict(q, text="s"))
-    assert len(turn) == n2 - q["folded"] + 1
-    assert turn[q["start"]].get("request", "").startswith("SECOND REQUEST")
-
-    # One compact record, ever: the older one is dropped, and the two user turns
-    # it was sitting between do not end up touching.
-    twice = ([{"t": "user", "text": "first ask"}] +
-             [{"t": "assistant", "content": "work " * 300, "calls": []} for _ in range(40)] +
-             [{"t": "user", "text": "second ask"}] +
-             [{"t": "assistant", "content": "more work " * 300, "calls": []} for _ in range(40)] +
-             [{"t": "user", "text": "third ask"}])
-    p3 = plan(twice, used=tokens(twice), limit=tokens(twice) * 2 // 3)
-    assert p3, "expected a plan"
-    twice.insert(p3["start"], {"t": "compact", "text": "an older note and index"})
-    p3 = plan(twice, used=tokens(twice), limit=tokens(twice) * 2 // 3)
-    assert p3 and p3["start"] > 1, p3
-    fold(twice, p3["start"], p3["end"], dict(p3, text="the new note and index"))
-    assert sum(1 for r in twice if r.get("t") == "compact") == 1, twice
-    assert all(not (twice[i - 1].get("t") == "user" and twice[i].get("t") == "user")
-               for i in range(1, len(twice))), "two user turns in a row"
+    # A conversation an older version compacted has its opening in front of that record.
+    # Neither is left standing in front of the new one.
+    old = ([{"t": "user", "text": "first ask"}, {"t": "compact", "text": "an older note and index"}] +
+           [{"t": "assistant", "content": "work " * 300, "calls": []} for _ in range(90)])
+    p3 = plan(old, used=tokens(old), limit=tokens(old) * 2 // 3)
+    assert p3 and p3["start"] == 2, p3
+    fold(old, p3["end"], dict(p3, text="the new note and index"))
+    assert [r["t"] for r in old[:2]] == ["compact", "assistant"] and "new note" in old[0]["text"], old[:2]
     print("compact: ok")
 
 

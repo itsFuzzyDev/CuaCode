@@ -76,6 +76,17 @@ def read_jsonl(p: Path) -> list[dict]:
         except json.JSONDecodeError: continue
     return out
 
+def dropped(before: list[dict], after: list[dict]) -> list[dict]:
+    """The records of one list that the list replacing it no longer has."""
+    kept = {json.dumps(r, sort_keys=True, default=str) for r in after}
+    return [r for r in before if json.dumps(r, sort_keys=True, default=str) not in kept]
+
+def archived(d: Path, live: list[dict]) -> list[dict]:
+    """Every record compaction took out of this conversation, oldest first. Each archive is
+    the whole list as it stood, so what one dropped is what the next does not have."""
+    lists = [read_jsonl(p) for p in sorted((d / "archive").glob("*.jsonl"))] + [live]
+    return [r for old, new in zip(lists, lists[1:]) for r in dropped(old, new)]
+
 def append_jsonl(p: Path, records: list[dict]):
     if not records: return
     p.parent.mkdir(parents=True, exist_ok=True)

@@ -18,7 +18,7 @@ from functools import partial
 
 from handler import config, context, environment, faults, gate, peers, usage, version
 from handler.agent import compact, inline, stepname
-from handler.agent.main import generate, _compact_now
+from handler.agent.main import generate, compacting
 from tools.loader import registry
 from handler.agent import providers
 from handler.session import store
@@ -432,44 +432,41 @@ class Worker:
         return None
 
     def fold_now(self) -> str:
-        """Fold the conversation down this instant and say what it bought.
+        """Compact the conversation this instant and say what it bought.
 
-        A forced fold ignores the trigger: the point of typing `/compact` is to stop
-        waiting on a limit, possibly the one just moved. It goes through the same
-        `_compact_now` the round loop uses, so there is one implementation of a fold
-        and not a second one here that drifts from it -- which is what happened first
-        time, with this function quietly keeping its own copy of the arithmetic.
+        Asked for by hand, so it does not wait for the trigger. It is the round loop's own
+        compacting(), run with no round around it.
         """
-        # Treating the conversation as over the line: the target is half of what is in
-        # hand, so the fold aims below it and leaves room rather than landing on it.
+        # As if it were over the line, by enough to be worth it and not by so much that
+        # most of the recent end goes too.
         here = compact.tokens(self.messages)
-        if not here:
-            return "There is not enough here to compact yet"
-        # The one place the emit goes in for a fold with no round around it.
-        self.ctx["emit"] = self._fold_progress
+        nothing = "There is not enough here to compact yet"
+        if not here: return nothing
+        # A run of its own as far as stopping goes, so that Esc reaches it.
+        self.ipc.begin_run()
+        work = compacting(self.messages, used=here, limit=max(here * 3 // 4, 1), ctx=self.ctx,
+                          stop=self.ipc.cancelled)
         try:
-            said = _compact_now(self.messages, used=here, limit=max(here // 2, 1), ctx=self.ctx)
+            while True:
+                # A status line is only drawn while the frontend thinks something is in
+                # flight, so this says that it is.
+                self.ipc.send("status", {**self.fold_fields(next(work)), "status": "running"})
+        except StopIteration as over:
+            if not over.value: return nothing
+            self.ipc.send("token", {"state": "notice", "token": over.value["text"],
+                                    "compacted": over.value["shown"]})
+            return ""
+        except compact.Unwritten as e:
+            if self.ipc.cancelled(): return "Stopped. The chat is as it was"
+            return f"Nothing was compacted, because the note to carry on from could not be written. The error was: {e}"
         finally:
-            self.ctx.pop("emit", None)
-            # The line has to come down again whether or not the fold worked.
-            self.ipc.send("status", {"state": "compacting", "stage": "done"})
-        return said or "There is not enough here to compact yet"
+            self.ipc.end_run()
 
-    def _fold_progress(self, ev: dict):
-        """A fold's own events, for a fold that is not running inside a round.
-
-        `/compact` runs on the main loop with no generate() around it, so there is no
-        outbox to drain and nothing would reach the screen while a model call runs.
-        Sent straight out instead, and the state is set to "running" first: a status
-        line is only drawn while the frontend thinks a turn is in flight, so without
-        that the fold would be happening invisibly.
-        """
-        stage = ev.get("stage", "")
-        self.ipc.send("status", {"state": "compacting", "stage": stage,
-                                 "folded": ev.get("folded", 0), "freed": ev.get("freed", 0),
-                                 # A frontend that only reads `status` still knows a turn is
-                                 # in flight, so it keeps its status line up.
-                                 "status": "running" if stage == "start" else ""})
+    @staticmethod
+    def fold_fields(ev: dict) -> dict:
+        """A `compacting` chunk as the screen is sent it."""
+        return {"state": "compacting", "stage": ev.get("stage", ""), "folded": ev.get("folded", 0),
+                "freed": ev.get("freed", 0), "step": ev.get("done", 0), "steps": ev.get("of", 0)}
 
     # ---- sessions ----
 
@@ -814,8 +811,10 @@ class Worker:
                     # "thinking" for however long the summarizer takes, with nothing
                     # saying what the wait is for. Its own state, so the frontend can
                     # draw it quietly and differently.
-                    yield "status", {"state": "compacting", "stage": chunk.get("stage", ""),
-                                     "folded": chunk.get("folded", 0), "freed": chunk.get("freed", 0)}
+                    yield "status", self.fold_fields(chunk)
+                    # The history may be a new and shorter one, so an error later in this
+                    # round goes back to its end and not to a place in the old one.
+                    if chunk.get("stage") == "done": round_mark = len(self.messages)
                 elif typ == "retry":
                     # No "status" key, same as rate: a frontend must not be knocked off
                     # thinking or tooling by it.
@@ -883,15 +882,18 @@ class Worker:
                 elif typ == "notice":
                     # Recorded by the peer branch above, or as the user's turn below --
                     # marked as a note, so reopening the conversation draws runtime text
-                    # as the notice it was and not as something the person typed.
-                    if not peer_from:
+                    # as the notice it was and not as something the person typed. A
+                    # `local` one is for the screen: the model was never told it. What a
+                    # person typed is theirs whoever's message started the turn.
+                    if not chunk.get("local") and (not peer_from or chunk.get("from_user")):
                         self.sess.add_user(chunk.get("text", ""), chunk.get("images") or None,
                                            note=True, said=chunk.get("said"), show=chunk.get("show"))
                     # Only the runtime half goes to the frontend: it drew the user's
                     # line when they typed it.
                     shown = chunk.get("show", chunk.get("text", ""))
                     if shown:
-                        yield "token", {"state": "notice", "token": shown, "status": "running"}
+                        yield "token", {"state": "notice", "token": shown, "status": "running",
+                                        **({"compacted": chunk["compacted"]} if chunk.get("compacted") else {})}
                 elif typ == "tool_output":
                     result = chunk.get("result", {})
                     name = chunk.get("name")
@@ -933,9 +935,6 @@ class Worker:
                     # Its own guard so the cleanup below still runs; said, because a
                     # provider socket left open is a leak nobody would ever see.
                     faults.note("closing the turn's generator", e, "the run is still closed below")
-            # generate() puts its own outbox here; left behind, the next subagent asked
-            # to report progress would append into a list nobody reads again.
-            self.ctx.pop("emit", None)
             # Anything typed during the turn that the loop never reached goes back on
             # the inbox and is answered as an ordinary next message.
             ipc.end_run()

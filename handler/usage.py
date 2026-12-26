@@ -137,6 +137,24 @@ def of_records(records: list[dict]) -> dict:
     return {**total, "models": dict(models), "days": dict(days)}
 
 
+def plus(a: dict, b: dict) -> dict:
+    """Two totals as one, breakdowns included. A peak is the larger of the two and an
+    estimate anywhere makes the sum one; everything else adds up."""
+    out = dict(a)
+    for k, v in b.items():
+        if k not in out: out[k] = v
+        elif isinstance(v, dict): out[k] = plus(out[k], v)
+        elif k == "peak": out[k] = max(out[k], v)
+        elif isinstance(v, bool): out[k] = out[k] or v
+        else: out[k] = out[k] + v
+    return out
+
+
+def past_of(records: list[dict]) -> dict:
+    """What a conversation keeps of the rounds compaction takes out of it."""
+    return {"usage": of_records(records), "turns": sum(1 for r in records if r.get("t") == "assistant")}
+
+
 def _blank() -> dict:
     return {"in": 0, "out": 0, "cache": 0, "think": 0, "secs": 0.0, "rounds": 0, "peak": 0}
 
@@ -207,6 +225,15 @@ def _repaired(meta: dict) -> dict:
     work: it happens once per session that predates the field.
     """
     u = meta.get("usage") or {}
+    if meta.get("compactions") and "past" not in meta:
+        # Compacted before what that took away was kept, so the total is short by it.
+        try: d = store.path(meta.get("id") or "")
+        except ValueError: return u
+        past = past_of(store.archived(d, store.read_jsonl(d / "messages.jsonl")))
+        u = plus(past["usage"], u)
+        store.write_json(d / "meta.json", {**meta, "past": past, "usage": u,
+                                           "turns": past["turns"] + (meta.get("turns") or 0)})
+        return u
     if not u or not u.get("rounds") or u.get("peak"): return u
     sid = meta.get("id") or ""
     try: d = store.path(sid)

@@ -10,7 +10,8 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use crate::wire::Event;
+use crate::steps;
+use crate::wire::{Compacted, Event};
 
 /// One thing in the transcript.
 #[derive(Debug, Clone, PartialEq)]
@@ -196,6 +197,8 @@ pub struct Transcript {
     facts: HashMap<usize, Fact>,
     /// The whole text of a notice that is drawn as its head.
     told: HashMap<usize, String>,
+    /// The notices a compaction left, and what each one did.
+    compacted: HashMap<usize, Compacted>,
     /// When a thought began, and how long it had run at its last word.
     thoughts: HashMap<usize, (Option<Instant>, f64)>,
     spans: Vec<Span>,
@@ -247,6 +250,13 @@ impl Transcript {
                 let text = ev.token_text();
                 if text.trim_start().starts_with("todo:") && text.contains("<todo_status>") {
                     return false;
+                }
+                // Said the same way now and when the chat is opened again, by which time
+                // the worker's own sentence about it is gone.
+                if let Some(did) = &ev.payload.compacted {
+                    self.compacted.insert(self.rows.len(), did.clone());
+                    self.rows.push(Row::Notice { head: steps::compacted(did), hidden: 0 });
+                    return true;
                 }
                 let row = Row::notice(text.clone());
                 if matches!(row, Row::Notice { hidden, .. } if hidden > 0) {
@@ -474,6 +484,11 @@ impl Transcript {
     /// All of a notice whose row keeps only the head of it.
     pub fn told(&self, row: usize) -> &str {
         self.told.get(&row).map_or("", String::as_str)
+    }
+
+    /// What the compaction this notice is about did.
+    pub fn compacted(&self, row: usize) -> Option<&Compacted> {
+        self.compacted.get(&row)
     }
 
     pub fn fact(&self, row: usize) -> Option<&Fact> {
