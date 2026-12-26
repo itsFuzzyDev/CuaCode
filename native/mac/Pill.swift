@@ -68,7 +68,8 @@ final class Pill: NSObject {
         if s.width > 0, s.height > 0 { shape = s }
         // A small pill turning up says nothing to somebody who is looking elsewhere. So it says
         // it large first, and again whenever it has been away for a while.
-        if first, Date().timeIntervalSince(hidden) > 120 { greet() }
+        // Not over a film: with something full screen the small one is enough.
+        if first, Date().timeIntervalSince(hidden) > 120, !Private.fullScreen(on: p.screen ?? NSScreen.main) { greet() }
         lay(animated: !first, first: first)
         if first {
             p.alphaValue = 0; p.orderFrontRegardless()

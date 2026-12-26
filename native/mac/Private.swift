@@ -73,6 +73,97 @@ enum Private {
         return (captureOf?(connection(), &id, 1, 1 << 11 | 1 << 8)?.takeRetainedValue() as? [CGImage])?.first
     }
 
+    private static let displays = find("CGSCopyManagedDisplaySpaces", (@convention(c) (UInt32) -> Unmanaged<CFArray>?).self)
+    private static let remote = find("_AXUIElementCreateWithRemoteToken", (@convention(c) (CFData) -> Unmanaged<AXUIElement>?).self)
+
+    private static let shownOn = find("SLSCopyWindowsWithOptionsAndTags", (@convention(c) (UInt32, UInt32, CFArray, UInt32, UnsafeMutablePointer<UInt64>, UnsafeMutablePointer<UInt64>) -> Unmanaged<CFArray>?).self)
+
+    /// The space in view on each display, and whether something fills it.
+    private static func inView() -> [(id: UInt64, full: Bool, display: String)] {
+        guard let connection, let all = displays?(connection())?.takeRetainedValue() as? [[String: Any]] else { return [] }
+        return all.compactMap { d in
+            guard let now = d["Current Space"] as? [String: Any], let id = (now["id64"] as? NSNumber)?.uint64Value else { return nil }
+            return (id, (now["type"] as? NSNumber)?.intValue == 4, d["Display Identifier"] as? String ?? "")
+        }
+    }
+    /// Whether the person has something full screen on this screen.
+    static func fullScreen(on screen: NSScreen?) -> Bool {
+        let view = inView()
+        // Without a space for each display there is one entry, and it is not named after any.
+        if view.count == 1 { return view[0].full }
+        guard let n = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let uuid = CGDisplayCreateUUIDFromDisplayID(n.uint32Value)?.takeRetainedValue(), let name = CFUUIDCreateString(nil, uuid) as String? else { return false }
+        return view.contains { $0.full && $0.display == name }
+    }
+
+    /// What the window server has of an app, whether or not the app can be asked about it. `far`
+    /// is what is only on spaces that are not in view, and `away` the part of that which is shown
+    /// there: not a tab behind another one, and not a window that is minimized or only kept.
+    struct Listed { var all: Set<UInt32> = [], far: Set<UInt32> = [], away: [UInt32] = [] }
+    static func listed(_ pid: pid_t) -> Listed {
+        var out = Listed()
+        let view = Set(inView().map(\.id))
+        guard let connection else { return out }
+        var ids: [UInt32] = [], spaces: Set<UInt64> = []
+        for w in CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [] {
+            guard w[kCGWindowOwnerPID as String] as? pid_t == pid, w[kCGWindowLayer as String] as? Int == 0, let id = w[kCGWindowNumber as String] as? UInt32 else { continue }
+            out.all.insert(id)
+            guard !view.isEmpty, w[kCGWindowIsOnscreen as String] as? Bool != true else { continue }
+            let on = (spacesOf?(connection(), 7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue() as? [NSNumber] ?? []).map(\.uint64Value)
+            guard !on.isEmpty, view.isDisjoint(with: on) else { continue }
+            out.far.insert(id)
+            if bounds(w).width > 100, bounds(w).height > 80 { ids.append(id); spaces.formUnion(on) }
+        }
+        if !ids.isEmpty, let shownOn {
+            var set: UInt64 = 0, clear: UInt64 = 0
+            let shown = Set((shownOn(connection(), 0, spaces.map { NSNumber(value: $0) } as CFArray, 2, &set, &clear)?.takeRetainedValue() as? [NSNumber] ?? []).map(\.uint32Value))
+            out.away = ids.filter(shown.contains)
+        }
+        return out
+    }
+
+    private static var known: [UInt32: AXUIElement] = [:], missed: [UInt32: (at: Date, times: Int)] = [:]
+    /// The windows of the app that are shown on spaces not in view, which the app itself does not
+    /// list. They are found by going through its elements by number: a window is among the first
+    /// of them. The way that AltTab and yabai do it. On the one queue that looks for windows.
+    static func windowsAway(_ pid: pid_t) -> [AXUIElement] {
+        let ids = listed(pid).away
+        guard !ids.isEmpty else { return [] }
+        for id in ids {
+            var v: CFTypeRef?
+            if let e = known[id], AXUIElementCopyAttributeValue(e, "AXRole" as CFString, &v) == .invalidUIElement { known[id] = nil }
+        }
+        known = known.filter { info($0.key) != nil }; missed = missed.filter { info($0.key) != nil }
+        // What is not found, such as a sheet, is looked for less and less often.
+        var left = Set(ids.filter { id in known[id] == nil && missed[id].map { Date().timeIntervalSince($0.at) >= min(30, pow(2, Double($0.times - 1))) } ?? true })
+        // A window has no number until the app has been asked about it. In front or not, on this
+        // space or not, it does say which one it would type into.
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.3)
+        if !left.isEmpty {
+            for key in ["AXFocusedWindow", "AXMainWindow"] {
+                if let w = element(attr(root, key)), let id = windowID(w), left.remove(id) != nil { AXUIElementSetMessagingTimeout(w, 2); known[id] = w }
+            }
+        }
+        let end = Date().addingTimeInterval(0.4)
+        var n: UInt64 = 0
+        while !left.isEmpty, n < 4000, Date() < end {
+            var token = Data()
+            withUnsafeBytes(of: pid) { token.append(contentsOf: $0) }
+            withUnsafeBytes(of: Int32(0)) { token.append(contentsOf: $0) }
+            withUnsafeBytes(of: Int32(0x636f_636f)) { token.append(contentsOf: $0) }
+            withUnsafeBytes(of: n) { token.append(contentsOf: $0) }
+            n += 1
+            guard let e = remote?(token as CFData)?.takeRetainedValue() else { continue }
+            AXUIElementSetMessagingTimeout(e, 0.3)
+            guard attr(e, "AXRole") as? String == "AXWindow", let id = windowID(e), left.remove(id) != nil else { continue }
+            AXUIElementSetMessagingTimeout(e, 2)
+            known[id] = e; missed[id] = nil
+        }
+        left.forEach { missed[$0] = (Date(), (missed[$0]?.times ?? 0) + 1) }
+        return ids.compactMap { known[$0] }
+    }
+
     /// A window that an app keeps and does not show is on none. Where macOS does not say, no.
     static func onSomeSpace(_ window: UInt32) -> Bool {
         guard let connection, let got = spacesOf?(connection(), 7, [NSNumber(value: window)] as CFArray)?.takeRetainedValue() else { return false }

@@ -31,7 +31,7 @@ for line in sys.stdin:
     if op == "halt": say({"event": "stop"}); continue
     if op == "where": say({"event": "where", "drawings": [] if own == "clear" else ["circle on Save"]}); continue
     if op == "clear": own = "clear"; continue
-    if op == "whose": say({"id": n, "ok": {"theirs": not own or c.get("window") == "Mail to Sam", "app": c["app"], "window": "Mail to Sam", "pid": 7, "wid": 70, **({"choices": [{"wid": 70, "title": "Home"}, {"wid": 71, "title": "Work: Calendar"}], "copies": 2 if c["app"] == "Twins" else 1} if c["app"] in ("Many", "Twins") and not c.get("window") else {}), "id": {"Passwords": "com.apple.Passwords"}.get(c["app"], "org.test." + c["app"].lower()), "own": own, "tabs": c["app"] == "Firefox", "elsewhere": c["app"] == "Far"}}); continue
+    if op == "whose": say({"id": n, "ok": {"theirs": not own or c.get("window") == "Mail to Sam", "app": c["app"], "window": "Mail to Sam", "pid": 7, "wid": 70, **({"choices": [{"wid": 70, "title": "Home"}, {"wid": 71, "title": "Work: Calendar"}], "copies": 2 if c["app"] == "Twins" else 1} if c["app"] in ("Many", "Twins") and not c.get("window") else {}), "id": {"Passwords": "com.apple.Passwords"}.get(c["app"], "org.test." + c["app"].lower()), "own": own, "tabs": c["app"] == "Firefox", "elsewhere": c["app"] == "Far", "watched": c["app"] == "Film", "away": c["app"] == "Away"}}); continue
     if op == "use": own = True; say({"event": "using", "app": "picked " + str(c["wid"]), "window": "", "w": 1, "h": 1}); say({"id": n, "ok": {}}); continue
     if op == "give back": own = False; say({"id": n, "ok": {}}); continue
     if op == "release": halted = True; say({"event": "using", "app": "late", "window": "", "w": 1, "h": 1}); continue
@@ -377,6 +377,29 @@ def test_nothing_is_drawn_on_a_window_they_want_left_alone():
     else: raise AssertionError("it was drawn")
     c, asked, _ = ctx(_mac.NO)
     assert _mac.ask(c, "show", marks=[{"note": "hi"}])["showing"] and not asked, "a card is on no window of theirs"
+
+
+def test_nothing_is_opened_over_what_they_watch_full_screen():
+    helper()
+    for answer, op in ((_mac.YES, "open"), (_mac.LEAVE, "look")):
+        c, asked, _ = ctx(answer, permissions="bypass" if op == "open" else "ask")
+        try: _mac.ask(c, op, app="Film", open="https://example.com")
+        except RuntimeError as e: assert "full screen" in str(e), e
+        else: raise AssertionError((op, "a window came up over it"))
+        assert len(asked) == (op == "look")
+    c, _, _ = ctx(_mac.YES)
+    helper()
+    assert _mac.ask(c, "look", app="Film")["op"] == "look", "what they are watching can be asked about"
+    assert _mac.ask(c, "open", app="Film")["op"] == "open", "nothing is opened, so nothing comes up"
+
+
+def test_nothing_is_drawn_where_they_cannot_see_it():
+    helper()
+    c, asked, _ = ctx(_mac.YES)
+    try: _mac.ask(c, "show", app="Away", marks=[{"note": "Here"}], wait=30)
+    except RuntimeError as e: assert "in words" in str(e), e
+    else: raise AssertionError("it waited for a click on a window that is not in view")
+    assert not asked, "asked for nothing"
 
 
 def test_a_wait_for_a_click_ends_when_they_say_something():

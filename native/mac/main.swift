@@ -194,7 +194,7 @@ final class Worker {
         // The person is meant to go to the app now, and it is theirs to click in.
         Front.shared.working = nil; Awake.end(); Cursor.shared.leave()
         using(t, cursor: false)
-        var windows = names(t); let ids = marks.isEmpty ? Marks.shared.open(nil) : Marks.shared.add(marks, to: t, inTurn: inTurn)
+        var windows = now(t); let ids = marks.isEmpty ? Marks.shared.open(nil) : Marks.shared.add(marks, to: t, inTurn: inTurn)
         var out: [String: Any] = ["app": t.name, "window": t.title, "showing": Marks.shared.names]
         if t.hidden { out["notes"] = "The window is behind others. What was drawn is seen once the person brings it to the front." }
         guard seconds > 0 else { return out }
@@ -206,7 +206,7 @@ final class Worker {
         while !Marks.shared.open(wait).isEmpty, Date() < end, !stopped, !hurried {
             usleep(50_000); n += 1
             // They can open windows of their own meanwhile, and those are not the agent's.
-            if n % 5 == 0 { let now = names(t); if !Marks.shared.open(wait).isEmpty { windows = now } }
+            if n % 5 == 0 { let now = now(t); if !Marks.shared.open(wait).isEmpty { windows = now } }
         }
         tellPill("Thinking")
         if stopped { out["stopped"] = "Stopped by the person."; return out }
@@ -218,8 +218,8 @@ final class Worker {
         usleep(200_000)
         if info(t.id) != nil { Elements.settle(t, patience: 4) }
         // What the click itself brought up, such as the panel behind a button.
-        let now = names(t)
-        if clicked > 0, now.contains(where: { $0.0 == t.id }), let new = now.first(where: { n in !windows.contains { $0.0 == n.0 } }) { Apps.adopt(new.0, from: t) }
+        let after = now(t)
+        if clicked > 0, after.names.contains(where: { $0.0 == t.id }), let new = fresh(after, since: windows) { Apps.adopt(new.0, from: t) }
         guard Apps.stays(t) else { out["notes"] = "The window is closed."; return out }
         if let now = try? Apps.target(name, window: nil), now.id != t.id { t = now; using(t, cursor: false) }
         return out.merging(try look(t, c)) { $1 }
@@ -296,17 +296,18 @@ final class Worker {
         guard let steps = c["steps"] as? [[String: Any]], !steps.isEmpty else { throw Failure("There are no steps.") }
         let had = pages[t.id], start = t, before = shade(t)
         let hands = Hands(t); var done: [String] = [], wrong: String?
-        var windows = names(t), came: UInt32?
+        var windows = now(t), came: UInt32?
         /// A window that a step brought up, and not the person: they can open one at any time.
         func arrived(_ byStep: Bool) -> String? {
-            let now = names(t); defer { windows = now }
-            // Without the agent's own window in the list the person has gone to another desktop,
-            // and every window there would look new.
-            guard byStep, !Apps.starting(t), now.contains(where: { $0.0 == t.id }), let new = now.first(where: { n in !windows.contains { $0.0 == n.0 } }) else { return nil }
+            let after = now(t); defer { windows = after }
+            guard byStep, !Apps.starting(t), after.names.contains(where: { $0.0 == t.id }), let new = fresh(after, since: windows) else { return nil }
             came = new.0
             return new.1
         }
-        func front() -> Bool { Private.frontPid() == t.pid && !Apps.allowed(t) }
+        func front() -> Bool {
+            // In the app and not at this window, they are at another of its windows.
+            Private.frontPid() == t.pid && (!Apps.allowed(t) || info(t.id)?[kCGWindowIsOnscreen as String] as? Bool != true)
+        }
         var last = false
         for (i, s) in steps.enumerated() {
             if stopped { wrong = "Stopped by the person."; break }
@@ -370,10 +371,21 @@ final class Worker {
         return true
     }
 
+    /// The app's windows, and what the window server had of it at that moment.
+    private struct Now { let names: [(UInt32, String)], had: Private.Listed }
+    private func now(_ t: Target) -> Now { let had = Private.listed(t.pid); return Now(names: names(t), had: had) }
+    /// One that was not there before. Not one that was on another desktop all along, or went to
+    /// one, and is only listed now because the person moved or because it was found late.
+    private func fresh(_ now: Now, since was: Now) -> (UInt32, String)? {
+        now.names.first { n in
+            !was.names.contains { $0.0 == n.0 } && !was.had.far.contains(n.0) && !(was.had.all.contains(n.0) && now.had.far.contains(n.0))
+        }
+    }
+
     private func names(_ t: Target) -> [(UInt32, String)] {
         var out: [(UInt32, String)] = []
-        for w in attr(t.root, "AXWindows") as? [AXUIElement] ?? [] where ordinary(w) {
-            guard let id = Private.windowID(w) else { continue }
+        for h in Apps.here(t.app) {
+            let w = h.window, id = h.id
             out.append((id, attr(w, "AXTitle") as? String ?? ""))
             for k in attr(w, "AXChildren") as? [AXUIElement] ?? [] where attr(k, "AXRole") as? String == "AXSheet" {
                 out.append((Private.windowID(k) ?? id &+ 1, "a sheet"))

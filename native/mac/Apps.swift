@@ -84,6 +84,11 @@ enum Apps {
     static func copies(_ name: String) -> [NSRunningApplication] {
         // By number too, for one of them.
         if name.hasPrefix("pid:"), let pid = pid_t(name.dropFirst(4)) { return NSRunningApplication(processIdentifier: pid).map { [$0] } ?? [] }
+        // By where it is, that very app and no other of the same name.
+        if name.contains("/") {
+            let at = URL(fileURLWithPath: (name as NSString).expandingTildeInPath).resolvingSymlinksInPath().path
+            return NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited && $0.bundleURL?.resolvingSymlinksInPath().path == at }
+        }
         let low = name.lowercased(), want = low.hasSuffix(".app") ? String(low.dropLast(4)) : low
         let all = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }
         func names(_ a: NSRunningApplication) -> [String] {
@@ -206,7 +211,7 @@ enum Apps {
     static func starting(_ t: Target) -> Bool { t.app.launchDate.map { Date().timeIntervalSince($0) < 6 } ?? false }
     static func allowed(_ t: Target) -> Bool { mine.may.contains(t.id) }
 
-    /// The app's windows on this desktop.
+    /// The app's windows, on this desktop and on others.
     static func here(_ app: NSRunningApplication) -> [Held] { (try? list(app)) ?? [] }
     private static func list(_ app: NSRunningApplication) throws -> [Held] {
         let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -215,9 +220,11 @@ enum Apps {
         let r = AXUIElementCopyAttributeValue(root, "AXWindows" as CFString, &v)
         // Not the same as having none: nobody would be asked about the window it does have.
         if r == .cannotComplete { throw Failure("\(app.localizedName ?? "The app") is not answering. Try again in a moment.") }
-        return (v as? [AXUIElement] ?? []).filter(ordinary).compactMap { w in Private.windowID(w).map { Held(window: w, id: $0) } }
+        let near = (v as? [AXUIElement] ?? []).filter(ordinary).compactMap { w in Private.windowID(w).map { Held(window: w, id: $0) } }
+        let far = Private.windowsAway(app.processIdentifier).filter(ordinary).compactMap { w in Private.windowID(w).map { Held(window: w, id: $0) } }
+        return near + far.filter { f in !near.contains { $0.id == f.id } }
     }
-    /// Whether it has a window on another desktop, or one that fills a screen of its own.
+    /// Whether it has a window on another desktop that could not be reached.
     private static func elsewhere(_ app: NSRunningApplication) -> Bool {
         (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).contains { w in
             (w[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier && (w[kCGWindowLayer as String] as? Int) == 0
@@ -250,7 +257,14 @@ enum Apps {
     static func whose(_ name: String, _ title: String?) throws -> [String: Any] {
         guard let app = running(name, title), app.processIdentifier != host else { return ["theirs": false] }
         let own = current(app.processIdentifier) != nil
-        var out: [String: Any] = ["theirs": false, "own": own, "app": app.localizedName ?? name, "pid": Int(app.processIdentifier), "window": "", "id": app.bundleIdentifier ?? ""]
+        // What they have full screen is what they are looking at, and a new window or tab of that
+        // app comes up over it. Only a browser opens things in the window the agent is in, so only
+        // there is another window, or one that it made itself, out of the way.
+        let front = Private.frontPid() == app.processIdentifier ? element(attr(AXUIElementCreateApplication(app.processIdentifier), "AXFocusedWindow")) : nil
+        let full = front.flatMap { attr($0, "AXFullScreen") as? Bool == true ? Private.windowID($0) : nil }
+        let aside = browser(app) && current(app.processIdentifier).map { $0.id != full || mine.made.contains($0.id) } ?? false
+        let watched = full != nil && !aside
+        var out: [String: Any] = ["theirs": false, "own": own, "watched": watched, "app": app.localizedName ?? name, "pid": Int(app.processIdentifier), "window": "", "id": app.bundleIdentifier ?? ""]
         let all = try list(app), named = title.map { !$0.isEmpty } ?? false
         if own, !named { return out }
         if all.isEmpty {
@@ -262,6 +276,7 @@ enum Apps {
         out["theirs"] = !mine.made.contains(h.id) && !mine.may.contains(h.id)
         out["window"] = attr(h.window, "AXTitle") as? String ?? ""
         out["wid"] = Int(h.id)
+        out["away"] = Private.listed(app.processIdentifier).away.contains(h.id)
         // More than one that could be meant, and only the person knows which.
         let every = named ? [] : windows(name)
         if every.count > 1 { out["choices"] = every.prefix(8).map { ["wid": Int($0.held.id), "title": $0.title] as [String: Any] }; out["copies"] = Set(every.map(\.pid)).count }
@@ -335,12 +350,15 @@ enum Apps {
             if let h = focused(app, here(app)) { hold(h, pid, made: false) }
             return
         }
-        let isBrowser = browser(app), had = Set(here(app).map(\.id))
+        let isBrowser = browser(app), had = there(app)
         if fresh, what == nil || isBrowser || Target.isChromium(app.bundleURL, app.bundleIdentifier) {
             let root = AXUIElementCreateApplication(pid)
             if let item = Elements.newWindow(root, app) { AXUIElementPerformAction(item, "AXPress" as CFString) }
             guard let h = new(app, not: had, 5) else {
-                throw Failure("\(app.localizedName ?? name) did not open another window on this desktop, and the person's own is left alone. Nothing was done. Say so and ask them what to do.")
+                if Private.listed(pid).away.contains(where: { !had.contains($0) }) {
+                    throw Failure("\(app.localizedName ?? name) opened a new window on another desktop, and it cannot be reached from here. It is still open. Do not open more: say so and ask them what to do.")
+                }
+                throw Failure("\(app.localizedName ?? name) did not open another window, and the person's own is left alone. Nothing was done. Say so and ask them what to do.")
             }
             hold(h, pid, made: true)
         }
@@ -349,7 +367,7 @@ enum Apps {
             try visit(what, in: try target(name, window: nil, patience: 2), tab: false)
             return
         }
-        let before = Set(here(app).map(\.id))
+        let before = there(app)
         _ = try start(name, what)
         if let h = new(app, not: before, 4) { hold(h, pid, made: true) }
         else if fresh, !Target.isChromium(app.bundleURL, app.bundleIdentifier) {
@@ -368,6 +386,10 @@ enum Apps {
         try hands.press("return"); usleep(400_000)
     }
 
+    /// What it has already, also where it is on another desktop and could not be reached.
+    private static func there(_ app: NSRunningApplication) -> Set<UInt32> {
+        Private.listed(app.processIdentifier).far.union(here(app).map(\.id))
+    }
     private static func new(_ app: NSRunningApplication, not had: Set<UInt32>, _ seconds: Double) -> Held? {
         let end = Date().addingTimeInterval(seconds)
         repeat {
@@ -397,11 +419,11 @@ enum Apps {
             let all = try list(app)
             pick = titled(title, all)
             if pick == nil {
-                throw Failure("\(called) has no window with \"\(title)\" in its title on this desktop. It has: "
+                throw Failure("\(called) has no window with \"\(title)\" in its title. It has: "
                               + windows(name).prefix(8).map { "\"\($0.title)\"" }.joined(separator: ", "))
             }
         } else { pick = try current(pid) ?? focused(app, list(app)) }
-        guard let pick else { throw Failure("\(called) has no window on this desktop. app_open gives it one.") }
+        guard let pick else { throw Failure("\(called) has no window. app_open gives it one.") }
         return Target(app: app, root: root, window: pick.window, id: pick.id)
     }
     static func stays(_ t: Target) -> Bool { current(t.pid) != nil }

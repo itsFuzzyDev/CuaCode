@@ -166,9 +166,10 @@ HELPER = Helper()
 
 
 YES, LONGER, NO = "Yes, for this chat", "Yes, for longer", "No, open a new one"
+LEAVE = "No, leave it alone"       # where a new one would come up over what they have full screen
 ANY = "Any of them, for longer"
 _YES = {"yes", "y", "yeah", "yep", "sure", "ok", "okay", "go ahead", "yes for this chat", "for this chat", "this chat", "yes use it", "use it", "use mine"}
-_NO = {"no", "n", "nope", "no open a new one", "open a new one", "new one", "new window", "open a new window"}
+_NO = {"no", "n", "nope", "no open a new one", "no leave it alone", "leave it alone", "open a new one", "new one", "new window", "open a new window"}
 _answers = {}       # (session, a window, or the process for a no to all) -> may it be used, in this chat
 _lent = {}          # the same -> the app's identifier, where it is used because of a longer answer
 
@@ -183,6 +184,11 @@ def ask(ctx, op: str, **args) -> dict:
         del _lent[_key(ctx, found)]
         HELPER.ask(ctx, "give back", app=args.get("app"))
         found = HELPER.ask(ctx, "whose", app=args.get("app"), window=args.get("window"))
+    over = (f"The person has {found.get('app')} full screen in front of them, and what is opened there comes up over it. Nothing was done. "
+            "If they asked for it in that very window, look at it and open it there with act. Otherwise use another app for this")
+    if op == "open" and args.get("open") and found.get("watched"): raise RuntimeError(over)
+    if op == "show" and found.get("away"):
+        raise RuntimeError("Its window is on another desktop, and can only be drawn on while the person is there. Nothing was drawn. Tell them in words")
     if not found.get("theirs"): return HELPER.ask(ctx, op, **args)
     what = args.get("open") or ""
     # A file comes up in a window of its own in most apps, so there is nothing to ask. One that
@@ -198,6 +204,7 @@ def ask(ctx, op: str, **args) -> dict:
         why = ("Its window is on another desktop or fills a screen of its own, and can only be drawn on while the person is there" if found.get("elsewhere")
                else "That is the person's own window and they want it left alone" if ctx.get("ask_user") else "That is the person's own window, and there is nobody to ask about it")
         raise RuntimeError(why + ". Nothing was drawn. Tell them in words")
+    if found.get("watched"): raise RuntimeError(over.split(",")[0] + " and wants that window left alone. A new one would come up over it, so none was opened. Use another app for this")
     new = {k: v for k, v in args.items() if k in ("app", "open", "picture", "zoom", "read", "keep")}
     if args.get("window"): new["near"] = args["window"]     # in the copy of the app that one is of
     got = HELPER.ask(ctx, "open", **new, fresh=True)
@@ -235,11 +242,12 @@ def _allowed(ctx, found: dict) -> bool:
     if not callable(put): return False      # with nobody there to ask, theirs is left alone
     # Asked for another copy of the app, a longer yes would be one for that copy too.
     longer = apps.longer(app) and found.get("copies", 1) < 2
+    no = LEAVE if found.get("watched") else NO
     several = [] if found.get("named") else found.get("choices") or []
     if several:
-        got = put(f"Which {name} window can I use?", [c["title"] for c in several] + ([ANY] if longer else []) + [NO], "")
+        got = put(f"Which {name} window can I use?", [c["title"] for c in several] + ([ANY] if longer else []) + [no], "")
     else:
-        got = put(f"Can I use your open {name} window?", [YES, LONGER, NO] if longer else [YES, NO], found.get("window") or "")
+        got = put(f"Can I use your open {name} window?", [YES, LONGER, no] if longer else [YES, no], found.get("window") or "")
     plain = _plain(got)
     picked = next((c for c in several if got.get("choice") == c["title"]), None) or _meant(plain, several)
     if picked:
