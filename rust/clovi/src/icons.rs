@@ -6,6 +6,7 @@
 use std::io::{self, Write};
 use std::sync::OnceLock;
 
+use cuacode::models::Can;
 use cuacode_term::picture::{forget, holder, number, send};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Style};
@@ -28,7 +29,8 @@ macro_rules! icons {
 }
 icons!(
     "file", "send", "send-off", "stop", "anthropic", "deepseek", "gemini", "groq", "mistral", "nvidia", "ollama", "openai", "openrouter",
-    "together", "xai", "copy", "copy-on", "copied"
+    "together", "xai", "copy", "copy-on", "copied",
+    "brain", "wrench", "eye"
 );
 
 /// The columns and rows an icon takes. The buttons are the only ones over one row.
@@ -159,6 +161,25 @@ pub fn provider(buf: &mut Buffer, x: u16, y: u16, name: &str) {
             buf.set_string(x, y, "●", Style::new().fg(theme::provider(name)));
         }
     }
+}
+
+/// What a model can do: the picture of it where there are pictures, and the word where there
+/// is room. Returns the column after it.
+pub fn can(buf: &mut Buffer, x: u16, y: u16, can: Can, word: bool, colour: Color) -> u16 {
+    let picture = named(match can {
+        Can::Reason => "brain",
+        Can::Tools => "wrench",
+        Can::See => "eye",
+    });
+    let mut x = x;
+    if let Some(icon) = picture {
+        put(buf, x, y, icon, SMALL);
+        x += SMALL.0 + u16::from(word);
+    }
+    if word || picture.is_none() {
+        x = buf.set_stringn(x, y, can.word(), can.word().len(), Style::new().fg(colour)).0;
+    }
+    x
 }
 
 /// What a copy button is drawn as, and how wide that is.

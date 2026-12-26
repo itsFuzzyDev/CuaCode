@@ -10,8 +10,8 @@ from handler.agent import effort, providers
 from handler.session import store
 
 WEEK = 7 * 24 * 3600
-# How many models come first: enough for the ones a person goes between.
-SHORT = 6
+# How many of the models the latest chats were on are listed as recent.
+RECENT = 3
 _lock = threading.Lock()
 
 
@@ -47,11 +47,12 @@ def _payload(name: str, row: dict, used: list, listed: bool, error: str = "") ->
         info[m] = {"window": config.local_param(name, m, "context_window", cfg) or said.get("window") or 0, "sees": sees,
                    "thinks": "thinking" in caps if caps else None, "tools": "tools" in caps if caps else None}
     default = config.model_for(name, file) if file.get("active") == name else ""
-    best = list(getattr(providers.get(name), "model_scores", {}) or {})
-    short = [m for m in dict.fromkeys([active, default, *used[:3], *best]) if m in info][:SHORT]
+    scores = getattr(providers.get(name), "model_scores", {}) or {}
+    recent = [m for m in dict.fromkeys([active, default, *used[:RECENT]]) if m in info]
+    best = sorted((m for m in scores if m in info and m not in recent), key=lambda m: -scores[m])
     return {"provider": name, "models": list(info), "listed": listed, "active": active, "default": default,
             "blind": sorted(m for m, i in info.items() if i["sees"] is False),
-            "info": info, "short": short, "efforts": list(effort.LADDER), **({"error": error} if error else {})}
+            "info": info, "recent": recent, "recommended": best, "efforts": list(effort.LADDER), **({"error": error} if error else {})}
 
 
 def listing(name: str, send) -> dict:

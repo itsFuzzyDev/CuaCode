@@ -76,11 +76,12 @@ def test_the_few_that_come_first():
         s = Session.create(provider="host", model=model)
         s.add_user("hi")
         s.commit()
-    assert ask()[1]["short"] == ["text", "plain", "big"], "in use, then used, then recommended"
+    got = ask()[1]
+    assert (got["recent"], got["recommended"]) == (["text", "plain"], ["big"]), "in use and used, then what is left of the best"
     # On a model of its own the one every chat is on is still there.
     config.follow({"provider": "host", "model": "big"})
     got = ask()[1]
-    assert got["short"][:2] == ["big", "text"] and (got["active"], got["default"]) == ("big", "text")
+    assert (got["recent"][:2], got["recommended"]) == (["big", "text"], []) and (got["active"], got["default"]) == ("big", "text")
 
 
 def test_what_the_person_wrote_wins():

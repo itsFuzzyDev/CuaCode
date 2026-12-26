@@ -14,7 +14,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use cuacode::hosts::Host;
-use cuacode::models::{MORE, Models};
+use cuacode::models::{Model, Models, UNKNOWN};
 use cuacode::session::Snapshot;
 use cuacode::setting::{KEYS, Setting};
 use cuacode::transcript::{Row, Transcript};
@@ -97,6 +97,8 @@ enum Section {
     Settings,
     Actions,
     Info,
+    /// A list of models has its own, by the names the worker's groups go by.
+    Models(&'static str),
 }
 
 impl Section {
@@ -106,6 +108,7 @@ impl Section {
             Section::Settings => "Settings",
             Section::Actions => "Actions",
             Section::Info => "Info",
+            Section::Models(name) => name,
         }
     }
 
@@ -114,7 +117,7 @@ impl Section {
             Section::None => 0,
             Section::Settings => 1,
             Section::Actions => 2,
-            Section::Info => 3,
+            Section::Info | Section::Models(_) => 3,
         }
     }
 }
@@ -620,9 +623,10 @@ pub fn from_reply(kind: &str, data: &serde_json::Value) -> Option<Reply> {
                 Some(Item::new(name, model, name).current(now))
             })
             .collect(),
-        // The ones to choose from first, and then the rest.
         Kind::Models => {
-            Models::of(data, "").all.into_iter().map(|m| Item::new(&m.id, m.said, &m.id).current(m.now)).collect()
+            let models = Models::of(data, "");
+            let looking = models.looking;
+            models.all.into_iter().map(|m| model(m, looking)).collect()
         }
         // A conversation on disk. The name when it has one and its own id when
         // it does not: an unnamed session showing its id is telling the truth
@@ -649,6 +653,22 @@ pub fn from_reply(kind: &str, data: &serde_json::Value) -> Option<Reply> {
     let provider = data.get("provider").and_then(|p| p.as_str()).unwrap_or("").to_string();
     let error = data.get("error").and_then(|e| e.as_str()).unwrap_or("").to_string();
     Some(Reply { kind, items, provider, error })
+}
+
+/// A model's row: its context size, and what it can do as far as anybody says.
+fn model(m: Model, looking: bool) -> Item {
+    let can = match &m.can {
+        None if looking => String::new(),
+        None => UNKNOWN.to_lowercase(),
+        Some(can) if can.is_empty() => "text only".to_string(),
+        Some(can) => can.iter().map(|c| c.word().to_lowercase()).collect::<Vec<_>>().join("  "),
+    };
+    let mut said = vec![m.context, can];
+    said.extend(m.default.then(|| "your default".to_string()));
+    said.retain(|part| !part.is_empty());
+    let mut item = Item::new(&m.id, said.join("  "), &m.id).current(m.now);
+    item.section = Section::Models(m.group);
+    item
 }
 
 /// The date and time out of an ISO stamp, as a picker reads it: `10-03 08:54`.
@@ -761,10 +781,6 @@ impl Menu {
     /// than reset: a list landing under a cursor already moving should not jump.
     pub fn fill(&mut self, items: Vec<Item>) {
         self.all = items;
-        if self.models.folded() {
-            let rest = self.all.iter().filter(|i| !self.models.leads(&i.value)).count();
-            self.all.push(Item::new(format!("{rest} more models"), "", MORE));
-        }
         self.filled = true;
         self.refilter();
     }
@@ -779,12 +795,6 @@ impl Menu {
             Some((dir, name)) => (dir, name),
             None => ("", self.filter.as_str()),
         }
-    }
-
-    /// Show the models behind the last row, from the first of them.
-    pub fn unfold(&mut self) {
-        self.models.unfold();
-        self.refilter();
     }
 
     /// Put the cursor back on a row after the list came again.
@@ -804,6 +814,13 @@ impl Menu {
         }
         let n = self.shown.len() as isize;
         self.sel = (((self.sel as isize + by) % n + n) % n) as usize;
+    }
+
+    /// One more letter to look for, with the cursor on the best match.
+    pub fn push(&mut self, c: char) {
+        self.filter.push(c);
+        self.sel = 0;
+        self.refilter();
     }
 
     /// Keep the rows the filter names, best match first.
@@ -847,14 +864,6 @@ impl Menu {
             ranked.push((rank, i));
         }
         ranked.sort_by_key(|(rank, _)| *rank);
-        if self.kind == Kind::Models {
-            // The first few and the row for the rest, or all of them and no such row.
-            let few = needle.is_empty() && self.models.folded();
-            ranked.retain(|(_, i)| match self.all[*i].value.as_str() {
-                MORE => few,
-                id => !few || self.models.leads(id),
-            });
-        }
         self.shown = ranked.into_iter().map(|(_, i)| i).collect();
         self.sel = self.sel.min(self.shown.len().saturating_sub(1));
     }
@@ -863,7 +872,7 @@ impl Menu {
     /// window every other list scrolls in.
     fn rows(&self) -> usize {
         match self.kind {
-            Kind::Commands if self.filter.is_empty() => ROWS_ALL,
+            Kind::Commands | Kind::Models if self.filter.is_empty() => ROWS_ALL,
             _ => ROWS,
         }
     }
@@ -883,7 +892,13 @@ impl Menu {
     /// band, and a band that stopped at the last glyph would read as a bug. Every
     /// row of the list comes back exactly that wide, which is also why the popup is
     /// a fixed width rather than the width of its longest row.
+    #[cfg(test)]
     pub fn lines(&self, width: usize) -> Vec<Line<'static>> {
+        self.lines_in(width, usize::MAX)
+    }
+
+    /// The menu in this many lines at most, with the row under the cursor among them.
+    pub fn lines_in(&self, width: usize, height: usize) -> Vec<Line<'static>> {
         let width = width.max(8);
         let mut out = Vec::new();
         // Why a list is short, when the worker said why, on top of what it did send.
@@ -909,59 +924,50 @@ impl Menu {
         let room = width.saturating_sub(2 + labelw + 2).max(1);
         // Group names belong to the list in its own order. A filtered list has no
         // groups left to name: it is the matches, wherever they came from.
-        let named = self.kind == Kind::Commands && self.filter.is_empty();
-        // The names are lines too, and the popup is a fixed height: a command the
-        // worker adds takes the window's budget, not the menu's shape. Counted over
-        // the whole list, which is the most names the window can draw.
-        let names = match named {
-            true => self
-                .shown
-                .iter()
-                .enumerate()
-                .filter(|(at, i)| {
-                    let section = self.all[**i].section;
-                    section != Section::None
-                        && (*at == 0 || self.all[self.shown[at - 1]].section != section)
-                })
-                .count(),
-            false => 0,
+        let named = matches!(self.kind, Kind::Commands | Kind::Models) && self.filter.is_empty();
+        // The names are lines too, with a blank one before every name but the first: air
+        // above a group, not under it. The window is over all of these lines, so the menu
+        // keeps its height whatever is in it.
+        let mut body: Vec<(usize, Line)> = Vec::with_capacity(self.shown.len());
+        let mut said = Section::None;
+        let mut on = 0;
+        for (k, i) in self.shown.iter().enumerate() {
+            let item = &self.all[*i];
+            if named && item.section != said {
+                said = item.section;
+                if !body.is_empty() {
+                    body.push((k, Line::default()));
+                }
+                body.push((k, Line::from(Span::styled(said.name(), Style::new().fg(ink::quiet())))));
+            }
+            if k == self.sel {
+                on = body.len();
+            }
+            body.push((k, row(item, k == self.sel, labelw, room)));
+        }
+        // What is under the list, and the two lines that count what is out of the window.
+        let keys = match self.kind {
+            Kind::Models if self.models.tunes() => 3,
+            Kind::Providers | Kind::Models | Kind::Permissions => 2,
+            _ => 0,
         };
-        // One blank row before every name but the first, which is what the drawing
-        // below does; the budget has to count them or the popup grows past its height.
-        let air = names.saturating_sub(1);
-        let n = self.shown.len().min(self.rows().saturating_sub(names + air)).max(1);
-        let start = if self.sel < n { 0 } else { self.sel - n + 1 };
+        let spare = height.saturating_sub(out.len() + keys);
+        let most = if body.len() <= spare { spare } else { spare.saturating_sub(2) };
+        let n = body.len().min(self.rows()).min(most).max(1);
+        let start = (on + 1).saturating_sub(n);
         // Rows the window is not showing, and which side they are on. A count at the
         // bottom alone reads as "this many below" even when every one of them is above.
-        if start > 0 {
+        let above = body[start].0;
+        let below = self.shown.len() - 1 - body[start + n - 1].0;
+        if above > 0 {
             out.push(Line::from(Span::styled(
-                format!("  {start} above"),
+                format!("  {above} above"),
                 Style::new().fg(ink::quiet()),
             )));
         }
-        let mut said = Section::None;
-        for k in start..start + n {
-            let item = &self.all[self.shown[k]];
-            if named && item.section != said {
-                said = item.section;
-                if said != Section::None {
-                    // Air above a group, not under it: the name belongs to the rows it
-                    // labels, and a run of six rows followed by `Actions` with no gap
-                    // between them reads as one list that changed its spelling.
-                    if !out.is_empty() {
-                        out.push(Line::from(Span::raw("")));
-                    }
-                    out.push(Line::from(Span::styled(
-                        said.name().to_string(),
-                        Style::new().fg(ink::quiet()),
-                    )));
-                }
-            }
-            out.push(row(item, k == self.sel, labelw, room));
-        }
+        out.extend(body.drain(start..start + n).map(|(_, line)| line));
         // How much of the list is below the window. A list that says nothing about
         // its own length is one you have to walk to the end to measure.
-        let below = self.shown.len() - (start + n);
         if below > 0 {
             out.push(Line::from(Span::styled(
                 format!("  {below} more"),
@@ -1442,8 +1448,31 @@ mod tests {
         assert_eq!(reply.provider, "ollama");
         assert_eq!(reply.items[1].value, "b");
         assert!(reply.items[1].now);
-        assert_eq!(reply.items[2].hint, "text only");
-        assert_eq!(reply.items[0].hint, "");
+        assert_eq!(reply.items[2].hint, "no data found");
+        assert_eq!(reply.items[0].hint, "no data found");
+    }
+
+    /// A list with headings opens on the row in use, however little room it is given.
+    #[test]
+    fn a_list_of_models_keeps_the_row_under_the_cursor() {
+        let names: Vec<String> = (0..30).map(|n| format!("m{n}")).collect();
+        let data = serde_json::json!({ "models": names, "active": "m7", "recent": ["m7", "m3"], "recommended": ["m9"], "efforts": ["low", "high"],
+                                       "info": { "m7": { "window": 1_048_576, "thinks": true, "tools": true, "sees": false } } });
+        let mut menu = Menu::open_apart(Kind::Models);
+        menu.models.renew(Models::of(&data, "high"));
+        menu.fill(from_reply("models", &data).unwrap().items);
+        for down in 0..30 {
+            for height in [8, 12, 20, 60] {
+                let lines = menu.lines_in(80, height);
+                assert!(lines.len() <= height, "{} in {height}", lines.len());
+                assert!(lines.iter().any(|l| l.spans.iter().any(|s| s.style.bg == Some(ink::bar()))), "{down} down in {height}");
+            }
+            menu.move_sel(1);
+        }
+        let said: Vec<String> = menu.lines(80).iter().map(|l| l.to_string()).collect();
+        assert_eq!(said[0], "Recent", "back at the top: {said:#?}");
+        assert!(said[1].contains("m7") && said[1].contains("1m context  reasoning  tools"));
+        assert!(said[2].contains("no data found"));
     }
 
     /// A fresh file menu has asked for nothing yet, so listing the root is a

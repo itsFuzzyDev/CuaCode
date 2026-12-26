@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use cuacode::models::{Can, UNKNOWN};
 use cuacode::setting::KEYS;
 use cuacode::steps;
 use cuacode::transcript::{Row, wrap_text};
@@ -20,7 +21,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use crate::app::{App, Hit, Place, REST, SPIN_EVERY, number};
 use crate::chat::{Look, Part};
 use crate::icons;
-use crate::menu::{EFFORTS, Item, Kind, Menu, ROWS};
+use crate::menu::{EFFORTS, Item, Kind, Menu, ROWS, Slot};
 use crate::update::Step;
 use crate::pill::{self, Pill, dots};
 use crate::rail;
@@ -122,7 +123,9 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         None
     };
     let list = app.menu.as_mut().filter(|_| panel.is_none()).map(|m| {
-        let rows = m.shown.len().clamp(1, if m.kind == Kind::Models { 10 } else { ROWS });
+        // A list of models has headings, and room under it for the effort.
+        let most = if m.kind == Kind::Models { 14.min(room.saturating_sub(7)).max(ROWS) } else { ROWS };
+        let rows = m.slots().len().clamp(1, most);
         // The effort goes with the chat's own model, and has a row and some air of its own.
         m.tuned = m.role.is_none() && m.models.tunes() && m.ready && room >= rows + 7;
         // A picker has a line across the top, its title and the keys, with air between
@@ -751,7 +754,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
             put(buf, end + 2, title, &format!("{}▏", menu.typed), theme::text());
         }
         // How far down a list that goes on this is.
-        if menu.shown.len() > menu.rows {
+        if menu.slots().len() > menu.rows {
             let said = format!("{} of {}", menu.at + 1, menu.shown.len());
             put(buf, at.right() - PAD - columns(&said) as u16, title, &said, theme::gray());
         }
@@ -777,7 +780,15 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     let most = room.saturating_sub((text - edge) as usize + mark);
     let first = if hints { widest.min(most * 3 / 5) } else { most };
     let hint = text + (mark + first) as u16 + 3;
-    for (n, y) in (menu.top..menu.shown.len()).zip(rows.y..rows.bottom()) {
+    for (slot, y) in menu.slots().into_iter().skip(menu.top).zip(rows.y..rows.bottom()) {
+        let n = match slot {
+            Slot::Row(n) => n,
+            Slot::Head(name) => {
+                put(buf, edge, y, &dots(name, room), theme::gray());
+                continue;
+            }
+            Slot::Gap => continue,
+        };
         let Some(item) = menu.item(n) else { continue };
         let on = n == menu.at;
         if on && picker {
@@ -798,7 +809,13 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
         }
         if hints {
             let shown = dots(&item.hint, (at.right() - PAD).saturating_sub(hint) as usize);
-            put(buf, hint, y, &shown, if on { theme::text() } else { theme::gray() });
+            let tone = if on { theme::text() } else { theme::gray() };
+            put(buf, hint, y, &shown, tone);
+            if let Some(can) = item.can.as_ref().filter(|can| can.is_some() || !menu.models.looking) {
+                let from = hint + columns(&item.hint) as u16 + if item.hint.is_empty() { 0 } else { 3 };
+                let default = menu.models.all.iter().any(|m| m.default && m.id == item.value);
+                abilities(buf, from, y, at.right() - PAD, can.as_deref(), default, tone);
+            }
             if menu.kind == Kind::Config && item.value == "effort" {
                 meter(buf, hint + columns(&shown) as u16 + 1, y, item.hint.split(',').next().unwrap_or(""));
             }
@@ -860,6 +877,41 @@ fn dial_rows(buf: &mut Buffer, at: Rect, menu: &Menu, plan: &DialPlan, going: Du
     }
     let keys = format!("\u{2190} \u{2192} to change, {KEYS}, esc to close");
     put(buf, edge, at.bottom() - 1, &dots(&keys, room), theme::gray());
+}
+
+/// What a model can do, as far as the column `end`: with words, or only the pictures, or
+/// nothing where neither fits.
+fn abilities(buf: &mut Buffer, x: u16, y: u16, end: u16, can: Option<&[Can]>, default: bool, tone: Color) {
+    let room = end.saturating_sub(x) as usize;
+    let tail = if default { "your default" } else { "" };
+    let said = match can {
+        None => UNKNOWN,
+        Some([]) => "Text only",
+        Some(can) => {
+            // The icon and the space after it, on a terminal that draws them.
+            let icon = if icons::on() { 3 } else { 0 };
+            let gaps = 3 * (can.len() - 1);
+            let words = can.iter().map(|c| icon + columns(c.word())).sum::<usize>() + gaps;
+            let word = words <= room;
+            if !word && (icon == 0 || can.len() * 2 + gaps > room) {
+                return;
+            }
+            let mut x = x;
+            for (n, &c) in can.iter().enumerate() {
+                if n > 0 {
+                    put(buf, x, y, " · ", theme::faint());
+                    x += 3;
+                }
+                x = icons::can(buf, x, y, c, word, tone);
+            }
+            if default && x as usize + 3 + tail.len() <= end as usize {
+                put(buf, x + 3, y, tail, theme::soft());
+            }
+            return;
+        }
+    };
+    let said = if default { format!("{said}   {tail}") } else { said.to_string() };
+    put(buf, x, y, &dots(&said, room), tone);
 }
 
 /// The effort under a list of models, or that it does nothing on the one pointed at.
@@ -1466,37 +1518,48 @@ mod tests {
         assert!(row.contains("turbo") && !row.contains('▂') && !row.contains('█'), "{rows:#?}");
     }
 
-    /// A few models and a row for the rest, with the effort that goes with the choice.
+    /// All the models in their groups, what each can do, and the effort that goes with one.
     #[test]
-    fn the_model_list_opens_on_a_few_and_sets_the_effort_too() {
+    fn the_model_list_says_what_each_can_do_and_sets_the_effort_too() {
         let names: Vec<String> = (0..20).map(|n| format!("model-{n}")).collect();
-        let reply = json!({ "provider": "ollama", "models": names, "active": "model-7", "short": ["model-7", "model-3"],
+        let reply = json!({ "provider": "ollama", "models": names, "active": "model-7", "recent": ["model-7", "model-3"],
                             "efforts": ["off", "low", "medium", "high", "max"],
-                            "info": { "model-7": { "window": 1_048_576, "sees": true }, "model-3": { "window": 65_536, "sees": false, "thinks": false } } });
+                            "info": { "model-7": { "window": 1_048_576, "sees": true, "tools": true, "thinks": true }, "model-3": { "window": 65_536, "sees": false, "tools": false, "thinks": false } } });
         let mut app = working();
         app.menu = Some(Menu::new(Kind::Models, None));
         feed(&mut app, "models", reply.clone());
         let has = |app: &mut App, said: &str| seen(app, 100, 40).iter().any(|r| r.contains(said));
-        assert!(has(&mut app, "> model-7 ✔") && has(&mut app, "1m context  sees images") && has(&mut app, "18 more models"));
-        assert!(has(&mut app, "Effort  high ▂▄▆█") && !has(&mut app, "model-0"));
+        assert!(has(&mut app, "> model-7 ✔") && has(&mut app, "1m context   Reasoning · Tools · Vision"));
+        assert!(has(&mut app, "66k context   Text only") && has(&mut app, "No data found"));
+        // The first comes with its heading, also after going round.
+        assert!(has(&mut app, "Recent") && has(&mut app, "Other models") && has(&mut app, "Effort  high ▂▄▆█"));
+        app.key(KeyCode::Up.into());
+        assert!(chosen(&app) == "model-19" && has(&mut app, "> model-19") && !has(&mut app, "Recent"));
+        app.key(KeyCode::Down.into());
+        assert!(has(&mut app, "Recent"));
         app.key(KeyCode::Right.into());
         assert!(has(&mut app, "Effort  max"));
         app.key(KeyCode::Down.into());
         assert!(has(&mut app, "Effort does nothing on this model"));
+        // Nobody is told there is no data while it is still being asked for.
+        let mut early = reply.clone();
+        early["more"] = json!(true);
+        feed(&mut app, "models", early);
+        assert!(has(&mut app, "Text only") && !has(&mut app, "No data found"));
         // The same list again, which it is when the worker has more to say, moves nothing.
         feed(&mut app, "models", reply);
         assert_eq!(chosen(&app), "model-3");
         app.key(KeyCode::Down.into());
         app.key(KeyCode::Enter.into());
-        assert_eq!(chosen(&app), "model-0", "on the first of the rest");
-        assert!(!has(&mut app, "more models") && has(&mut app, "Effort  max"));
-        // Typing looks through all of them, folded or not.
-        app.key(KeyCode::Esc.into());
+        assert!(app.menu.is_none(), "every row is a model");
+        // With pictures the words go first where it is narrow, and then the pictures.
+        icons::load(&mut Vec::new()).unwrap();
         app.menu = Some(Menu::new(Kind::Models, None));
-        feed(&mut app, "models", json!({ "models": names, "short": ["model-7"] }));
-        "l-19".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
-        assert_eq!(chosen(&app), "model-19");
-        assert!(!has(&mut app, "more models"));
+        feed(&mut app, "models", json!({ "models": ["m"], "info": { "m": { "window": 9_000, "sees": true, "tools": true, "thinks": true } } }));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("Reasoning ·") && r.contains(" Vision")));
+        let narrow = seen(&mut app, 60, 40);
+        let row = narrow.iter().find(|r| r.contains("9k context")).unwrap();
+        assert!(row.contains(" · ") != row.contains("Reasoning"), "{row}");
     }
 
     /// A word like `Copied` has a row of its own, and covers none of the chat.

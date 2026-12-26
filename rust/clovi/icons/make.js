@@ -16,6 +16,10 @@ mark('file', `${lucide}/file.svg`, '#929292', stroke)
 mark('copy', `${lucide}/copy.svg`, '#929292', stroke)
 mark('copy-on', `${lucide}/copy.svg`, '#ffffff', stroke)
 mark('copied', `${lucide}/check.svg`, '#7fd88f', stroke)
+// What a model can do, in the colours the chat has for the same work.
+mark('brain', `${lucide}/brain.svg`, '#b9a3f7', stroke)
+mark('wrench', `${lucide}/wrench.svg`, '#f0a06c', stroke)
+mark('eye', `${lucide}/eye.svg`, '#6fcfcb', stroke)
 const button = (name, ground, inner) => save(name, 128, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29" fill="${ground}"/>${inner}</svg>`)
 const arrow = c => `<g transform="translate(14 14) scale(1.5)" fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${body(`${lucide}/arrow-up.svg`)[1]}</g>`
 button('send-off', '#333333', arrow('#929292'))

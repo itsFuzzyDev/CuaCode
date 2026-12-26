@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use cuacode::hosts::{self, Host};
-use cuacode::models::{MORE, Models};
+use cuacode::models::Models;
 use cuacode::session::{self, Session, Snapshot};
 use cuacode::setting::{self, Setting, scoped};
 use cuacode::steps;
@@ -1003,10 +1003,6 @@ impl App {
             }
             return;
         };
-        if value == MORE {
-            self.menu.iter_mut().for_each(|m| m.unfold(&self.recent));
-            return;
-        }
         let level = menu.tuned.then(|| menu.models.new_level(&value).map(str::to_string)).flatten();
         if kind == Kind::Dirs && value.ends_with('/') {
             if let Some(menu) = &mut self.menu {

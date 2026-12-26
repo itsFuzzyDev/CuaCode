@@ -70,7 +70,8 @@ There are four groups:
   three times: with the list from last time, with the provider's own, and once more when new
   models have been looked up. All but the last have `more`. `info` has each model's `window`
   and whether it `sees` images, `thinks` and has `tools`, each null or 0 when nobody knows.
-  `short` is the few to show first, `default` the model all chats are on, `efforts` the levels.
+  `recent` is what this chat, all chats and the latest chats are on, `recommended` the best of
+  the others, `default` the model all chats are on, `efforts` the levels.
 - **the menus** — `command.list`, `skill.list`, `fs.list`, `fs.find`, `dir.list`,
   `provider.list`, `session.list`, `tool.detail`, `context.report`,
   `usage.report`. These are `direct`: the loop is inside a turn for its whole

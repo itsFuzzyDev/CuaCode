@@ -58,7 +58,7 @@ use ratatui::{Frame, Terminal};
 
 use cuacode::attach;
 use cuacode::hosts::{self, Host};
-use cuacode::models::{MORE, Models};
+use cuacode::models::Models;
 use cuacode::session::{self, Session, Snapshot};
 use cuacode::setting::{self, Setting};
 use cuacode::steps;
@@ -2396,8 +2396,7 @@ impl App {
                     self.caret += 1;
                 }
                 if let Some(open) = &mut self.menu {
-                    open.filter.push(c);
-                    open.refilter();
+                    open.push(c);
                 }
                 self.ask_for_rows();
             }
@@ -2433,7 +2432,6 @@ impl App {
                 self.menu = None;
                 self.set(Setting::Provider, &value, "", here);
             }
-            Kind::Models if value == MORE => self.menu.iter_mut().for_each(Menu::unfold),
             Kind::Models => {
                 let open = self.menu.take();
                 let provider = open.as_ref().map(|open| open.provider.clone()).unwrap_or_default();
@@ -4034,13 +4032,12 @@ fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
     // width it is given and the selected row's band spans that width, so the strip the
     // `Clear` covers and the strip the rows paint are the same rect.
     let width = area.width as usize;
-    let mut lines = menu.lines(width);
+    let mut lines = menu.lines_in(width, area.height as usize);
     let height = (lines.len() as u16).min(area.height);
     if height == 0 {
         return;
     }
-    // A pane shorter than the list keeps the end of it: `lines` windows itself around
-    // the row under the cursor, so the tail is where that row is.
+    // One with no room even for the row under the cursor and the keys keeps the end.
     if lines.len() > height as usize {
         lines.drain(..lines.len() - height as usize);
     }

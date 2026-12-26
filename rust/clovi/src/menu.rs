@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use cuacode::hosts::Host;
-use cuacode::models::{MORE, Models};
+use cuacode::models::{Can, Model, Models};
 use cuacode::session::Snapshot;
 use cuacode::setting::{ALONE, Setting};
 use cuacode::steps;
@@ -91,6 +91,19 @@ pub struct Item {
     pub now: bool,
     /// A model that takes no pictures.
     blind: bool,
+    /// What a model can do. The first is none for a row that is no model, and the second for
+    /// one nobody has described.
+    pub can: Option<Option<Vec<Can>>>,
+    /// The heading it goes under.
+    group: &'static str,
+}
+
+/// One row of a list as it is drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Slot {
+    Row(usize),
+    Head(&'static str),
+    Gap,
 }
 
 impl Item {
@@ -118,6 +131,7 @@ pub struct Menu {
     /// The rows that match, best first, with the characters of each that did.
     pub shown: Vec<(usize, Vec<usize>)>,
     pub at: usize,
+    /// The first of its slots that is drawn.
     pub top: usize,
     /// How many rows there was room for, the last time it was drawn.
     pub rows: usize,
@@ -166,10 +180,6 @@ impl Menu {
 
     pub fn fill(&mut self, items: Vec<Item>, recent: &Recent) {
         self.items = items;
-        if self.models.folded() {
-            let rest = self.items.iter().filter(|i| !self.models.leads(&i.value)).count();
-            self.items.push(Item::new(format!("▸ {rest} more models"), "", MORE));
-        }
         self.ready = true;
         self.sort(recent);
         // A picker opens on what is in use.
@@ -208,25 +218,8 @@ impl Menu {
             .filter_map(|(i, item)| rank(item, &needle).map(|(tier, cost, marks)| ((tier, cost, used(item), i), marks)))
             .collect();
         found.sort_by_key(|(key, _)| *key);
-        if self.kind == Kind::Models {
-            // The first few and the row for the rest, or all of them and no such row.
-            let few = needle.is_empty() && self.models.folded();
-            found.retain(|((.., i), _)| match self.items[*i].value.as_str() {
-                MORE => few,
-                id => !few || self.models.leads(id),
-            });
-        }
         self.shown = found.into_iter().map(|((.., i), marks)| (i, marks)).collect();
         self.at = self.at.min(self.shown.len().saturating_sub(1));
-        self.keep_in_view();
-    }
-
-    /// Show the models behind the last row, from the first of them.
-    pub fn unfold(&mut self, recent: &Recent) {
-        let at = self.at;
-        self.models.unfold();
-        self.sort(recent);
-        self.at = at.min(self.shown.len().saturating_sub(1));
         self.keep_in_view();
     }
 
@@ -275,10 +268,32 @@ impl Menu {
         self.items.len()
     }
 
+    /// The rows with their headings, which go once something is typed: then the best match
+    /// is first, whatever its group.
+    pub fn slots(&self) -> Vec<Slot> {
+        let mut out = Vec::with_capacity(self.shown.len());
+        let mut last = "";
+        for n in 0..self.shown.len() {
+            let group = self.item(n).filter(|_| self.typed.is_empty()).map_or("", |i| i.group);
+            if group != last {
+                out.extend((!out.is_empty()).then_some(Slot::Gap));
+                out.push(Slot::Head(group));
+                last = group;
+            }
+            out.push(Slot::Row(n));
+        }
+        out
+    }
+
     fn keep_in_view(&mut self) {
-        self.top = self.top.clamp((self.at + 1).saturating_sub(self.rows), self.at);
+        let slots = self.slots();
+        let at = slots.iter().position(|s| *s == Slot::Row(self.at)).unwrap_or(0);
+        let least = (at + 1).saturating_sub(self.rows);
+        // The first of a group comes with its heading.
+        let most = if at > 0 && matches!(slots[at - 1], Slot::Head(_)) { at - 1 } else { at };
+        self.top = self.top.clamp(least, most.max(least));
         // No empty rows under the end of a list that would fill them.
-        self.top = self.top.min(self.shown.len().saturating_sub(self.rows));
+        self.top = self.top.min(slots.len().saturating_sub(self.rows));
     }
 
     /// Move to the row that means this.
@@ -496,7 +511,7 @@ pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
                 .collect(),
         ),
         "models" => {
-            let row = |m: cuacode::models::Model| Item { blind: m.sees == Some(false), ..Item::new(&m.id, m.said, &m.id).current(m.now) };
+            let row = |m: Model| Item { blind: m.blind, can: Some(m.can), group: m.group, ..Item::new(&m.id, m.context, &m.id).current(m.now) };
             (Kind::Models, Models::of(data, "").all.into_iter().map(row).collect())
         }
         "sessions" => (
