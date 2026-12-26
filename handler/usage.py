@@ -17,7 +17,7 @@ tokens on providers that bill them without itemising them, marked wherever shown
 import json, threading
 from collections import defaultdict
 
-from handler import context, faults
+from handler import context, faults, page as pages
 from handler.session import store
 
 # Side rounds, waiting for the loop to take them. A subagent bills on its own thread and
@@ -288,7 +288,7 @@ def tps(u: dict) -> float:
 def amount(v: float) -> str:
     """`350`, `5.3k`, `123k`, `1m`: a count in a sentence, spelled as the frontends do."""
     if v < 1_000: return str(int(v))
-    v, unit = (v / 1e3, "k") if v < 999_500 else (v / 1e6, "m")
+    v, unit = ((v / 1e3, "k") if v < 999_500 else (v / 1e6, "m") if v < 999_500_000 else (v / 1e9, "b"))
     return (f"{v:.1f}" if v < 10 else f"{v:.0f}").removesuffix(".0") + unit
 
 
@@ -309,6 +309,69 @@ def _dur(secs: float) -> str:
 # What a helper is called where a person reads it. The records keep the names on the left.
 HELPERS = {"step-namer": "step names", "namer": "chat names", "compactor": "chat summaries",
            "decider": "auto approvals", "eyes": "images"}
+
+
+def _spent_rows(u: dict, largest: str) -> list:
+    est = "~" if u.get("est") else ""
+    cached = f"{pages.share(u['cache'], u['in'])} from cache" if u.get("cache") and u.get("in") else ""
+    out = [pages.row("Sent to the model", amount(u.get("in", 0)), cached),
+           pages.row("Written by the model", amount(u.get("out", 0)),
+                     f"{est}{pages.share(u['think'], u['out'])} thinking" if u.get("think") and u.get("out") else ""),
+           pages.row("Requests", f"{u.get('rounds', 0):,}")]
+    if (u.get("secs") or 0) >= 1: out.append(pages.row("Time spent writing", _dur(u["secs"]), f"{tps(u):.0f} tokens/s"))
+    if u.get("peak"): out.append(pages.row(largest, amount(u["peak"])))
+    return out
+
+
+def page(rep: dict) -> list:
+    """The report as a page: this chat, every chat, then where it went."""
+    from datetime import date, datetime, timedelta, timezone
+    total, mine = rep["total"], rep.get("session") or {}
+    both = lambda u: (u.get("in") or 0) + (u.get("out") or 0)
+    out = []
+    if mine.get("rounds"):
+        out += [pages.head("This chat", amount(both(mine)), "chat"), *_spent_rows(mine, "Largest it got"), pages.GAP]
+    if not total["rounds"]:
+        return out or [pages.say("Nothing has been counted yet.")]
+    since = f" since {_day(date.fromisoformat(rep['since']))}" if rep.get("since") else ""
+    out += [pages.head(f"{pages.plural(rep['sessions'], 'chat')}{since}", amount(both(total)), "chat"),
+            *_spent_rows(total, "Largest chat")]
+    # Every request sends the chat again, which is why the sum is so far over any one chat.
+    out.append(pages.say("Every request sends the whole chat again, so these add up fast.", "quiet"))
+
+    # By UTC, which is what a record's day is.
+    today = datetime.now(timezone.utc).date()
+    spent = {d["day"]: both(d) for d in rep["days"]}
+    days = [today - timedelta(days=n) for n in range(14)]
+    last = [(d, spent.get(d.isoformat(), 0)) for d in days]
+    if any(n for _, n in last):
+        top = max(n for _, n in last)
+        names = {0: "Today", 1: "Yesterday"}
+        out += [pages.GAP, pages.head("Last 14 days", amount(sum(n for _, n in last)), "chat")]
+        out += [pages.row(names.get(i) or _day(d), amount(n), "", n / top) for i, (d, n) in enumerate(last)]
+
+    def group(label, rows, tone):
+        if not rows: return
+        top = max(both(u) for _, u in rows) or 1
+        out.extend([pages.GAP, pages.head(label, "", tone)])
+        out.extend(pages.row(name, amount(both(u)), pages.plural(u.get("rounds", 0), "request"), both(u) / top, tone)
+                   for name, u in rows)
+
+    group("Models", [(m["name"], m) for m in rep["models"][:6]], "chat")
+    helpers = sorted((total.get("srcs") or {}).items(), key=lambda kv: -both(kv[1]))
+    group("Subagents and helpers", [(HELPERS.get(k, k).capitalize() if k in HELPERS else k, u) for k, u in helpers[:6]], "fixed")
+
+    chats = [s for s in rep["top"] if s.get("peak")][:6]
+    if chats:
+        out += [pages.GAP, pages.head("Largest chats", "", "chat")]
+        out += [pages.row((s["title"] or s["id"])[:48], amount(s["peak"]), pages.plural(s["rounds"], "request"),
+                          s["peak"] / chats[0]["peak"]) for s in chats]
+    if n := rep.get("unmeasured"):
+        out += [pages.GAP, pages.say(f"{pages.plural(n, 'chat')} recorded no usage and {'is' if n == 1 else 'are'} not counted.", "quiet")]
+    return out
+
+
+def _day(d) -> str: return f"{d:%a} {d.day} {d:%b}"
 
 
 def render(rep: dict) -> str:

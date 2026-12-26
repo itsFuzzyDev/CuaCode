@@ -11,7 +11,7 @@
 //! is read that way -- a call, a result and a notice are drawn as written.
 
 use crate::keys::{KeyRow, Keymap};
-use cuacode::transcript::Row;
+use cuacode::transcript::{Mood, Row};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -523,12 +523,22 @@ pub fn pieces(
                     // and no count behind it, because the payload never reached the
                     // screen and a "+3 lines" on something that cannot open is a
                     // promise the rows cannot keep.
-                    Row::Notice { head, .. } => {
+                    //
+                    // What was only sent along to the model is a step quieter than what is
+                    // said to the person, and neither is the grey of a label.
+                    Row::Notice { head, hidden, mood } => {
+                        let (mark, colour) = match mood {
+                            Mood::Good => (TICK, ink::done()),
+                            Mood::Info if *hidden > 0 => ("+", ink::accent()),
+                            Mood::Info => ("\u{2022}", ink::accent()),
+                            Mood::Warn => ("!", ink::warn()),
+                        };
+                        let words = if *hidden > 0 { ink::dim() } else { ink::text() };
                         out.push(Held { row: i, head: i, piece: plain(
-                            NOTE_LEAD,
-                            Style::new(),
+                            format!("{mark} "),
+                            Style::new().fg(colour),
                             head,
-                            Style::new().fg(ink::quiet()),
+                            Style::new().fg(words),
                         ) });
                         kind = Kind::Notice;
                     }
@@ -3759,7 +3769,7 @@ mod tests {
             screen,
             vec![
                 "\u{276f} hi",
-                "  1 related memory found",
+                "\u{2022} 1 related memory found",
                 "",
                 "\u{25cf} Checking",
                 "\u{2713} read(a.py)  content:1B",

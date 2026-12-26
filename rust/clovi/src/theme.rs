@@ -86,6 +86,10 @@ pub fn green() -> Color {
 pub fn red() -> Color {
     tone((0xf0, 0x78, 0x80))
 }
+/// News that is neither good nor bad, and what a page counts.
+pub fn blue() -> Color {
+    work(Kind::Fetch)
+}
 pub fn code() -> Color {
     tone((0xe3, 0xc9, 0x9a))
 }
@@ -140,6 +144,7 @@ pub fn install(few: bool) {
         link: work(Kind::Fetch),
         warn: amber(),
         verb: bright(),
+        accent: blue(),
     });
 }
 

@@ -61,7 +61,8 @@ def test_one_asked_for_by_hand():
 def test_a_note_that_fails_changes_nothing():
     w = a_worker()
     disk, compact.note = (w.sess.dir / "messages.jsonl").read_text(), lambda *a, **k: {"error": "no provider"}
-    said = w.fold_now()
+    try: said = w.fold_now()
+    except worker.Refused as e: said = str(e)
     assert "was not compacted" in said and "no provider" in said, said
     assert (w.sess.dir / "messages.jsonl").read_text() == disk and not (w.sess.dir / "sections.json").exists()
     assert SENT[-1][1]["stage"] == "done" and SENT[-1][1]["step"] == 0, SENT[-1]

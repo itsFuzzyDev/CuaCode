@@ -40,6 +40,8 @@ pub struct Palette {
     pub link: Color,
     pub warn: Color,
     pub verb: Color,
+    /// A thing worth finding that is neither good nor bad news.
+    pub accent: Color,
 }
 
 static OTHER: OnceLock<Palette> = OnceLock::new();
@@ -136,6 +138,10 @@ pub fn peer() -> Color {
 /// everything you can act on. **6.5:1**.
 pub fn call() -> Color {
     or(|p| p.verb, Color::Rgb(0x76, 0x99, 0xfe))
+}
+/// News that is neither good nor bad, and a bar of what is counted: the same blue.
+pub fn accent() -> Color {
+    or(|p| p.accent, Color::Rgb(0x76, 0x99, 0xfe))
 }
 /// A call in flight: the same accent. opencode2 spends one hue on "live" and it is
 /// the blue, so the band over a thought is the text tone and the band over a call

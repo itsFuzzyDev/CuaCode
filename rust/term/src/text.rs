@@ -203,7 +203,8 @@ pub fn wrap_runs(runs: &[Run], urls: &[Option<&str>], width: usize) -> Vec<Wrapp
     if !word.is_empty() {
         fill.word(&word);
     }
-    if !fill.line.is_empty() {
+    // Nothing but spaces, or a run with no words in it, is an empty line and not no line.
+    if !fill.line.is_empty() || fill.out.is_empty() {
         fill.out.push(Wrapped { runs: fill.line, links: fill.links });
     }
     fill.out
@@ -451,4 +452,18 @@ pub fn wrap_lines(lines: &[Line<'static>], width: usize) -> Vec<Line<'static>> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_with_no_words_is_still_a_line() {
+        for empty in ["", "   "] {
+            assert_eq!(wrap_plain(&[(empty.to_string(), Style::new())], 20).len(), 1, "{empty:?}");
+        }
+        // And what fits its width to the last cell does not gain one.
+        assert_eq!(wrap_plain(&[("abcd ".to_string(), Style::new())], 4).len(), 1);
+    }
 }

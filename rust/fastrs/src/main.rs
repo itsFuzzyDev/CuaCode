@@ -53,7 +53,7 @@ use ratatui::{Frame, Terminal};
 use cuacode::attach;
 use cuacode::hosts::{self, Host};
 use cuacode::session::{self, Session, Snapshot};
-use cuacode::transcript::{Row, Transcript};
+use cuacode::transcript::{Mood, Row, Transcript};
 use cuacode::version;
 use cuacode::wire::{self, Event, State};
 use cuacode::worker::Target;
@@ -605,6 +605,7 @@ impl App {
         app.log.rows.push(Row::Notice {
             head: format!("replay of {path}: there is no worker to send to"),
             hidden: 0,
+            mood: Mood::Info,
         });
         if let Ok(raw) = std::fs::read_to_string(path) {
             for line in raw.lines().filter(|l| !l.trim().is_empty()) {
@@ -1797,7 +1798,7 @@ impl App {
     /// Something said in the conversation's own voice. The transcript's notice row
     /// is the vocabulary it already has, so nothing new is invented on screen.
     fn say(&mut self, note: String) {
-        self.log.rows.push(Row::Notice { head: note, hidden: 0 });
+        self.log.rows.push(Row::Notice { head: note, hidden: 0, mood: Mood::Warn });
     }
 
     /// The columns a panel's own code blocks have to fit in: the conversation
@@ -2639,6 +2640,7 @@ impl App {
             Err(e) => self.log.rows.push(Row::Notice {
                 head: format!("could not start a worker there: {e}"),
                 hidden: 0,
+                mood: Mood::Warn,
             }),
         }
     }

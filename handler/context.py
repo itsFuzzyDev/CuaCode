@@ -3,9 +3,9 @@ number the provider reported, so the shares are trustworthy where the absolute f
 counted rather than estimated, since an encoded screenshot would read as several windows' worth of characters.
 Nothing here asks the provider, so /context costs no tokens.
 """
-import json
+import json, re
 
-from handler import faults
+from handler import faults, page as pages
 
 # English prose lands near 4 characters per token, JSON and code a little under.
 # The rate barely matters once the parts are scaled to a measured total.
@@ -239,7 +239,10 @@ def report(sess, settings: dict, ctx=None, messages: list = None, last: dict = N
         {"key": "images", "tokens": images * IMAGE_TOKENS, "count": images, "flat": True},
     ]
 
+    # The prompt and what came back for it, which is the history now: the same sum the figure
+    # under the message is, so the two agree.
     measured = int((last or {}).get("input") or 0)
+    if measured: measured += int((last or {}).get("out_tokens") or 0)
     estimate = sum(part["tokens"] for part in parts)
     scaled = _calibrate(parts, measured, estimate)
 
@@ -256,6 +259,7 @@ def report(sess, settings: dict, ctx=None, messages: list = None, last: dict = N
         # What was estimated and what was charged, both said out loud: a readout
         # that quietly presented one as the other would be the misleading kind.
         "measured": measured, "estimated": estimate, "calibrated": scaled,
+        "chat": _shares(chat_parts(clean), next(p["tokens"] for p in parts if p["key"] == "messages")),
         "parts": [part for part in parts if part["tokens"] > 0 or part["key"] == "messages"],
         "sections": [
             {"key": "tools", "count": tool_count, "noun": "tool", "tokens": tools_left + sum(sidecar.values())},
@@ -271,6 +275,123 @@ def report(sess, settings: dict, ctx=None, messages: list = None, last: dict = N
         "tools": tool_rows,
         "last": dict(last or {}),
     }
+
+
+# Blocks the runtime writes into a user message, which are not the person's words.
+_NOTES = re.compile(r"<(recall-memories|recall-sessions|project_docs|background_jobs|todo_status|interrupted"
+                    r"|connection_lost|skill|peer_message)\b.*?</\1>", re.S)
+_SUMMARY = re.compile(r"<compacted>.*?</compacted>", re.S)
+
+# What came back from a tool, said as what it is. Any other tool goes by its name.
+RESULTS = {"file": "Files it read and changed", "shell": "Command output", "WebFetch": "Web pages",
+           "WebSearch": "Web searches", "memory": "Memories it opened", "todo": "To-do list",
+           "agent": "Subagent answers", "skill": "Skills it opened", "history": "Older parts it reopened",
+           "mcp": "MCP results", "background": "Background command output",
+           "describe_image": "Image descriptions"}
+
+
+def chat_parts(messages: list) -> dict:
+    """What the messages are made of, by label, in estimated tokens. Read off the provider's
+    own shapes, since what a provider is not sent back is not in the context."""
+    out, called = {}, {}
+
+    def add(label, value):
+        if n := tokens(value): out[label] = out.get(label, 0) + n
+
+    def spoken(text):
+        text = text or ""
+        for m in _SUMMARY.findall(text): add("Summary of older messages", m)
+        text = _SUMMARY.sub("", text)
+        for m in _NOTES.finditer(text): add("Notes and skills added for it", m.group(0))
+        add("Your messages", _NOTES.sub("", text).strip())
+
+    def result(id_, value, name=""):
+        name = called.get(id_) or name or "tool"
+        add(RESULTS.get(name, f"Results from {name}"), value)
+
+    for m in messages or []:
+        role, content = m.get("role"), m.get("content")
+        blocks = content if isinstance(content, list) else [{"type": "text", "text": content or ""}]
+        if role == "tool":
+            result(m.get("tool_call_id"), content, m.get("name") or m.get("tool_name") or "")
+            continue
+        for b in blocks:
+            if not isinstance(b, dict): continue
+            kind = b.get("type")
+            if kind == "tool_result": result(b.get("tool_use_id"), b.get("content"))
+            elif kind == "tool_use":
+                called[b.get("id")] = b.get("name", "")
+                add("Commands and edits it wrote", b.get("input"))
+            elif kind in ("thinking", "redacted_thinking"): add("Thinking", b.get("thinking") or b.get("data"))
+            elif kind == "text" and role == "assistant": add("Replies", b.get("text"))
+            elif kind == "text": spoken(b.get("text"))
+        if role != "assistant": continue
+        for key in ("reasoning", "reasoning_content", "thinking"):
+            if isinstance(m.get(key), str): add("Thinking", m[key])
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            called[c.get("id")] = fn.get("name", "")
+            add("Commands and edits it wrote", fn.get("arguments"))
+    return out
+
+
+def _shares(parts: dict, whole: int) -> list:
+    """The parts scaled to add up to what the messages were counted at, largest first."""
+    total = sum(parts.values())
+    if not total: return []
+    return [{"label": k, "tokens": round(n * whole / total)} for k, n in sorted(parts.items(), key=lambda kv: -kv[1])]
+
+
+# The most rows of one group. What is under them is small, and is one row together.
+ROWS = 9
+
+
+def page(rep: dict, compact_at: int = 0) -> list:
+    """The report as a page: how full it is, when it compacts, and what is in it."""
+    from handler.usage import amount
+    used, window = rep["used"], rep["window"]
+    about = "" if rep["calibrated"] else "About "
+    counts = {s["key"]: s for s in rep["sections"]}
+    by = {p["key"]: p for p in rep["parts"]}
+
+    chat = [(c["label"], c["tokens"]) for c in rep["chat"]]
+    if shots := by.get("images"): chat.append((f"Images, {shots['count']}", shots["tokens"]))
+    chat.sort(key=lambda r: -r[1])
+    many = {"tools": ("tool", ""), "skills": ("skill", ""), "memory": ("memory", "memories"), "mcp": ("server", "")}
+    fixed = []
+    for p in rep["parts"]:
+        if p["key"] in ("messages", "images"): continue
+        n = p.get("count") or (counts.get(p["key"]) or {}).get("count") or 0
+        label = p["label"] + (", " + pages.plural(n, *many[p["key"]]) if n and p["key"] in many else "")
+        fixed.append((label, p["tokens"]))
+    fixed.sort(key=lambda r: -r[1])
+
+    whole = window or used
+    out = []
+    in_chat, in_fixed = sum(n for _, n in chat), sum(n for _, n in fixed)
+    if window:
+        out.append(pages.say(f"{about}{amount(used)} of {amount(window)} tokens used, {pages.share(used, window)}", "strong"))
+        out.append(pages.meter([(in_chat / window, "chat"), (in_fixed / window, "fixed")], compact_at / window))
+    else:
+        out.append(pages.say(f"{about}{amount(used)} tokens used", "strong"))
+        out.append(pages.say("This model's context size is not known.", "quiet"))
+    if not compact_at:
+        out.append(pages.say("Automatic compaction is off. /compact frees up space.", "quiet"))
+    elif used >= compact_at:
+        out.append(pages.say(f"Over the {amount(compact_at)} it compacts at, so the next reply starts with that.", "warn"))
+    else:
+        out.append(pages.say(f"Compacts automatically at {amount(compact_at)}, {amount(compact_at - used)} from now.", "quiet"))
+
+    most = max([n for _, n in chat + fixed] or [1])
+    for label, rows, tone in (("This chat", chat, "chat"), ("Sent with every message", fixed, "fixed")):
+        if not rows: continue
+        out += [pages.GAP, pages.head(label, amount(sum(n for _, n in rows)), tone)]
+        shown, rest = (rows, []) if len(rows) <= ROWS else (rows[:ROWS - 1], rows[ROWS - 1:])
+        if rest: shown = shown + [("Everything else", sum(n for _, n in rest))]
+        out += [pages.row(name, amount(n), pages.share(n, whole), n / most, tone) for name, n in shown]
+    out += [pages.GAP, pages.say("The total is the provider's count. How it splits is an estimate." if rep["calibrated"]
+                                 else "These are estimates until the next reply is counted.", "quiet")]
+    return out
 
 
 def _calibrate(parts: list, measured: int, estimate: int) -> bool:

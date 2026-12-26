@@ -599,7 +599,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             except compact.Unwritten as e:
                 did, unwritten = None, True
                 if not stop():
-                    yield {"type": "notice", "local": True, "text":
+                    yield {"type": "notice", "local": True, "tone": "warn", "text":
                            "The chat was not compacted, because its summary could not be written. "
                            f"The error was: {e}"}
             if did:

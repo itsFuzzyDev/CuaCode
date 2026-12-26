@@ -13,6 +13,17 @@ use serde_json::Value;
 use crate::steps;
 use crate::wire::{Compacted, Event};
 
+/// What kind of news a notice is, which is what its colour says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mood {
+    /// Something that was asked for and was done.
+    Good,
+    #[default]
+    Info,
+    /// Something that did not work, or was left out.
+    Warn,
+}
+
 /// One thing in the transcript.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
@@ -24,7 +35,7 @@ pub enum Row {
     /// Runtime text put in front of the model. A tagged block -- recall
     /// pointers, project docs, a skill body, the interrupt note -- keeps only
     /// its head line: the payload is for the model, not for the reader.
-    Notice { head: String, hidden: usize },
+    Notice { head: String, hidden: usize, mood: Mood },
     /// Two agents talking: a message that arrived from a peer, or one that went out
     /// to one. Its own row because neither half is the person's: a peer's words drawn
     /// as the user's line would be a lie, and folded into a notice they would read as
@@ -63,7 +74,7 @@ impl Row {
     /// nobody can read. The head line names the thing; a count says how much is
     /// behind it. The text itself is on the session's records, so nothing is
     /// lost by not drawing it.
-    fn notice(text: String) -> Row {
+    fn notice(text: String, mood: Mood) -> Row {
         let tagged = text.lines().any(|l| {
             let t = l.trim();
             t.starts_with('<') && t.ends_with('>') && t.len() > 2
@@ -78,7 +89,7 @@ impl Row {
         } else {
             (text.trim().to_string(), 0)
         };
-        Row::Notice { head: reworded(&head).unwrap_or(head), hidden }
+        Row::Notice { head: reworded(&head).unwrap_or(head), hidden, mood }
     }
 
     /// A peer row, from the head line the worker sent and whatever it hid.
@@ -273,10 +284,16 @@ impl Transcript {
                 // the worker's own sentence about it is gone.
                 if let Some(did) = &ev.payload.compacted {
                     self.compacted.insert(self.rows.len(), did.clone());
-                    self.rows.push(Row::Notice { head: steps::compacted(did), hidden: 0 });
+                    let short = did.stale || did.failed.is_some_and(|n| n > 0);
+                    self.note(steps::compacted(did), if short { Mood::Warn } else { Mood::Good });
                     return true;
                 }
-                let row = Row::notice(text.clone());
+                let mood = match ev.env.data.get("tone").and_then(Value::as_str) {
+                    Some("good") => Mood::Good,
+                    Some("warn") => Mood::Warn,
+                    _ => Mood::Info,
+                };
+                let row = Row::notice(text.clone(), mood);
                 if matches!(row, Row::Notice { hidden, .. } if hidden > 0) {
                     self.told.insert(self.rows.len(), text);
                 }
@@ -483,6 +500,11 @@ impl Transcript {
         } else {
             self.say(text, images);
         }
+    }
+
+    /// Something this screen says for itself.
+    pub fn note(&mut self, said: impl Into<String>, mood: Mood) {
+        self.rows.push(Row::Notice { head: said.into(), hidden: 0, mood });
     }
 
     pub fn waiting(&self) -> &[Waiting] {
@@ -1210,8 +1232,8 @@ mod tests {
         assert_eq!(
             t.rows,
             vec![
-                Row::Notice { head: "3 related memories found".into(), hidden: 5 },
-                Row::Notice { head: "provider -> ollama".into(), hidden: 0 },
+                Row::Notice { head: "3 related memories found".into(), hidden: 5, mood: Mood::Info },
+                Row::Notice { head: "provider -> ollama".into(), hidden: 0, mood: Mood::Info },
             ]
         );
     }

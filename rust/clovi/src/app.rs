@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use cuacode::hosts::{self, Host};
 use cuacode::session::{self, Session, Snapshot};
 use cuacode::steps;
-use cuacode::transcript::{How, Row, Transcript};
+use cuacode::transcript::{How, Mood, Row, Transcript};
 use cuacode::version::{self, News};
 use cuacode::wire::Event;
 use cuacode::{attach, wire};
@@ -17,6 +17,7 @@ use cuacode_term::ask::{ASK_AFTER, Ask, Press as Pressed, answered, needs_you};
 use cuacode_term::call::{Opened, ask_body, call_detail, call_from_row, command_block};
 use cuacode_term::input::{altgr, expand_tilde, shell_words};
 use cuacode_term::launch::Start;
+use cuacode_term::page::{Fresh, page};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -189,6 +190,8 @@ pub struct App {
     /// The same file, on the other side: to be removed once its message is on screen.
     pub restored: Option<PathBuf>,
     back_to: Option<Place>,
+    /// When the open page of figures was asked for, and whether it has aged since.
+    fresh: Fresh,
     /// Lines for the panel that is waiting for them.
     panel_rx: Option<Receiver<Vec<String>>>,
     /// Which model does each side job, as the worker last said.
@@ -225,6 +228,7 @@ impl App {
             dismissed: None,
             prompt: None,
             pending: None,
+            fresh: Fresh::default(),
             since_key: now,
             mark: Vec::new(),
             opened: None,
@@ -332,7 +336,7 @@ impl App {
             app.act("permission.mode", json!({ "mode": kept.mode }));
         }
         app.restored = Some(file);
-        app.flash(format!("Updated to {}", number()));
+        app.flash(format!("✓ Updated to {}", number()));
         Ok(app)
     }
 
@@ -423,6 +427,9 @@ impl App {
             self.prompt = self.pending.take();
             drew = true;
         }
+        if self.fresh.due().is_some_and(|at| at <= Instant::now()) {
+            self.ask_figures();
+        }
         self.think();
         drew
     }
@@ -433,6 +440,7 @@ impl App {
             self.after.as_ref().and_then(|a| a.until),
             self.flash.as_ref().map(|(_, at)| *at),
             self.copied.map(|(_, at)| at),
+            self.fresh.due().filter(|_| self.figures_open().is_some()),
             // An ending on the screen that is about to be old enough for its date.
             self.chat.dated.map(|at| at - when::now()).filter(|&left| left > 0).map(|left| Instant::now() + Duration::from_secs(left as u64)),
             self.pending.as_ref().map(|_| self.since_key + ASK_AFTER),
@@ -494,6 +502,14 @@ impl App {
             }
             return;
         }
+        if matches!(ev.env.kind.as_str(), "context" | "usage") {
+            // For the page that asked, if it is still open.
+            let room = self.panel_room();
+            if let Some(open) = self.opened.as_mut().filter(|o| o.title == figures_title(&ev.env.kind)) {
+                open.lines = page(&ev.env.data, room).unwrap_or_else(|| vec![Line::raw("The CuaCode on that computer is too old to show this. Update it there.")]);
+            }
+            return;
+        }
         // The worker saying which chat it holds now, which it does before replaying it.
         // The screen changes here and nowhere else, so a chat that would not open leaves
         // the one being looked at alone.
@@ -527,6 +543,7 @@ impl App {
             return;
         }
         let was = self.running();
+        self.fresh.hear(&ev);
         self.log.apply(&ev);
         // A chat that is opened again has its names with the thoughts they were given for.
         if ev.state() == "thinking" && let Some(name) = ev.env.data["name"].as_str() {
@@ -639,7 +656,7 @@ impl App {
 
     /// A line in the chat from this screen rather than the worker.
     pub fn say(&mut self, note: impl Into<String>) {
-        self.log.rows.push(Row::Notice { head: note.into(), hidden: 0 });
+        self.log.note(note, Mood::Warn);
     }
 
     pub fn flash(&mut self, word: impl Into<String>) {
@@ -724,6 +741,7 @@ impl App {
             ("help", _) => self.opened = Some(self.help()),
             ("update", _) => self.ask_update(),
             ("doctor", _) => self.doctor(),
+            ("context" | "usage", "") if self.sess.is_some() => self.figures(name),
             ("quit", _) => self.quit = true,
             ("new", _) => {
                 if self.idle() {
@@ -1044,7 +1062,7 @@ impl App {
         };
         self.leave();
         self.sess = None;
-        self.say(format!("Disconnected from {}. It keeps working there. Press ctrl+g to come back to it.", host.name));
+        self.log.note(format!("Disconnected from {}. It keeps working there. Press ctrl+g to come back to it.", host.name), Mood::Info);
     }
 
     // ---- files and pictures
@@ -1155,7 +1173,7 @@ impl App {
         // The question goes with its panel, so what was said is written down. A command
         // that was allowed has a line of its own coming.
         if ask.is_question() {
-            self.say(format!("{} {}", ask.question, ask.answer()).trim());
+            self.log.note(format!("{} {}", ask.question, ask.answer()).trim(), Mood::Info);
         }
         self.mark.push(answered().to_string());
     }
@@ -1821,6 +1839,27 @@ impl App {
         }
     }
 
+    /// Open the page of `/context` or `/usage`, which the worker answers during a reply too.
+    fn figures(&mut self, name: &str) {
+        self.opened = Some(Opened { title: figures_title(name).into(), lines: vec![Line::styled("Looking...", Style::new().fg(theme::gray()))], scroll: 0 });
+        self.ask_figures();
+    }
+
+    /// The page of figures that is open, by the name of its command.
+    fn figures_open(&self) -> Option<&'static str> {
+        let open = self.opened.as_ref()?;
+        ["context", "usage"].into_iter().find(|name| figures_title(name) == open.title)
+    }
+
+    /// Ask for what it says now. Nothing is asked for a page that has been closed.
+    fn ask_figures(&mut self) {
+        self.fresh = Fresh::default();
+        if let Some(name) = self.figures_open() {
+            self.fresh.asked();
+            self.act(&format!("{name}.report"), json!({}));
+        }
+    }
+
     fn doctor(&mut self) {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -1829,6 +1868,10 @@ impl App {
         self.panel_rx = Some(rx);
         self.opened = Some(Opened { title: DOCTOR.into(), lines: vec![Line::styled("Looking...", Style::new().fg(theme::gray()))], scroll: 0 });
     }
+}
+
+fn figures_title(name: &str) -> &'static str {
+    if name == "usage" { "Usage" } else { "Context" }
 }
 
 const DOCTOR: &str = "Doctor";

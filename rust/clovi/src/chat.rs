@@ -8,9 +8,9 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use cuacode::steps::{self, Block, JOIN, Kind, Step, Tone, Turn};
-use cuacode::transcript::{Outcome, Row, Transcript};
+use cuacode::transcript::{Mood, Outcome, Row, Transcript};
 use cuacode_term::markdown::formatted;
-use cuacode_term::text::{Link, Run, clip_runs, columns, runs_width, wrap_runs};
+use cuacode_term::text::{Link, Run, clip, clip_runs, columns, runs_width, wrap_runs};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
@@ -657,19 +657,18 @@ impl Chat {
     /// its own, since nobody did this and nobody asked for it. Opened, it says which.
     fn told(&mut self, log: &Transcript, look: &Look, rows: &[usize], width: usize) {
         self.gap();
-        let faint = fg(theme::faint());
         let heads: Vec<String> = rows.iter().map(|&row| match &log.rows[row] {
             Row::Notice { head, .. } => given(head),
             _ => String::new(),
         }).collect();
         let at = self.lines.len();
-        self.one(rows[0], Some(Press::Toggle(rows[0])), vec![(format!("Also sent: {}", heads.join(", ")), faint)], width);
+        self.one(rows[0], Some(Press::Toggle(rows[0])), vec![("Also sent".into(), fg(theme::blue())), (format!(": {}", heads.join(", ")), fg(theme::soft()))], width);
         self.lines[at].line.spans[0] = Span::raw(" ".repeat(self.margin - 2));
-        self.lines[at].line.spans.insert(1, Span::styled("+ ", faint));
+        self.lines[at].line.spans.insert(1, Span::styled("+ ", fg(theme::blue())));
         if look.is_open(rows[0]) {
             for &row in rows {
                 for item in log.told(row).lines().filter(|l| l.starts_with("- ")) {
-                    self.wrapped(row, self.margin + 2, None, &[(item[2..].to_string(), faint)], width);
+                    self.wrapped(row, self.margin + 2, None, &[(item[2..].to_string(), fg(theme::gray()))], width);
                 }
             }
         }
@@ -679,9 +678,9 @@ impl Chat {
         match &log.rows[row] {
             // One line that opens on the note the model goes on from, which is what to look
             // at when it goes on wrong.
-            Row::Notice { head, .. } if log.compacted(row).is_some() => {
-                self.one(row, Some(Press::Toggle(row)), vec![(head.clone(), fg(theme::gray()))], width);
-                self.mark(look.is_open(row), theme::gray());
+            Row::Notice { head, mood, .. } if log.compacted(row).is_some() => {
+                self.one(row, Some(Press::Toggle(row)), verb(head, news(*mood).1, fg(theme::soft())), width);
+                self.mark(look.is_open(row), news(*mood).1);
                 if let Some(did) = log.compacted(row).filter(|_| look.is_open(row)) {
                     for runs in formatted(&steps::compacted_page(did), fg(theme::soft()), width.saturating_sub(self.margin + 2)) {
                         self.wrapped(row, self.margin + 2, None, &runs, width);
@@ -690,22 +689,24 @@ impl Chat {
             }
             // The answer to a command is read, not glanced at. Anything the runtime says
             // while a turn is running is one line of it until it is opened.
-            Row::Notice { head, .. } => {
+            Row::Notice { head, mood, .. } => {
                 let start = self.lines.len();
+                let mark = Some(news(*mood));
                 for line in head.split('\n') {
-                    self.wrapped(row, self.margin, None, &[(line.to_string(), fg(theme::gray()))], width);
+                    let mark = mark.filter(|_| self.lines.len() == start);
+                    self.wrapped(row, self.margin, mark, &[(line.to_string(), fg(theme::text()))], width);
                 }
                 if live && self.lines.len() > start + 1 && !look.is_open(row) {
                     self.lines.truncate(start);
                     let first = head.lines().next().unwrap_or("").to_string();
-                    self.one(row, None, vec![(format!("{first} ..."), fg(theme::gray()))], width);
+                    self.wrapped(row, self.margin, mark, &[(clip(&first, width.saturating_sub(self.margin + 4)) + " ...", fg(theme::text()))], width);
                 }
                 for line in &mut self.lines[start..] {
                     line.press = live.then_some(Press::Toggle(row));
                 }
             }
             Row::Peer { head, text } => {
-                self.one(row, None, vec![(head.clone(), fg(theme::gray()))], width);
+                self.one(row, None, vec![(head.clone(), fg(theme::work(Kind::Agent)))], width);
                 for runs in formatted(text, fg(theme::soft()), width.saturating_sub(self.margin)) {
                     self.wrapped(row, self.margin, None, &runs, width);
                 }
@@ -866,6 +867,15 @@ fn toned(pieces: Vec<(String, Tone)>, done: Color) -> Vec<Run> {
         }
     }
     runs
+}
+
+/// The mark and the colour of a kind of news.
+fn news(mood: Mood) -> (&'static str, Color) {
+    match mood {
+        Mood::Good => ("✓", theme::green()),
+        Mood::Info => ("•", theme::blue()),
+        Mood::Warn => ("!", theme::amber()),
+    }
 }
 
 /// What hangs in the margin beside a line.

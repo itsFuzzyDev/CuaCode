@@ -60,7 +60,7 @@ use cuacode::attach;
 use cuacode::hosts::{self, Host};
 use cuacode::session::{self, Session, Snapshot};
 use cuacode::steps;
-use cuacode::transcript::{Row, Transcript};
+use cuacode::transcript::{Mood, Row, Transcript};
 use cuacode::version;
 use cuacode::wire::{self, Event, State};
 use cuacode::worker::Target;
@@ -73,6 +73,7 @@ use cuacode_term::Opened;
 use cuacode_term::ask::{ASK_AFTER, Ask, Press, answered, needs_you};
 use cuacode_term::input::{altgr, paths_as_images};
 use cuacode_term::markdown::formatted;
+use cuacode_term::page::{Fresh, page};
 use cuacode_term::text::clip;
 use cuacode_term::launch::{Start, flag, frame_size, opening_message, print_colours, print_frame_text, probe_keys, start_of};
 #[cfg(target_os = "windows")]
@@ -332,6 +333,8 @@ struct App {
     /// blocked on it either way; the difference is whether it lands in the middle of
     /// a sentence.
     pending: Option<Ask>,
+    /// When the open page of figures was asked for, and whether it has aged since.
+    fresh: Fresh,
     /// When a key was last pressed: the clock a held prompt waits on.
     since_key: Instant,
     /// The permission mark to write to the tty before the next frame, set where a
@@ -469,6 +472,7 @@ impl App {
         app.log.rows.push(Row::Notice {
             head: format!("This is a recording of {path}, so messages cannot be sent"),
             hidden: 0,
+            mood: Mood::Info,
         });
         if let Ok(raw) = std::fs::read_to_string(path) {
             for line in raw.lines().filter(|l| !l.trim().is_empty()) {
@@ -508,6 +512,7 @@ impl App {
             opened: None,
             prompt: None,
             pending: None,
+            fresh: Fresh::default(),
             // Now, so a prompt waiting at launch does not arrive before the window
             // has been looked at.
             since_key: Instant::now(),
@@ -594,6 +599,9 @@ impl App {
             ),
             None => return false,
         };
+        if self.fresh.due().is_some_and(|at| at <= Instant::now()) {
+            self.ask_figures();
+        }
         self.track(&state, tokens, estimated);
         // File the round's figures against the reasoning row they belong to. That
         // row keeps them: what they say is what its round cost, and the row being
@@ -677,6 +685,15 @@ impl App {
         // keeps on the records, which the wire only carried a summary of. The
         // title stays the row's own -- the panel should not rename itself out
         // from under the reader the moment the record lands.
+        if let Some(title) = figures_title(&ev.env.kind) {
+            // For the page that asked, if it is still open.
+            let room = if self.body_width == 0 { 80 } else { self.body_width as usize };
+            if let Some(open) = self.opened.as_mut().filter(|o| o.title == title) {
+                open.lines = page(&ev.env.data, room)
+                    .unwrap_or_else(|| vec![Line::raw("The CuaCode on that computer is too old to show this. Update it there.")]);
+            }
+            return;
+        }
         if ev.env.kind == "detail" {
             let mut panel = view::call_detail(&ev.env.data, self.detail_room());
             if let Some(open) = &self.opened {
@@ -714,6 +731,7 @@ impl App {
             self.caret = self.chars();
             return;
         }
+        self.fresh.hear(&ev);
         if self.log.apply(&ev) {
             if ev.state() == "peer" {
                 self.peer_at = Some(Instant::now());
@@ -1572,6 +1590,15 @@ impl App {
                 }
                 return;
             }
+            // Two whose answer is a page of figures, which the worker sends during a reply too.
+            if let (Some(title), true) = (figures_title(text.trim_start_matches('/')), self.sess.is_some() && text.starts_with('/')) {
+                self.input.clear();
+                self.caret = 0;
+                let lines = vec![Line::styled("Looking...", Style::new().fg(ink::quiet()))];
+                self.opened = Some(view::Opened { title: title.into(), lines, scroll: 0 });
+                self.ask_figures();
+                return;
+            }
             // The three commands whose answer is a list this screen draws. Typed
             // whole they open it, because the worker's own answer to a bare
             // `/provider` is one line of prose and the list beside it was filled and
@@ -1745,7 +1772,7 @@ impl App {
     /// Something said in the conversation's own voice. The transcript's notice row
     /// is the vocabulary it already has, so nothing new is invented on screen.
     fn say(&mut self, note: String) {
-        self.log.rows.push(Row::Notice { head: note, hidden: 0 });
+        self.log.note(note, Mood::Warn);
     }
 
     /// The columns a panel's own code blocks have to fit in: the conversation
@@ -1908,7 +1935,7 @@ impl App {
             // result lands against it, so `· allowed file` under it was the same fact
             // twice, and in the one row of this transcript that has no mark to carry.
             if asked.is_question() {
-                self.say(format!("{} {}", asked.question, asked.answer()).trim().to_string());
+                self.log.note(format!("{} {}", asked.question, asked.answer()).trim(), Mood::Info);
             }
             // Both answers land here, which is why the mark comes down here too:
             // every way out of the prompt takes it down.
@@ -2593,8 +2620,7 @@ impl App {
     fn detach_box(&mut self) {
         let Some(host) = self.host.clone() else {
             self.say(
-                "detach is for a box: this conversation's worker lives in this terminal, so \
-                 closing it ends the work"
+                "This chat runs on this computer, so there is nothing to disconnect from"
                     .to_string(),
             );
             return;
@@ -2612,10 +2638,10 @@ impl App {
         self.menu = None;
         self.follow = true;
         self.scroll = 0;
-        self.say(format!(
-            "Disconnected from {0}. It keeps working there. Press ctrl+g to come back to it.",
-            host.name
-        ));
+        self.log.note(
+            format!("Disconnected from {0}. It keeps working there. Press ctrl+g to come back to it.", host.name),
+            Mood::Info,
+        );
     }
 
     /// Move this screen onto another machine.
@@ -2642,6 +2668,16 @@ impl App {
         match App::live_on(host, home.as_deref(), Start::Ask, None) {
             Ok(next) => *self = next,
             Err(e) => self.say(format!("Could not start CuaCode on that computer: {e}")),
+        }
+    }
+
+    /// Ask for the open page of figures as it is now, and for nothing once it is closed.
+    fn ask_figures(&mut self) {
+        self.fresh = Fresh::default();
+        let Some(open) = &self.opened else { return };
+        if let Some(name) = ["context", "usage"].into_iter().find(|name| figures_title(name) == Some(open.title.as_str())) {
+            self.fresh.asked();
+            self.act(&format!("{name}.report"), serde_json::json!({}));
         }
     }
 
@@ -3057,6 +3093,15 @@ fn run(mut app: App) -> io::Result<()> {
 /// appends at the end, and a cap is what keeps a pasted paragraph from pushing
 /// the question off the top of its own box.
 const ANSWER_ROWS: usize = 4;
+
+/// The page a command or a report of figures opens, by the name both have.
+fn figures_title(name: &str) -> Option<&'static str> {
+    match name {
+        "context" => Some("Context"),
+        "usage" => Some("Usage"),
+        _ => None,
+    }
+}
 
 /// The most rows that say what is waiting.
 const WAITING_ROWS: usize = 3;
@@ -3737,16 +3782,13 @@ fn column_of(area: Rect) -> Rect {
 /// It is two rows, the sentence and the gap under it, the same way the header is: the
 /// first turn of the conversation must not read as the third line of a notice.
 fn notice_line(behind: usize) -> Vec<Line<'static>> {
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let news = if behind == 1 { "Update available".to_string() } else { format!("{behind} updates available") };
     vec![
         Line::from(vec![
-            Span::styled(
-                format!(
-                    "behind {behind} {}: ",
-                    if behind == 1 { "update" } else { "updates" }
-                ),
-                Style::new().fg(ink::warn()),
-            ),
-            Span::styled("cuacode doctor --upgrade", Style::new().fg(ink::quiet())),
+            Span::styled(format!("\u{2191} {news}"), bold.fg(ink::warn())),
+            Span::styled("   Run ", Style::new().fg(ink::text())),
+            Span::styled("cuacode doctor --upgrade", bold.fg(ink::call())),
         ]),
         Line::from(""),
     ]
@@ -4132,6 +4174,21 @@ mod tests {
         assert!(screen.contains("/home/me/deep"), "{screen}");
     }
 
+    /// A page of figures fills in as its answers come, and one that lands after it was
+    /// closed opens nothing.
+    #[test]
+    fn a_page_of_figures_is_only_for_the_screen_that_asked() {
+        let answer = |said: &str| wire::parse(&format!(r#"{{"type":"usage","id":"u","data":{{"page":[{{"say":"{said}"}}]}}}}"#)).unwrap();
+        let mut app = App::new(None);
+        app.feed(answer("first"));
+        assert!(app.opened.is_none());
+        app.opened = Some(view::Opened { title: "Usage".into(), lines: Vec::new(), scroll: 0 });
+        for said in ["first", "second"] {
+            app.feed(answer(said));
+            assert_eq!(app.opened.as_ref().unwrap().lines[0].to_string(), said);
+        }
+    }
+
     /// What was sent during a reply stands over the rule until it is read, and gives way
     /// to the conversation on a pane with no room for both.
     #[test]
@@ -4165,7 +4222,7 @@ mod tests {
             })
             .collect();
         assert!(
-            said.iter().any(|s| s.contains("detach is for a box")),
+            said.iter().any(|s| s.contains("nothing to disconnect from")),
             "said {said:?}"
         );
     }
@@ -4208,7 +4265,7 @@ mod tests {
         let head = flat(app.header(80));
         assert!(head.contains(version::ID), "the header was {head:?}");
         assert!(head.contains("quik v"), "the header was {head:?}");
-        assert!(!head.contains("behind"), "no news is no line: {head:?}");
+        assert!(!head.contains("available"), "no news is no line: {head:?}");
         // One row and the blank under it, whatever is in the two.
         assert_eq!(app.header(80).len(), 2, "the header is a line and its gap");
         assert!(app.header(80)[1].to_string().is_empty(), "the gap is empty");
@@ -4216,10 +4273,10 @@ mod tests {
         // One update is a word, three are a number with an s on it: a screen that
         // says "1 updates" is the tell that nobody read it.
         let one = flat(notice_line(1));
-        assert!(one.contains("behind 1 update"), "notice was {one:?}");
-        assert!(!one.contains("1 updates"), "notice was {one:?}");
+        assert!(one.contains("Update available"), "notice was {one:?}");
+        assert!(!one.contains("updates"), "notice was {one:?}");
         let loud = flat(notice_line(3));
-        assert!(loud.contains("behind 3 updates"), "notice was {loud:?}");
+        assert!(loud.contains("3 updates available"), "notice was {loud:?}");
         assert!(loud.contains("cuacode doctor --upgrade"), "notice was {loud:?}");
         assert!(!loud.contains("\u{b7}"), "no micro-label on a sentence: {loud:?}");
 

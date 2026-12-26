@@ -159,6 +159,14 @@ All three carry `result`:
 `result.text` and `result.stop` has the whole answer; a client that draws a
 transcript reads the tokens and ignores it.
 
+`context.report` and `usage.report` are answered during a turn too, with a `context` or
+`usage` event. `page` in it is the whole answer as rows to draw (`handler/page.py` has the
+shapes). `usage` can come twice: at once, and again when the provider has said what is left
+on the account.
+
+A `notice` has a `tone` when it is news: `good` for something done, `warn` for something that
+did not work or was left out. Without one it is neither.
+
 ### A `chat` sent while a turn is running
 
 It waits, and each step of that is a `status` event on its own id:

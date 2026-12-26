@@ -16,8 +16,8 @@ import os, re, subprocess, sys, threading, time
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
-from handler import config, context, peers, usage
-from handler.agent import inline, providers
+from handler import account, config, context, peers, usage
+from handler.agent import compact, inline, providers
 from handler.agent.background import JOBS
 from tools.loader import registry
 from handler.session import store
@@ -310,14 +310,25 @@ def _detail(w, env):
     w.ipc.reply(env, "detail", tool_detail(w.sess, want))
 
 
+def _aside(w, env, kind: str, what: str, build):
+    """Answer off the main loop and off the reader thread, so a report opens during a reply
+    and a `cancel` is not kept waiting behind it."""
+    def run():
+        try: w.ipc.reply(env, kind, build())
+        except Exception as e:
+            w.ipc.reply(env, "status", {"state": "error", "error": f"Could not work out {what}. The error was: {e}"})
+    threading.Thread(target=run, daemon=True).start()
+
+
 def _context_report(w, env):
     # Read off the prompt, the tool schemas and the history in memory: the readout
     # itself costs no tokens.
-    try:
-        w.ipc.reply(env, "context", context.report(w.sess, w.settings, w.ctx,
-                                                   messages=w.messages, last=w.last_turn))
-    except Exception as e:
-        w.ipc.reply(env, "status", {"state": "error", "error": f"Could not work out what is filling the context. The error was: {e}"})
+    def build():
+        # A copy, because a reply that is running goes on adding to it.
+        rep = context.report(w.sess, w.settings, w.ctx, messages=list(w.messages), last=dict(w.last_turn))
+        limit = compact.trigger({**w.settings, "effort": w.sess.effort})
+        return {**rep, "compact_at": limit, "page": context.page(rep, limit)}
+    _aside(w, env, "context", "what is using the context", build)
 
 
 def _usage_report(w, env):
@@ -325,10 +336,17 @@ def _usage_report(w, env):
     # conversations cost a hundred small json reads.
     try: days = int(env.data.get("days") or 0)
     except (TypeError, ValueError): days = 0
-    rep = usage.rollup(days)
-    # This conversation's own, including the rounds not yet committed.
-    rep["session"] = {"id": w.sess.id, **w.sess.spent()}
-    w.ipc.reply(env, "usage", rep)
+
+    def build():
+        rep = usage.rollup(days)
+        # This conversation's own, including the rounds not yet committed.
+        rep["session"] = {"id": w.sess.id, **w.sess.spent()}
+        rows = usage.page(rep)
+        # At once with what is on disk, and again when the provider has answered.
+        active = w.settings.get("provider") or ""
+        if (now := account.standing(active)) is not None: w.ipc.reply(env, "usage", {**rep, "page": now + rows})
+        return {**rep, "page": account.page(active) + rows}
+    _aside(w, env, "usage", "what your chats have used", build)
 
 
 def _commands(w, env):
@@ -523,7 +541,8 @@ def _session_cwd(w, env):
     # Where the next conversation stands, said as a notice because it is the answer
     # to a question someone asked by typing a directory into a picker.
     notice = w.set_cwd_here(env.data.get("path") or "")
-    w.ipc.reply(env, "token", {"state": "notice", "token": notice})
+    w.ipc.reply(env, "token", {"state": "notice", "token": notice,
+                               "tone": "good" if notice.startswith("Now working") else "warn"})
 
 
 def _session_new(w, env):
@@ -636,8 +655,8 @@ TABLE = {
     "background.kill": Command(_background_kill, "end one job", fields=("job",)),
     "permission.mode": Command(_permission_mode, "ask | auto | bypass | off", fields=("mode",)),
     "tool.detail": Command(_detail, "one call in full: args and result", direct=True, fields=("index",)),
-    "context.report": Command(_context_report, "what the context window is full of"),
-    "usage.report": Command(_usage_report, "tokens and rounds over `days`", fields=("days",)),
+    "context.report": Command(_context_report, "what the context window is full of", direct=True),
+    "usage.report": Command(_usage_report, "tokens and rounds over `days`", direct=True, fields=("days",)),
     "command.list": Command(_commands, "the inline /commands", direct=True),
     "skill.list": Command(_skills, "installed skills the user may load", direct=True),
     "fs.list": Command(_files, "one directory for the @ menu", direct=True, fields=("dir",)),

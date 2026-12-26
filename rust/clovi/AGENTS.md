@@ -62,7 +62,7 @@ The mockups are written out in `docs/clovi-plan.md`.
   that is another day or eight hours ago.
 - `update.rs` - building the next version and putting it in place.
 
-Wrapping, markdown, key parsing and the permission panel's text are in `rust/term`.
+Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the permission panel's text are in `rust/term`.
 
 ## Rules that differ from the tree's
 
@@ -72,6 +72,8 @@ Wrapping, markdown, key parsing and the permission panel's text are in `rust/ter
 - **What is sent during a turn waits above the message**, and goes into the chat when the
   worker says it was read. The worker does the holding, commands included, so nothing
   is kept back here. Up with nothing typed, or a press on it, takes the newest one back.
+- **A notice says what kind of news it is**: a green tick for something done, a blue dot
+  for something to know, an amber mark for something that did not work. None of them is gray.
 - **The keys file is `~/.cuacode/clovi-keys.json`**, not quik's.
 
 ## The updater

@@ -91,6 +91,10 @@ def _size(text: str) -> float:
         return 0
 
 
+class Refused(ValueError):
+    """A /command that did nothing, with the whole sentence that says why."""
+
+
 class Worker:
     """One process's agent. One conversation at a time, swapped by session.new/load."""
 
@@ -332,12 +336,15 @@ class Worker:
         names = res.blocking or res.parallel
         notices = []
         for name, arg in names:
+            # With an argument it changed something, and without one it was a question.
+            tone = "good" if arg else "info"
             try: notice = self.run_inline(name, arg)
-            except ValueError as e: notice = f"/{name} did not work. {e}"
-            if notice: notices.append(notice)
+            except Refused as e: notice, tone = str(e), "warn"
+            except ValueError as e: notice, tone = f"/{name} did not work. {e}", "warn"
+            if notice: notices.append((notice, tone))
         if res.blocking and res.text.strip():
             # Said, because the rest of the line is a request nobody is answering.
-            notices.append("Only the command ran. The rest of your message was not sent.")
+            notices.append(("Only the command ran. The rest of your message was not sent.", "warn"))
         return (None if res.blocking else res.text), notices
 
     def run_inline(self, name, arg) -> str:
@@ -368,12 +375,14 @@ class Worker:
             if not arg:
                 return f"The effort is {self.sess.effort}"
             if reason := config.effort_block(arg):
-                return reason
+                raise Refused(reason)
             self.sess.set_effort(arg)
             config.set_default_effort(self.sess.effort)
             return f"Effort set to {self.sess.effort}"
         if name == "cwd":
-            return self.set_cwd_here(arg)
+            said = self.set_cwd_here(arg)
+            if arg and not said.startswith("Now working"): raise Refused(said)
+            return said
         if name == "compact":
             # Three jobs, one word. With no argument it folds now; with a size it sets
             # the limit the conversation folds at; with a share it sets that instead,
@@ -397,7 +406,7 @@ class Worker:
                 share = round(compact.ratio(window) * 100) if window else 0
                 return f"Compacts automatically at {share}% of the context, {usage.amount(limit)} tokens with this model"
             n = _size(want)
-            if not n: return f"{arg} is not a size. Try 400k, 250000 or 40%."
+            if not n: raise Refused(f"{arg} is not a size. Try 400k, 250000 or 40%.")
             config.set_compact(n)
             limit = compact.trigger({**self.settings, "effort": self.sess.effort})
             # A count is a count; a share is a share. Formatted from what was typed, so
@@ -410,7 +419,7 @@ class Worker:
             r = context.report(self.sess, self.settings, self.ctx, messages=self.messages,
                                last=self.last_turn)
             # An estimate says so. A measured figure needs no word.
-            about = "" if r.get("measured") else "About "
+            about = "" if r.get("calibrated") else "About "
             if not r.get("window"): return f"{about}{usage.amount(r['used'])} tokens of context used"
             return (f"{about}{usage.amount(r['used'])} of {usage.amount(r['window'])} tokens used, "
                     f"{round(r['used'] * 100 / r['window'])}% of the context")
@@ -458,7 +467,7 @@ class Worker:
             return ""
         except compact.Unwritten as e:
             if self.ipc.cancelled(): return "Stopped. The chat was not changed."
-            return f"The chat was not compacted, because its summary could not be written. The error was: {e}"
+            raise Refused(f"The chat was not compacted, because its summary could not be written. The error was: {e}")
         finally:
             self.ipc.end_run()
 
@@ -576,10 +585,10 @@ class Worker:
         # A blocking inline command is the whole answer and stops the turn; a
         # read-only one is shown and the rest still goes. Neither reaches the model.
         text, notices = self.inline(text)
-        for notice in notices:
+        for notice, tone in notices:
             # No run state claimed: nothing is generating, so a frontend timing this
             # would be timing a loop that does not exist.
-            yield "token", {"state": "notice", "token": notice}
+            yield "token", {"state": "notice", "token": notice, "tone": tone}
         if text is None or not text.strip():
             # Nothing left to send, and nothing is generating or about to: that is the
             # whole answer. Run state goes in `status`, not `state` (what a payload
@@ -608,6 +617,7 @@ class Worker:
         if attached and not config.can_see(self.settings["provider"]):
             names = ", ".join(a.get("name") or "image" for a in attached)
             yield "token", {"state": "notice", "status": "running",
+                            "tone": "warn",
                             "token": f"{self.settings.get('model') or self.settings['provider']} cannot see images, so "
                                      f"{len(attached)} {'image was' if len(attached) == 1 else 'images were'} not sent: {names}"}
             attached = []
@@ -644,6 +654,7 @@ class Worker:
             notes = []
             faults.note("recall", e, "this turn carries no recalled memories")
             yield "token", {"state": "notice", "status": "running",
+                            "tone": "warn",
                             "token": "Memories could not be loaded for this reply. "
                                      f"The error was: {e}"}
         # Project documentation: names and sizes only, at most twice in a conversation.
@@ -654,6 +665,7 @@ class Worker:
             docs = ""
             faults.note("the docs block", e, "the model is not being pointed at this repo's docs")
             yield "token", {"state": "notice", "status": "running",
+                            "tone": "warn",
                             "token": "This project's docs could not be listed for this reply. "
                                      f"The error was: {e}"}
         # A message that opens with /<skill> loads that skill's instructions.
@@ -663,6 +675,7 @@ class Worker:
             skill_block = ""
             faults.note("the skill block", e, "the skill this message names did not load")
             yield "token", {"state": "notice", "status": "running",
+                            "tone": "warn",
                             "token": "The skills you named could not be loaded for this reply. "
                                      f"The error was: {e}"}
         # A peer message that started this turn: recorded as a peer's words rather than
@@ -893,6 +906,7 @@ class Worker:
                     shown = chunk.get("show", chunk.get("text", ""))
                     if shown:
                         yield "token", {"state": "notice", "token": shown, "status": "running",
+                                        **({"tone": chunk["tone"]} if chunk.get("tone") else {}),
                                         **({"compacted": chunk["compacted"]} if chunk.get("compacted") else {})}
                 elif typ == "tool_output":
                     result = chunk.get("result", {})

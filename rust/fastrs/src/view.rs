@@ -13,7 +13,7 @@
 use cuacode::code::Fence;
 use cuacode::code::Tone;
 use cuacode::session;
-use cuacode::transcript::{Row, describe_args, is_bulky};
+use cuacode::transcript::{Mood, Row, describe_args, is_bulky};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -574,7 +574,7 @@ pub fn pieces(
                     });
                 }
             }
-            Row::Notice { head, hidden } => {
+            Row::Notice { head, hidden, mood } => {
                 let tail = if *hidden > 0 {
                     format!("   +{hidden} lines")
                 } else {
@@ -584,7 +584,11 @@ pub fn pieces(
                     "",
                     Style::new(),
                     &format!("\u{b7} {head}{tail}"),
-                    Style::new().fg(ink::quiet()),
+                    Style::new().fg(match mood {
+                        Mood::Good => ink::done(),
+                        Mood::Info => ink::dim(),
+                        Mood::Warn => ink::warn(),
+                    }),
                 ));
             }
             Row::Thinking { text, .. } => {
