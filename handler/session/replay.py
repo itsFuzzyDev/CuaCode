@@ -62,6 +62,7 @@ def to_messages(records: list[dict], provider: str, vision: bool = None) -> list
             # Same helper and source as the live path, so a reopened turn is the one
             # that was sent.
             providers.append_user_text(turn, providers.attachment_note(attached))
+            providers.append_user_text(turn, rec.get("clock") or "")
             msgs.append(turn)
         elif t in ("recall", "peer"):
             # A runtime note or a peer's words ride the user turn they were attached

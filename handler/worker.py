@@ -703,11 +703,14 @@ class Worker:
         # The names ride in the message itself rather than as a record: derived from
         # the attachments, so replay rebuilds the same line.
         providers.append_user_text(turn, providers.attachment_note(attached))
+        # Another agent's message says when it was sent.
+        clock = "" if peer_tag else environment.clock()
+        providers.append_user_text(turn, clock)
         self.messages.append(turn)
         # A peer's words are the peer's record and are not drawn as the person's line;
         # anything else here was typed by the person, so it is theirs.
         if not peer_tag:
-            self.sess.add_user(text, attached)
+            self.sess.add_user(text, attached, clock=clock)
         # Set inside add_user, said now: the loop does not come back around until the
         # turn ends, and the title would be for the wrong thing.
         self.announce_title()

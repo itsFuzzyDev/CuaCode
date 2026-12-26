@@ -98,7 +98,7 @@ class Session:
     # Every record is stamped when it happens, so no second field is needed.
     # replay only reads the keys it knows, so `ts` never reaches the provider.
     def add_user(self, text: str, images: list = None, note: bool = False,
-                 said: list = None, show: str = None):
+                 said: list = None, show: str = None, clock: str = ""):
         # Asked before the record is appended, and at all because add_user also carries
         # runtime notices: a background job finishing must not name the conversation.
         first = not any(r.get("t") == "user" for r in self._records) and \
@@ -112,6 +112,8 @@ class Session:
         if note: rec["note"] = True
         # What of a note the person did type, and what of it is the runtime's to show.
         if said: rec["said"], rec["show"] = said, show or ""
+        # What the model was told the time was, so that a reopened chat sends the same words.
+        if clock: rec["clock"] = clock
         # Attachments ([{"name": "shot.png", "b64": "..."}]) ride the turn they arrived
         # with, part of what the user said; base64 becomes a blob ref on the way to disk.
         if images: rec["images"] = list(images)

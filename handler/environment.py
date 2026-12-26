@@ -1,12 +1,13 @@
 """What the agent knows about the machine before it looks at anything.
 
-Everything here is stable for the life of the process: this block is appended to
-the system prompt, anthropic caches that, and a value that changes per turn would
-invalidate the cache every turn. Volatile facts (screen, frontmost app, time) are
-answered by a tool call or a screenshot, which are current and this can never be.
+Everything in the block is stable for the life of the chat: it is in the system prompt, which
+comes before the whole chat, and a provider reads again everything after the first byte that
+changed. A clock in here cost the whole chat with every message. The time goes on the person's
+message, which is new anyway and stays as it was sent (`clock`). The screen and the frontmost app
+are answered by a tool call.
 """
 import platform
-from datetime import date, datetime
+from datetime import datetime
 
 from handler.session import store
 
@@ -98,6 +99,11 @@ def _peers() -> list:
         "</peers>",
     ]
 
+def clock() -> str:
+    """The date and the time here, for the message that is being sent."""
+    return f"<time>{datetime.now().astimezone():%A %Y-%m-%d %H:%M %Z (%z)}</time>"
+
+
 def block(ctx=None, settings: dict = None, session=None) -> str:
     settings = settings or {}
     home = store.home()
@@ -109,7 +115,6 @@ def block(ctx=None, settings: dict = None, session=None) -> str:
         "You are CuaCode, a computer-use agent running on the user's machine.",
         "",
         f"Platform: {platform.system().lower()} {platform.release()} ({platform.machine()})",
-        f"Date: {date.today().isoformat()}",
     ]
     if cwd: lines.append(f"Working directory: {cwd}")
     model = settings.get("model") or ""
@@ -118,10 +123,7 @@ def block(ctx=None, settings: dict = None, session=None) -> str:
                      + (f" / {model}" if model else "")
                      + (f"  (effort: {session.effort})" if getattr(session, "effort", "") else ""))
     if getattr(session, "id", ""): lines.append(f"Session: {session.id}   (timestamp is UTC)")
-    # The session id's timestamp is UTC and reads like local time at a glance, so
-    # state local time too. Rebuilt per turn (see main.py), not at session start.
-    now = datetime.now().astimezone()
-    lines.append(f"Local time: {now.strftime('%Y-%m-%d %H:%M:%S %Z (%z)')}")
+    lines.append("The local date and time are in the <time> at the end of each of the user's messages.")
 
     # Says why the vision tools are missing: without it the model concludes the
     # machine is broken, and an image sent to a non-vision model fails the whole
