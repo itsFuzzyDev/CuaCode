@@ -920,7 +920,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
                 let default = menu.models.all.iter().any(|m| m.default && m.id == item.value);
                 abilities(buf, from, y, at.right() - PAD, can.as_deref(), default, tone);
             }
-            if menu.kind == Kind::Config && item.value == "effort" {
+            if menu.kind == Kind::Setup && item.value == "effort" {
                 meter(buf, hint + columns(&shown) as u16 + 1, y, item.hint.split(',').next().unwrap_or(""));
             }
         }
@@ -1667,13 +1667,16 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         app.pump();
         let rows = seen(&mut app, 100, 40);
         let at = |rows: &[String], what: &str| rows.iter().position(|r| r.contains(what)).unwrap_or_else(|| panic!("{what} {rows:#?}")) as u16;
+        // The model and what goes with it are one row, which opens a list of its own.
+        click(&mut app, 20, at(&rows, "Model & permissions"));
+        let rows = seen(&mut app, 100, 40);
         // Pointing at a row chooses it, the wheel moves on from there, and a press on what is
         // not a row leaves the list as it is.
         mouse(&mut app, MouseEventKind::Moved, 20, at(&rows, "Permissions"));
         assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Permissions")));
-        mouse(&mut app, MouseEventKind::ScrollDown, 20, at(&rows, "enter to choose"));
-        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Folder")));
-        click(&mut app, 20, at(&rows, "Settings"));
+        mouse(&mut app, MouseEventKind::ScrollUp, 20, at(&rows, "enter to choose"));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Effort")));
+        click(&mut app, 20, at(&rows, "Model & permissions"));
         assert!(app.menu.is_some());
         click(&mut app, 20, at(&rows, "Permissions"));
         assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("Asks before it changes anything")));
@@ -1682,6 +1685,9 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         app.key(KeyCode::Esc.into());
         let rows = seen(&mut app, 100, 40);
         assert!(rows.iter().any(|r| r.contains("> Permissions")));
+        app.key(KeyCode::Esc.into());
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("> Model & permissions") && r.contains("high effort")), "{rows:#?}");
         // One row for the side jobs, which is a page of its own, and back the same way.
         click(&mut app, 20, at(&rows, "automatic, gemma4"));
         let rows = seen(&mut app, 100, 40);
@@ -1985,8 +1991,7 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
     #[test]
     fn the_settings_meter_shows_the_effort_in_the_slopes_colours() {
         let mut app = working();
-        "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
-        app.key(KeyCode::Enter.into());
+        setting(&mut app, "effort");
         let rows = seen(&mut app, 100, 40);
         let y = rows.iter().position(|r| r.contains("Effort")).unwrap_or_else(|| panic!("{rows:#?}"));
         let x = rows[y].find("high ▂▄▆█").unwrap_or_else(|| panic!("{rows:#?}"));
@@ -1999,8 +2004,7 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         // Nothing is shown for a level the ladder does not know.
         let mut unknown = working();
         unknown.still.effort = "turbo".into();
-        "/settings".chars().for_each(|c| unknown.key(KeyCode::Char(c).into()));
-        unknown.key(KeyCode::Enter.into());
+        setting(&mut unknown, "provider");
         let rows = seen(&mut unknown, 100, 40);
         let row = rows.iter().find(|r| r.contains("Effort")).unwrap();
         assert!(row.contains("turbo") && !row.contains('▂') && !row.contains('█'), "{rows:#?}");
@@ -2363,9 +2367,10 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         app.key(KeyCode::Esc.into());
         app.still.own = vec!["model".into(), "effort".into()];
         open(&mut app, "/settings");
+        open(&mut app, "model");
         let rows = seen(&mut app, 100, 40);
         let row = |name: &str| rows.iter().find(|r| r.trim_start_matches([' ', '>']).starts_with(name)).unwrap_or_else(|| panic!("{rows:#?}"));
-        assert!(row("Model").contains("this chat only") && !row("Provider").contains("this chat only"));
+        assert!(row("Model  ").contains("this chat only") && !row("Provider").contains("this chat only"));
         // The meter is after the words and still knows the level.
         assert!(row("Effort").contains("high, this chat only ▂▄▆█"));
         // This list only opens others.

@@ -29,6 +29,8 @@ pub enum Kind {
     Permissions,
     Hosts,
     Config,
+    /// Who answers, how hard it thinks and what it may do.
+    Setup,
     /// Which model does each side job.
     Helpers,
     /// The apps it can use for longer than one chat.
@@ -61,6 +63,7 @@ impl Kind {
             Kind::Permissions => "Permissions",
             Kind::Hosts => "Choose a computer",
             Kind::Config => "Settings",
+            Kind::Setup => "Model & permissions",
             Kind::Helpers => "Helper models",
             Kind::Apps => "Apps it can use",
             Kind::Clock => "Date & time",
@@ -96,6 +99,8 @@ pub struct Item {
     pub label: String,
     /// The other name it answers to.
     pub alias: String,
+    /// What else it is found by, for a row that leads to several things.
+    also: &'static str,
     pub hint: String,
     /// What choosing it means, to whatever opened the list.
     pub value: String,
@@ -357,6 +362,9 @@ fn rank(item: &Item, needle: &str) -> Option<(u8, usize, Vec<usize>)> {
     if alias.starts_with(&typed) {
         let from = label.len() + 2;
         return Some((1, 0, (from..from + typed.len()).collect()));
+    }
+    if item.also.split(' ').any(|word| word.starts_with(needle)) {
+        return Some((1, 1, Vec::new()));
     }
     // The best place to start from, rather than the first: `ew` in `new/view` is the end
     // of either, and only one of them is a run.
@@ -727,7 +735,10 @@ pub struct About {
 pub const COPY: &str = "copy_select";
 
 pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, apps: &Value, about: &About) -> Vec<Item> {
-    let mut out = settings(snap, folder);
+    let mut out = vec![
+        Item { also: "provider effort permissions", ..Item::new(Kind::Setup.title(), said(snap), "setup") },
+        Item::new("Folder", folder, "cwd"),
+    ];
     if !helpers.is_null() {
         // Which models those are, each of them once.
         let mut said: Vec<&str> = Vec::new();
@@ -751,7 +762,7 @@ pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, apps: &Value, abou
     let (time, date) = about.style.sample();
     out.push(Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock"));
     out.push(Item::new(Kind::Notify.title(), about.notify.said(), "notify"));
-    out.push(Item::new("Copy what I select", if about.copy { "on" } else { "off, ctrl+c copies it" }, COPY));
+    out.push(Item::new("Copy what I select", if about.copy { "on" } else { "off, ctrl+c to copy" }, COPY));
     let used = snap.context_used.max(0);
     if snap.context_max > 0 {
         let said = format!("{} of {} used", steps::amount(used), steps::amount(snap.context_max));
@@ -798,13 +809,21 @@ pub fn apps(apps: &Value) -> Vec<Item> {
     rows(apps, "apps").map(|r| Item::new(text(r, "name"), text(r, "left"), text(r, "id"))).collect()
 }
 
-fn settings(snap: &Snapshot, folder: &str) -> Vec<Item> {
+/// Those four in a few words. Which of them is this chat's alone is said in the list itself.
+fn said(snap: &Snapshot) -> String {
+    let mut out: Vec<String> = Vec::new();
+    out.extend(Some(snap.model.clone()).filter(|m| !m.is_empty()));
+    out.extend(Some(&snap.effort).filter(|e| !e.is_empty()).map(|e| format!("{} effort", e.to_lowercase())));
+    out.extend(Some(&snap.mode).filter(|m| !m.is_empty()).map(|m| format!("permissions {m}")));
+    out.join(", ")
+}
+
+pub fn setup(snap: &Snapshot) -> Vec<Item> {
     vec![
         Item::new("Provider", Setting::Provider.now(snap), "provider"),
         Item::new("Model", Setting::Model.now(snap), "model"),
         Item::new("Effort", Setting::Effort.now(snap), "effort"),
         Item::new("Permissions", Setting::Permissions.now(snap), "permissions"),
-        Item::new("Folder", folder, "cwd"),
     ]
 }
 

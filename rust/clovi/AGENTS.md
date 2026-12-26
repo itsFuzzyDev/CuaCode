@@ -97,8 +97,9 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
 
 - **The marks of `needs_you()` and `answered()` are not written here.** Some terminals show them
   as text. quik and fastrs still write them.
-- **A setting with several parts is one row and one list.** "Date & time" and "Notifications"
-  open a list that stays when something in it is chosen, and esc goes back to the settings.
+- **A setting with several parts is one row and one list.** "Model & permissions", "Date & time"
+  and "Notifications" open a list that stays when something in it is chosen, and esc goes back
+  to the settings.
   "Copy what I select" is one thing, so enter turns it in the settings themselves. With it off a
   selection stays marked, the chat goes on under it, and ctrl+c copies it.
   In `clovi.json` each part has its own name: `time`, `date`, `notify_done`, `notify_needs`
