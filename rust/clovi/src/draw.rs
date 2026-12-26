@@ -475,12 +475,13 @@ fn cache_pill(buf: &mut Buffer, chat: Rect, end: u16, app: &mut App) {
         return;
     }
     let (about, press) = match cache {
-        Cache::Gone => (format!("Next message re-sends all {size} tokens"), "Click to /compact first"),
-        Cache::Ends(_) => (format!("After that, all {size} tokens are re-sent"), "Click to /compact"),
+        Cache::Gone => (format!("Your next message will reprocess all {size} tokens."), "This is expensive, click to /compact first."),
+        Cache::Ends(_) => (format!("After that, a message will reprocess all {size} tokens."), "Click to /compact."),
     };
     let width = (columns(&about) as u16 + 4).min(chat.width.saturating_sub(PAD));
     let inner = (width as usize).saturating_sub(4);
-    let lines = [Line::styled(dots(&about, inner), Style::new().fg(theme::text())), Line::styled(press, Style::new().fg(theme::amber()))];
+    let said = |text: &str, colour| wrap_text(text, inner).into_iter().map(move |line| Line::styled(line, Style::new().fg(colour)));
+    let lines: Vec<Line> = said(&about, theme::text()).chain(said(press, theme::amber())).collect();
     let height = lines.len() as u16 + 2;
     if inner < 12 || height > chat.height {
         return;
@@ -1690,7 +1691,7 @@ mod tests {
         let y = seen(&mut app, 120, 40).iter().position(|r| r.contains("Probable")).unwrap() as u16;
         mouse(&mut app, MouseEventKind::Moved, 14, y);
         seen(&mut app, 120, 40);
-        assert!(has(&mut app, 120, "Click to /compact first") && has(&mut app, 120, "re-sends all 123k tokens"));
+        assert!(has(&mut app, 120, "Your next message will reprocess all 123k tokens.") && has(&mut app, 120, "This is expensive, click to /compact first."));
         click(&mut app, 14, y);
         assert_eq!(app.draft.plain().as_deref(), Some("/compact"));
         // Deleted or sent, what was being written is back.
