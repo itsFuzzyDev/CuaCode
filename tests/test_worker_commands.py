@@ -203,12 +203,12 @@ try:
         ("/compact", "compact"),
         ("/compact off", "is off"),
         ("/compact auto", "ompact"),
-        ("/compact 400k", "Compacts by itself at 400k"),
+        ("/compact 400k", "Compacts automatically at 400k"),
         ("/compact 40%", "at 40%"),
         ("/compact banana", "not a size"),
         # The alias has to keep working for anyone with it in their fingers.
         ("/compress", "compact"),
-        ("/compress 400k", "Compacts by itself"),
+        ("/compress 400k", "Compacts automatically"),
         # Which build this worker is, off the same git the frontends stamp
         # themselves from: it answers from the tree, not from a manifest.
         ("/version", "CuaCode "),

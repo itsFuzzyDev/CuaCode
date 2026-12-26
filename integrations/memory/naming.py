@@ -21,13 +21,16 @@ PRECEDENCE = ("user", "agent", "auto", "stub", "")
 SYSTEM = """You name conversations. You are given the opening of one; return a short label for it.
 
 - 48 characters at most. Shorter is better.
-- Say what is being done, not that a conversation happened. "fix screenshot
-  capture on windows", not "discussion about a screenshot problem".
+- Say what is being done, not that a conversation happened. "Fix screenshot
+  capture on Windows", not "discussion about a screenshot problem".
 - Verb first when there is an action. A noun phrase when there is not.
 - Keep the concrete identifier if there is one -- a filename, an app, an error,
   a command. That is what makes one session findable among forty.
-- Lowercase, except things that are actually capitalised: names, identifiers,
-  file paths.
+- Sentence case: a capital on the first word, on names, and nowhere else.
+  Identifiers and file paths stay as they are written.
+- Plain words, the way the user would say it to a colleague. Not "implement",
+  "utilize", "analyze", "comprehensive" where "add", "use", "check" or nothing
+  says the same.
 - No trailing period. Never the words "session", "chat", "conversation",
   "discussion", "help with", "assistance", "user asks".
 - English, whatever language the conversation is in, unless the subject itself

@@ -605,7 +605,7 @@ pub fn compacted(did: &Compacted) -> String {
         _ => format!("{n} of your messages kept"),
     }));
     if did.stale {
-        out.push("without a new note".to_string());
+        out.push("summary not updated".to_string());
     }
     out.join(", ")
 }
@@ -614,14 +614,14 @@ pub fn compacted(did: &Compacted) -> String {
 pub fn compacted_page(did: &Compacted) -> String {
     let mut out = Vec::new();
     if did.stale {
-        out.push("A new note could not be written, so the model goes on from the one before.".to_string());
+        out.push("A new summary could not be written, so this is the one from before.".to_string());
     }
     if let Some(n) = did.failed.filter(|n| *n > 0) {
         let parts = did.sections.map_or(n.to_string(), |all| format!("{n} of {all}"));
-        out.push(format!("Parts of the old chat with no summary: {parts}. The model can still read them in full."));
+        out.push(format!("Older parts that could not be summarized: {parts}. The model can still read them in full."));
     }
     if did.note.trim().is_empty() {
-        out.push("There is no note about where things stood.".to_string());
+        out.push("No summary could be written.".to_string());
     } else {
         out.push(did.note.trim().to_string());
     }

@@ -46,7 +46,7 @@ pub fn run(args: &[String]) -> i32 {
         "{:<8} {}",
         "commit",
         if version::COMMIT.is_empty() {
-            "unknown, this build had no git"
+            "unknown, built without git"
         } else {
             version::COMMIT
         }
@@ -55,7 +55,7 @@ pub fn run(args: &[String]) -> i32 {
         Some(dir) => {
             let branch =
                 version::git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
-            println!("{:<8} {}  branch {branch}", "tree", dir.display());
+            println!("{:<8} {}  branch {branch}", "folder", dir.display());
             println!(
                 "{:<8} {}",
                 "origin",
@@ -64,8 +64,8 @@ pub fn run(args: &[String]) -> i32 {
             );
         }
         None => println!(
-            "{:<8} not in a CuaCode checkout, so it cannot check for updates",
-            "tree"
+            "{:<8} this is not a CuaCode checkout, so it cannot check for updates",
+            "folder"
         ),
     }
     match version::check() {
@@ -88,13 +88,13 @@ pub fn run(args: &[String]) -> i32 {
         ),
         Err(why) => println!("{:<8} {why}", "worker"),
     }
-    println!("{:<8} {}", "state", crate::state_root().display());
+    println!("{:<8} {}", "data", crate::state_root().display());
 
     if !options.upgrade {
         return 0;
     }
     let Some(root) = root else {
-        eprintln!("cuacode: --upgrade needs a checkout; this binary is not inside one");
+        eprintln!("cuacode: --upgrade only works inside a CuaCode checkout");
         return 1;
     };
     println!();
@@ -104,7 +104,7 @@ pub fn run(args: &[String]) -> i32 {
     if let Err(code) = rebuild(&root) {
         return code;
     }
-    println!("\nDone. Restart CuaCode to use the new build.");
+    println!("\nDone. Restart CuaCode to use the new version.");
     0
 }
 
@@ -202,13 +202,13 @@ fn rebuild_windows(root: &Path) -> Result<(), i32> {
         }
         if let Err(e) = std::fs::copy(&built, &next) {
             eprintln!(
-                "cuacode: could not stage {} as {}: {e}",
+                "cuacode: could not copy {} to {}: {e}",
                 built.display(),
                 next.display()
             );
             return Err(1);
         }
-        println!("staged the next doctor at {}", next.display());
+        println!("the new doctor is ready at {}", next.display());
     }
 
     // One package and one binary per call, which is the pairing every cargo

@@ -74,7 +74,7 @@ def check(value, schema: dict, path: str = "", defaults: bool = False) -> tuple:
         return value, [f"{_label(path)}: expected {t}, got {_typename(value)}"]
     enum = schema.get("enum")
     if enum is not None and value not in enum:
-        return value, [f"{_label(path)}: must be one of {enum}, got {value!r}"]
+        return value, [f"{_label(path)}: must be one of {', '.join(map(str, enum))}, not {str(value)[:40]!r}"]
 
     props = schema.get("properties")
     if isinstance(value, dict) and (props is not None or t == "object"):

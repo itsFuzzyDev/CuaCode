@@ -221,7 +221,7 @@ def wire_result(registry: dict, name: str, result: dict) -> dict:
 
 def dispatch(registry: dict[str, Tool], name: str, args: dict, ctx=None) -> dict:
     tool = registry.get(name)
-    if not tool: return {"error": f"unknown tool: {name}"}
+    if not tool: return {"error": f"there is no tool called {name}"}
     # Checked against the schema before the handler, so a missing field comes
     # back as a sentence instead of a KeyError. Defaults stay unfilled: the
     # handler's own args.get() owns what absent means.

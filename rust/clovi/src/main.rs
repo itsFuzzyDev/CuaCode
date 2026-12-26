@@ -122,8 +122,8 @@ fn carry_on(file: &Path, home: Option<PathBuf>) -> io::Error {
     #[cfg(unix)]
     let why = std::os::unix::process::CommandExt::exec(&mut next);
     #[cfg(not(unix))]
-    let why = wrong("start Clovi again to carry on");
-    io::Error::new(why.kind(), format!("Clovi was updated and did not start again: {why}\nTo carry on: cuacode clovi --restore {}", file.display()))
+    let why = wrong("start Clovi again to continue");
+    io::Error::new(why.kind(), format!("Clovi was updated but did not start again: {why}\nTo continue, run: cuacode clovi --restore {}", file.display()))
 }
 
 fn wrong(why: &str) -> io::Error {

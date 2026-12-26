@@ -1878,7 +1878,7 @@ def cmd_sessions(args) -> int:
     if getattr(args, "job", None):
         rows = [m for m in rows if str(m.get("scheduled") or "") == args.job]
     if not rows:
-        print("(no scheduled conversations yet)")
+        print("There are no scheduled chats yet.")
         return 0
     print(f"{'when':<17} {'job':<14} {'session':<23} title")
     for m in rows:
@@ -1901,7 +1901,7 @@ def cmd_runs(args) -> int:
     rows.sort(key=lambda r: (r.get("started") or "", r.get("id") or ""), reverse=True)
     rows = rows[:max(args.n, 1)]
     if not rows:
-        print("(no runs yet)")
+        print("There are no runs yet.")
         return 0
     print(f"{'when':<16} {'job':<18} {'trigger':<10} {'status':<10} {'took':<6} session")
     for r in rows:
@@ -1967,7 +1967,7 @@ def _event_line(event: dict) -> str:
 def cmd_logs(args) -> int:
     path = log_path()
     if not path.exists():
-        print(f"(no log yet at {path})")
+        print(f"There is no log yet at {path}.")
         return 0
     with open(path, errors="replace") as handle:
         lines = handle.readlines()[-max(args.n, 1):]
@@ -2348,9 +2348,9 @@ def main(argv=None) -> int:
     sub.add_parser("daemon", help="run the scheduler and webhook server in the foreground")
     sub.add_parser("start", help="start the scheduler in the background")
     sub.add_parser("stop", help="stop the background scheduler")
-    sub.add_parser("status", help="is it running, and what is next")
-    sub.add_parser("list", help="every job folder, its trigger and its last run")
-    runs = sub.add_parser("runs", help="recent run records")
+    sub.add_parser("status", help="whether it is running, and what runs next")
+    sub.add_parser("list", help="list the jobs, what starts them and their last run")
+    runs = sub.add_parser("runs", help="list recent runs")
     runs.add_argument("-n", type=int, default=20, help="how many (default 20)")
     runs.add_argument("--job", default="", help="only this job")
     show = sub.add_parser("show", help="show one run in full, with its last events")
@@ -2368,16 +2368,16 @@ def main(argv=None) -> int:
     hook.add_argument("--token", default="", help="override the job's secret")
     watch = sub.add_parser("watch", help="follow webhooks and runs live")
     watch.add_argument("--json", action="store_true", help="one JSON object per line")
-    secret = sub.add_parser("secret", help="print a webhook job's token")
+    secret = sub.add_parser("secret", help="show a webhook job's token")
     secret.add_argument("job")
     new = sub.add_parser("new", help="create a job folder and its job.toml")
     new.add_argument("name")
-    edit = sub.add_parser("edit", help="open a job's definition file in $EDITOR")
+    edit = sub.add_parser("edit", help="open a job's file in $EDITOR")
     edit.add_argument("job")
     sub.add_parser("service", help="print the systemd user unit")
     sub.add_parser("install-service", help="install, enable and start the systemd user unit")
     sub.add_parser("uninstall-service", help="stop and remove the systemd user unit")
-    sess = sub.add_parser("sessions", help="the conversations jobs made (hidden from the picker)")
+    sess = sub.add_parser("sessions", help="chats that jobs started (not in the main chat list)")
     sess.add_argument("job", nargs="?", help="only this job")
 
     args = parser.parse_args(argv)

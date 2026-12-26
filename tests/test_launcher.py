@@ -88,7 +88,7 @@ finally:
     else: os.environ["CUACODE_COMMANDS"] = saved
 text = err.getvalue()
 check("the name that was typed is quoted back", "no command called 'schulder'" in text, text)
-check("the guess is offered, with what it does", "did you mean 'schedule'? agents on a clock" in text, text)
+check("the guess is offered, with what it does", "Did you mean 'schedule'? agents on a clock" in text, text)
 check("every real name is listed", all(n in text for n in NAMES), text)
 check("nothing on stdout", not out.getvalue(), out.getvalue())
 check("and the exit says nothing ran", code == 2, code)

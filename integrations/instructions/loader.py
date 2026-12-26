@@ -187,8 +187,8 @@ def docs_block(text: str, sid: str = "", path: str = "", first: bool = False) ->
     lines = [f"- {d['name']} ({_size(d['size'])})" + (" - large, grep it rather than reading it whole"
                                                       if d["size"] > HUGE else "")
              for d in unread]
-    again = "still unread" if state["count"] > 1 else "not read yet"
-    return (f"project docs: {len(unread)} {again} in this directory\n\n"
+    again = "still not read" if state["count"] > 1 else "not read yet"
+    return (f"{len(unread)} project doc{'' if len(unread) == 1 else 's'} {again}\n\n"
             "<project_docs>\n"
             "Documentation you have not opened, in the directory this conversation is\n"
             f"happening in ({os.path.abspath(path)}). From the runtime, not the user, and\n"

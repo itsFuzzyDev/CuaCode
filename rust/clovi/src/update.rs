@@ -122,7 +122,7 @@ fn build_in(root: &Path, out: &mut File, running: &Running) -> Result<Built, Str
     let _ = writeln!(out, "built {said}");
     let sha = said.strip_prefix("clovi ").and_then(|id| id.split_once('.')).map_or("", |(_, sha)| sha);
     if sha.is_empty() || !target.starts_with(sha) {
-        return Err(format!("the new version should be {target} and says {said:?}"));
+        return Err(format!("the new version should be {target} but says it is {said:?}"));
     }
     Ok(Built { root: root.to_path_buf(), target, binary, needs, _lock: lock })
 }
@@ -131,7 +131,7 @@ fn build_in(root: &Path, out: &mut File, running: &Running) -> Result<Built, Str
 fn in_the_way(root: &Path, target: &str) -> Result<(), String> {
     let names = |args: &[&str]| git(root, args).map(|out| out.split('\0').filter(|n| !n.is_empty()).map(str::to_string).collect::<Vec<_>>());
     if git(root, &["rev-parse", "HEAD"])? == target {
-        return Err("this is already the newest version".into());
+        return Err("you already have the newest version".into());
     }
     // The new version is built without them, so it would not be what is on the disk.
     if !git(root, &["status", "--porcelain", "--", "rust"])?.is_empty() {
@@ -296,7 +296,7 @@ fn failure(log: &str) -> Vec<String> {
     let Some((before, why)) = log.rsplit_once(STOPPED) else { return Vec::new() };
     let fine = ["Compiling", "Finished", "Requirement already", "updating ", "built ", "Downloading", "Downloaded", "Updating", "Locking"];
     let led: Vec<&str> = before.lines().filter(|l| !l.trim().is_empty() && !fine.iter().any(|f| l.trim_start().starts_with(f))).collect();
-    let mut lines = vec![format!("The last update did not go in: {}.", why.trim().trim_end_matches('.')), String::new()];
+    let mut lines = vec![format!("The last update could not be installed: {}.", why.trim().trim_end_matches('.')), String::new()];
     if !led.is_empty() {
         lines.extend(led[led.len().saturating_sub(12)..].iter().map(|l| format!("  {l}")));
         lines.push(String::new());
@@ -353,7 +353,7 @@ mod tests {
     fn a_failed_update_says_why_and_not_what_went_well() {
         let log = "updating /x to abc\n   Compiling a v1\nerror: expected `;`\n  --> src/a.rs:1\n\nThe update stopped: the new version does not build\n";
         let said = failure(log);
-        assert_eq!(said, ["The last update did not go in: the new version does not build.", "", "  error: expected `;`", "    --> src/a.rs:1", ""]);
+        assert_eq!(said, ["The last update could not be installed: the new version does not build.", "", "  error: expected `;`", "    --> src/a.rs:1", ""]);
         assert!(failure("updating /x to abc\n   Compiling a v1\n").is_empty());
     }
 }

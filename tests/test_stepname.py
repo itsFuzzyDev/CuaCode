@@ -126,7 +126,7 @@ def test_the_todo_note_is_a_short_single_line():
         json.dump(list_, f)
     note = _todo_note({"session_dir": d})
     head, block = note.split("\n\n", 1)
-    assert head == "todo: 1/3 done, 2 open, in progress: Improve the namer's input (arg choice\u2026", head
+    assert head == "To-do list: 1 of 3 done, in progress: Improve the namer's input (arg choice\u2026", head
     assert len(head) <= 80, "the head is a row, not a paragraph"
     assert "<todo_status>" in block and "</todo_status>" in block
 

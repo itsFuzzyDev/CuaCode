@@ -1189,7 +1189,7 @@ mod tests {
         click(&mut app, 20, at(&rows, "Settings"));
         assert!(app.menu.is_some());
         click(&mut app, 20, at(&rows, "Permissions"));
-        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("Asks you before each call")));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("Asks before it changes anything")));
         // Opened from the settings, so that is where leaving it goes, and a press outside
         // closes the lot.
         app.key(KeyCode::Esc.into());

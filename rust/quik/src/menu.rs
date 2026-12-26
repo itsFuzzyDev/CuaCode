@@ -263,8 +263,8 @@ impl Now {
 /// than one row kept here.
 pub fn local() -> Vec<Item> {
     vec![
-        Item::new("help", "the keys", "/help"),
-        Item::new("permissions", "ask, auto, bypass, or off", "/permissions"),
+        Item::new("help", "show the keys", "/help"),
+        Item::new("permissions", "choose when it asks for permission", "/permissions"),
     ]
 }
 
@@ -277,7 +277,7 @@ pub fn local() -> Vec<Item> {
 /// get there" and a person debugging one should not have to open the file to see
 /// what was used. Which machine is in use is the gutter's mark, not a sentence.
 pub fn hosts(list: &[Host], now: Option<&str>) -> Vec<Item> {
-    let mut rows = vec![Item::new("this machine", "", "").current(now.is_none())];
+    let mut rows = vec![Item::new("this computer", "", "").current(now.is_none())];
     for host in list {
         rows.push(
             Item::new(host.name.clone(), host.ssh.clone(), host.name.clone())
@@ -297,13 +297,13 @@ pub fn hosts(list: &[Host], now: Option<&str>) -> Vec<Item> {
 /// in. `where_new` is that directory, said out loud, because a new session on a
 /// machine you are not sitting at is a location before it is anything else.
 pub fn sessions(where_new: &str, items: Vec<Item>) -> Vec<Item> {
-    let mut rows = vec![Item::new("new session", where_new.to_string(), String::new())];
+    let mut rows = vec![Item::new("new chat", where_new.to_string(), String::new())];
     rows.extend(items);
     rows
 }
 
 /// The value of the row a **typed path** adds to a conversation picker. Not a
-/// session id and not a value one could be: the rows are `new session` for the
+/// session id and not a value one could be: the rows are `new chat` for the
 /// empty value and a session's id for everything else.
 pub const NEW_IN: &str = "\u{0}new-in";
 
@@ -314,9 +314,9 @@ pub const NEW_IN: &str = "\u{0}new-in";
 /// four bare words are four words you have to have been told.
 pub fn modes(now: &str) -> Vec<Item> {
     [
-        ("ask", "each call comes to you"),
-        ("auto", "a small model decides"),
-        ("bypass", "only the irreversible come to you"),
+        ("ask", "asks before it changes anything"),
+        ("auto", "a model approves what is safe and asks about the rest"),
+        ("bypass", "asks only before what cannot be undone"),
         ("off", "never asks"),
     ]
     .iter()
@@ -445,7 +445,7 @@ fn value(item: &mut Item, now: &Now) {
         "permissions" => Some(now.mode.clone()),
         "cwd" => Some(now.cwd.clone()),
         "context" => context(now),
-        "help" => Some("the keys".to_string()),
+        "help" => Some("show the keys".to_string()),
         // `version` is the worker's build, not this screen's: the header already says
         // which frontend this is, and the two are not always one number.
         "compact" if !now.compacting.is_empty() => Some("compacting".to_string()),
@@ -597,7 +597,7 @@ pub fn from_reply(kind: &str, data: &serde_json::Value) -> Option<Reply> {
             let here = data.get("dir").and_then(|d| d.as_str()).unwrap_or("");
             let mut items: Vec<Item> = Vec::with_capacity(rows.len() + 2);
             if !here.is_empty() {
-                items.push(Item::new("use this directory", here.to_string(), here.to_string()));
+                items.push(Item::new("use this folder", here.to_string(), here.to_string()));
             }
             if let Some(up) = data.get("parent").and_then(|p| p.as_str()).filter(|p| !p.is_empty()) {
                 items.push(Item::new("..", up.to_string(), format!("{up}/")));
@@ -823,7 +823,7 @@ impl Menu {
         let typed = self.filter.trim().to_string();
         if self.kind == Kind::Sessions && (typed.starts_with('/') || typed.starts_with('~')) {
             self.all
-                .insert(0, Item::new("new session here", typed, NEW_IN));
+                .insert(0, Item::new("new chat here", typed, NEW_IN));
         }
         let mut ranked: Vec<(u8, usize)> = Vec::new();
         for (i, item) in self.all.iter().enumerate() {
@@ -888,7 +888,7 @@ impl Menu {
             if self.filled && self.error.is_empty() {
                 let said = match self.filter.is_empty() {
                     true => "nothing here",
-                    false => "nothing matches",
+                    false => "no matches",
                 };
                 out.push(alone(said, ink::quiet(), width));
             }
@@ -1214,7 +1214,7 @@ mod tests {
         assert_eq!(waiting.lines(40)[0].to_string(), "  nothing here");
         waiting.filter = "zz".into();
         waiting.refilter();
-        assert_eq!(waiting.lines(40)[0].to_string(), "  nothing matches");
+        assert_eq!(waiting.lines(40)[0].to_string(), "  no matches");
 
         let mut broken = Menu::open(Kind::Dirs, 0);
         broken.error = "No such file or directory".into();
@@ -1234,7 +1234,7 @@ mod tests {
             Host { name: "box".into(), ssh: "me@box".into(), dir: "/srv".into(), ..Host::default() },
         ];
         let rows = hosts(&list, None);
-        assert_eq!(rows[0].label, "this machine");
+        assert_eq!(rows[0].label, "this computer");
         assert_eq!(rows[0].value, "", "the empty value is this machine");
         assert!(rows[0].now, "this machine is the one in use");
         assert_eq!(rows[1].label, "box");
@@ -1322,7 +1322,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reply.kind, Kind::Dirs);
-        assert_eq!(reply.items[0], Item::new("use this directory", "/home/me/work", "/home/me/work"));
+        assert_eq!(reply.items[0], Item::new("use this folder", "/home/me/work", "/home/me/work"));
         assert_eq!(reply.items[1].value, "/home/me/", "the row above walks up");
         assert_eq!(reply.items[2].value, "/home/me/work/src/", "an entry walks in");
 
@@ -1565,7 +1565,7 @@ mod tests {
         menu.refilter();
         let chosen = menu.chosen().expect("the typed path is a row");
         assert_eq!(chosen.value, NEW_IN);
-        assert_eq!(chosen.label, "new session here");
+        assert_eq!(chosen.label, "new chat here");
         assert_eq!(chosen.hint, "/home/me/deep", "the path is the column beside it");
         // And the filter still filters everything else.
         assert_eq!(menu.shown.len(), 1);

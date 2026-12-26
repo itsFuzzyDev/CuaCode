@@ -48,7 +48,7 @@ impl Kind {
             Kind::Efforts => "Choose an effort",
             Kind::Sessions => "Resume a chat",
             Kind::Permissions => "Permissions",
-            Kind::Hosts => "Choose a machine",
+            Kind::Hosts => "Choose a computer",
             Kind::Config => "Settings",
             Kind::Helpers => "Helper models",
         }
@@ -354,10 +354,10 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     ("config", "settings", "Change the settings"),
     ("new", "", "Start a new chat"),
     ("resume", "", "Open an older chat"),
-    ("permissions", "", "Set what it asks you about"),
-    ("update", "", "Update Clovi and carry on from here"),
-    ("doctor", "", "Check this install and the last update"),
-    ("help", "", "Show the keys and the commands"),
+    ("permissions", "", "Choose when it asks for permission"),
+    ("update", "", "Update Clovi and restart it"),
+    ("doctor", "", "Check the install and the last update"),
+    ("help", "", "Show the keys and commands"),
     ("quit", "", "Close Clovi"),
 ];
 
@@ -492,8 +492,8 @@ pub fn efforts(all: &[String], now: &str) -> Vec<Item> {
 
 pub fn permissions(now: &str) -> Vec<Item> {
     [
-        ("ask", "Asks you before each call"),
-        ("auto", "A model decides for you"),
+        ("ask", "Asks before it changes anything"),
+        ("auto", "A model approves what is safe and asks about the rest"),
         ("bypass", "Asks only before what cannot be undone"),
         ("off", "Never asks"),
     ]
@@ -518,9 +518,9 @@ pub struct Role {
 }
 
 pub const ROLES: [Role; 4] = [
-    Role { key: "vision", label: "Images", unset: "whichever can see" },
+    Role { key: "vision", label: "Images", unset: "any model that can see" },
     Role { key: "steps", label: "Step names", unset: "same as for images" },
-    Role { key: "compactor", label: "Old chat summaries", unset: "same as the chat" },
+    Role { key: "compactor", label: "Chat summaries", unset: "same as the chat" },
     Role { key: "permission", label: "Auto approvals", unset: "same as the chat" },
 ];
 
@@ -598,7 +598,7 @@ pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, about: &About) -> 
 pub fn helpers(helpers: &Value) -> Vec<Item> {
     let row = |role: &Role| {
         let hint = match role.named(helpers) {
-            _ if role.key == EVERY.key => "use one model for all of these".to_string(),
+            _ if role.key == EVERY.key => "use one model for all four".to_string(),
             ("", _) => format!("automatic, {}", role.unset),
             (who, "") => who.to_string(),
             (who, model) => format!("{model} ({who})"),

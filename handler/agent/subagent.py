@@ -221,5 +221,5 @@ def run(spec: AgentSpec, prompt: str, ctx=None, images: list = None) -> dict:
     if not spec.schema:
         return {**out, "output": content}
     if "value" not in box:
-        return {**out, "error": f"agent finished without calling {SUBMIT}", "text": content}
+        return {**out, "error": "the agent finished without returning a result", "text": content}
     return {**out, "output": box["value"]}

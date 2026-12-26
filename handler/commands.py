@@ -599,7 +599,7 @@ def tool_detail(session, index: int) -> dict:
     if not 0 <= index < len(results):
         # Not "error": that key means a failed envelope everywhere else, and a call
         # that was rewound away is absent, not broken.
-        return {"index": index, "total": len(results), "unavailable": "This call is no longer in the chat"}
+        return {"index": index, "total": len(results), "unavailable": "This step is no longer in the chat"}
     rec = results[index]
     # Positional, since every call yields one tool record in order, but checked by
     # name so a drifted history shows no arguments rather than another call's.
@@ -628,7 +628,7 @@ TABLE = {
                     fields=("text", "images", "peer", "policy")),
     "stop": Command(_stop, "kill background work, commit, and exit"),
     "cancel": Command(_cancel, "stop the run in flight (the flag is set on the reader thread)"),
-    "background": Command(_background, "move the call in flight to a background job"),
+    "background": Command(_background, "move the running command to the background"),
     "background.list": Command(_background_list, "every job, or those in `state`", fields=("state",)),
     "background.kill": Command(_background_kill, "end one job", fields=("job",)),
     "permission.mode": Command(_permission_mode, "ask | auto | bypass | off", fields=("mode",)),

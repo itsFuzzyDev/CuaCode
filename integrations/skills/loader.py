@@ -140,7 +140,7 @@ def invocation(text: str) -> str:
             s = get(n, scope="user")
         except ValueError:
             continue
-        blocks.append(f"skill loaded: {s.name}\n\n"
+        blocks.append(f"Loaded the skill {s.name}\n\n"
                       f"<skill name=\"{s.name}\" dir=\"{s.path}\">\n"
                       "The user asked for this skill by name. These are its instructions;\n"
                       "follow them for the message it came with.\n\n"

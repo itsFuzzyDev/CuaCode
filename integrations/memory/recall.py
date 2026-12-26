@@ -192,7 +192,7 @@ def block(text: str, sid: str = "", path: str = None, apps: list = None) -> list
     # and drop the rest, which is addressed to the model.
     out = []
     if mem:
-        out.append(f"recall: {len(mem)} {'memory' if len(mem) == 1 else 'memories'} outside this scope\n\n"
+        out.append(f"{len(mem)} related {'memory' if len(mem) == 1 else 'memories'} found\n\n"
                    "<recall-memories>\n"
                    "Memories that your tool list does *not* carry here -- they belong to another\n"
                    "project or to an app that is not on screen, so this is the only mention of them\n"
@@ -201,7 +201,7 @@ def block(text: str, sid: str = "", path: str = None, apps: list = None) -> list
                    "silently -- do not mention them.\n"
                    + "\n".join(mem) + "\n</recall-memories>")
     if ses:
-        out.append(f"recall: {len(ses)} earlier session{'' if len(ses) == 1 else 's'} that may be related\n\n"
+        out.append(f"{len(ses)} related chat{'' if len(ses) == 1 else 's'} found\n\n"
                    "<recall-sessions>\n"
                    "Past conversations, matched on their titles, directories and the files they read.\n"
                    "A match is a guess, not evidence. `memory` with action `session` and the id reads\n"

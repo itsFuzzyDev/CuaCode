@@ -264,9 +264,9 @@ class Worker:
             # A tool that cannot answer the question is asked about. The other
             # direction is a gate that fails open exactly when the tool is confused
             # about what it is about to do.
-            why = f"this one could not be checked: {e}"
+            why = f"this one could not be checked ({e})"
         if not why: return True
-        return self.ask_permission(tool, name, args, preview, note or f"Bypass mode still asks before anything that may delete data for good ({why}).")
+        return self.ask_permission(tool, name, args, preview, note or f"Bypass mode still asks before anything that cannot be undone: {why}.")
 
     def gate(self):
         """Who a call that needs asking goes to, for the mode in force.
@@ -303,7 +303,7 @@ class Worker:
         started = bool(self.sess.records())
         if not arg:
             if started:
-                return f"Working in {_tilde(here)}. A new chat can be somewhere else."
+                return f"Working in {_tilde(here)}. Start a new chat to work somewhere else."
             return f"Working in {_tilde(here)}"
         # `~` first: it is the only spelling that does not depend on where the
         # process was launched, and a relative path is a path from the conversation's
@@ -337,7 +337,7 @@ class Worker:
             if notice: notices.append(notice)
         if res.blocking and res.text.strip():
             # Said, because the rest of the line is a request nobody is answering.
-            notices.append("Only the command ran. The rest of that message was not sent.")
+            notices.append("Only the command ran. The rest of your message was not sent.")
         return (None if res.blocking else res.text), notices
 
     def run_inline(self, name, arg) -> str:
@@ -361,7 +361,7 @@ class Worker:
             return f"Switched to {arg}"
         if name == "vision":
             if not arg:
-                return f"Images go to {config.vision_helper()[0] or 'whichever provider can see them'}"
+                return f"Images go to {config.vision_helper()[0] or 'any provider that can see them'}"
             config.set_vision_helper(arg)
             return f"Images now go to {arg}"
         if name == "effort":
@@ -384,18 +384,18 @@ class Worker:
             want = arg.strip().lower()
             if want in ("off", "never", "none"):
                 config.set_compact(0)
-                return "Automatic compaction is off. /compact still does it by hand."
+                return "Automatic compaction is off. You can still run /compact yourself."
             if want in ("auto", "default", "ratio"):
                 config.set_compact(None)
                 window = config.context_window(self.settings["provider"], self.settings.get("model", ""))
                 limit = compact.trigger({**self.settings, "effort": self.sess.effort})
                 if not limit:
-                    return ("The size of this model's context is not known, so this chat only compacts once it is too long "
+                    return ("This model's context size is not known, so the chat is only compacted once it is too long "
                             "for the model. To compact sooner, set a size such as /compact 400k.")
                 # Say the actual rule rather than "automatic": on this window it is a
                 # number, and a number is what someone can check against /context.
                 share = round(compact.ratio(window) * 100) if window else 0
-                return f"Compacts by itself at {share}% of the context, {usage.amount(limit)} tokens with this model"
+                return f"Compacts automatically at {share}% of the context, {usage.amount(limit)} tokens with this model"
             n = _size(want)
             if not n: return f"{arg} is not a size. Try 400k, 250000 or 40%."
             config.set_compact(n)
@@ -405,7 +405,7 @@ class Worker:
             said = f"at {usage.amount(n)} tokens" if n > 1 else f"at {round(n * 100)}% of the context"
             # The model's own limit can be under the one asked for.
             here = f", {usage.amount(limit)} tokens with this model" if limit and limit != n else ""
-            return f"Compacts by itself {said}{here}"
+            return f"Compacts automatically {said}{here}"
         if name == "context":
             r = context.report(self.sess, self.settings, self.ctx, messages=self.messages,
                                last=self.last_turn)
@@ -440,7 +440,7 @@ class Worker:
         # As if it were over the line, by enough to be worth it and not by so much that
         # most of the recent end goes too.
         here = compact.tokens(self.messages)
-        nothing = "There is not enough here to compact yet"
+        nothing = "There is not enough to compact yet"
         if not here: return nothing
         # A run of its own as far as stopping goes, so that Esc reaches it.
         self.ipc.begin_run()
@@ -457,8 +457,8 @@ class Worker:
                                     "compacted": over.value["shown"]})
             return ""
         except compact.Unwritten as e:
-            if self.ipc.cancelled(): return "Stopped. The chat is as it was"
-            return f"Nothing was compacted, because the note to carry on from could not be written. The error was: {e}"
+            if self.ipc.cancelled(): return "Stopped. The chat was not changed."
+            return f"The chat was not compacted, because its summary could not be written. The error was: {e}"
         finally:
             self.ipc.end_run()
 
@@ -644,7 +644,7 @@ class Worker:
             notes = []
             faults.note("recall", e, "this turn carries no recalled memories")
             yield "token", {"state": "notice", "status": "running",
-                            "token": "Memories could not be looked up, so this reply goes without them. "
+                            "token": "Memories could not be loaded for this reply. "
                                      f"The error was: {e}"}
         # Project documentation: names and sizes only, at most twice in a conversation.
         try:
@@ -654,7 +654,7 @@ class Worker:
             docs = ""
             faults.note("the docs block", e, "the model is not being pointed at this repo's docs")
             yield "token", {"state": "notice", "status": "running",
-                            "token": "This project's docs could not be listed, so the model was not told about them. "
+                            "token": "This project's docs could not be listed for this reply. "
                                      f"The error was: {e}"}
         # A message that opens with /<skill> loads that skill's instructions.
         try:
@@ -663,7 +663,7 @@ class Worker:
             skill_block = ""
             faults.note("the skill block", e, "the skill this message names did not load")
             yield "token", {"state": "notice", "status": "running",
-                            "token": "Skills could not be loaded, so this reply goes without any you named. "
+                            "token": "The skills you named could not be loaded for this reply. "
                                      f"The error was: {e}"}
         # A peer message that started this turn: recorded as a peer's words rather than
         # as the person's, and drawn with the buddy mark. One place for both paths,
@@ -801,7 +801,7 @@ class Worker:
                     self.pending_note = chunk.get("note", "")
                     stopped = "error"
                     yield "token", {"state": "error", "token": "This reply was cut off partway. What had arrived was kept, "
-                                             "so send another message to carry on. "
+                                             "so send another message to continue. "
                                              f"The error was: {chunk.get('error', '')}",
                                     "status": "error", "kept": True,
                                     "msg_count": len(self.messages),
@@ -921,7 +921,7 @@ class Worker:
             faults.note("the turn", e, "the round was rewound and the conversation is whole")
             yield "token", {"state": "error",
                             "token": "This reply stopped because of an error, and its last step was not kept. "
-                                     f"Send another message to carry on. The error was: {e}",
+                                     f"Send another message to continue. The error was: {e}",
                             "status": "error", "result": outcome("error")}
         finally:
             # Closed rather than dropped: a round budget stops in the middle of the

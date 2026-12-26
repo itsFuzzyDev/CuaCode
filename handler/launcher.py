@@ -112,7 +112,7 @@ def paint(rows, chosen: int, width: int, color: bool = True) -> list[str]:
             for i, line in enumerate(body)]
 
 
-FOOT = "  arrows to move, enter to run, esc to leave"
+FOOT = "  arrows to move, enter to run, esc to close"
 
 
 def _key(fd: int) -> str:
@@ -221,7 +221,7 @@ def cli(argv: list[str]) -> int:
     print(f"cuacode: there is no command called '{typed}'", file=err)
     guess = nearest(typed, [name for name, _ in rows])
     if guess:
-        print(f"         did you mean '{guess}'? {dict(rows).get(guess, '')}".rstrip(), file=err)
+        print(f"         Did you mean '{guess}'? {dict(rows).get(guess, '')}".rstrip(), file=err)
     print(file=err)
     err.flush()
 

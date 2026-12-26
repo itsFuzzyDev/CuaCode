@@ -466,7 +466,7 @@ impl App {
     fn replaying(path: &str) -> App {
         let mut app = App::new(None);
         app.log.rows.push(Row::Notice {
-            head: format!("replay of {path}: there is no worker to send to"),
+            head: format!("This is a recording of {path}, so messages cannot be sent"),
             hidden: 0,
         });
         if let Ok(raw) = std::fs::read_to_string(path) {
@@ -1560,7 +1560,7 @@ impl App {
                     mode @ ("ask" | "auto" | "bypass" | "off") => {
                         self.act("permission.mode", serde_json::json!({ "mode": mode }));
                     }
-                    other => self.say(format!("permissions: no mode called {other} (ask, auto, bypass, off)")),
+                    other => self.say(format!("There is no permission mode called {other}. Choose ask, auto, bypass or off.")),
                 }
                 return;
             }
@@ -1608,7 +1608,7 @@ impl App {
                 }
             }
             // A replay has no worker. Saying so beats a field that looks live.
-            None => self.say("this is a replay: there is nothing to send to".into()),
+            None => self.say("This is a recording, so messages cannot be sent".into()),
         }
         self.input.clear();
         self.shots.clear();
@@ -1661,7 +1661,7 @@ impl App {
             let page = steps::compacted_page(did);
             let lines = formatted(&page, Style::new().fg(ink::text()), self.detail_room());
             let lines = lines.into_iter().map(|runs| Line::from(runs.into_iter().map(|(t, s)| Span::styled(t, s)).collect::<Vec<_>>()));
-            self.opened = Some(view::Opened { title: "what the chat goes on from".into(), lines: lines.collect(), scroll: 0 });
+            self.opened = Some(view::Opened { title: "summary of the chat so far".into(), lines: lines.collect(), scroll: 0 });
             return;
         }
         // The row is what the panel is built from, so it is taken out of the log
@@ -1692,7 +1692,7 @@ impl App {
     fn open_calls(&mut self) {
         let items = menu::calls(&self.log);
         if items.is_empty() {
-            self.say("no call in this conversation to open".into());
+            self.say("There is nothing to open in this chat yet".into());
             return;
         }
         let mut open = Menu::open_apart(Kind::Calls);
@@ -2592,7 +2592,7 @@ impl App {
         self.follow = true;
         self.scroll = 0;
         self.say(format!(
-            "detached: {0} carries on, this screen is not attached to it - ctrl-g to come back",
+            "Disconnected from {0}. It keeps working there. Press ctrl+g to come back to it.",
             host.name
         ));
     }
@@ -2620,7 +2620,7 @@ impl App {
         let home = self.home.clone();
         match App::live_on(host, home.as_deref(), Start::Ask, None) {
             Ok(next) => *self = next,
-            Err(e) => self.say(format!("could not start a worker there: {e}")),
+            Err(e) => self.say(format!("Could not start CuaCode on that computer: {e}")),
         }
     }
 
@@ -2667,8 +2667,8 @@ fn shimmer_phase(snap: Option<&Snapshot>, peer_age: Option<Duration>, ms: u128) 
 /// on still says a peer is waiting, rather than inventing a name for one.
 fn waiting_words(name: &str) -> String {
     match name.trim() {
-        "" => "waiting on a peer".to_string(),
-        who => format!("waiting on {who}"),
+        "" => "message waiting from another agent".to_string(),
+        who => format!("message waiting from {who}"),
     }
 }
 
@@ -2691,7 +2691,7 @@ fn zone_width(zone: &[Span<'static>]) -> usize {
 /// whole reason this is not a method on `App`.
 fn switch_refusal(snap: Option<&Snapshot>) -> Option<&'static str> {
     match snap {
-        Some(s) if s.state.busy() => Some("a round is still running, escape stops it"),
+        Some(s) if s.state.busy() => Some("Still running, esc stops it"),
         _ => None,
     }
 }
@@ -2768,7 +2768,7 @@ fn status_line(snap: &Snapshot, width: usize, ms: u128, step: Option<String>) ->
         facts.push((4, vec![Span::styled(snap.mode.clone(), quiet)]));
     }
     if snap.state.busy() {
-        facts.push((1, vec![Span::styled("esc interrupt", quiet)]));
+        facts.push((1, vec![Span::styled("esc to stop", quiet)]));
     }
     let mut keep = vec![true; facts.len()];
     loop {
@@ -3040,7 +3040,7 @@ const ANSWER_ROWS: usize = 4;
 /// The hint under a typed answer. Here rather than inline in `ask_panel` because the
 /// panel is sized to its content, and this is content: a hint wrapped to three rows
 /// in a box drawn for a two-word question is the box being the wrong size.
-const ANSWER_HINT: &str = "enter sends it, shift-enter breaks the line, esc clears it";
+const ANSWER_HINT: &str = "enter to send, shift+enter for a new line, esc to clear";
 
 /// `text` wrapped to `inner` columns and cut to `room` rows, the last one
 /// ellipsized when there was more of it than the room. A box that just stopped
@@ -4014,7 +4014,7 @@ mod tests {
         assert_eq!(kind, Some(Kind::Hosts), "ctrl-g opens the machine list");
 
         let screen = frame_of(&mut app, 100, 30);
-        assert!(screen.contains("this machine"), "the one it is on is a row: {screen}");
+        assert!(screen.contains("this computer"), "the one it is on is a row: {screen}");
         assert!(screen.contains("box"), "and the file's machines follow it");
         assert!(screen.contains("me@box"), "the ssh destination is the help beside it");
     }
@@ -4039,12 +4039,12 @@ mod tests {
 
         let open = app.menu.as_ref().expect("the picker goes up as the list lands");
         let first = open.chosen().expect("the picker highlights a row");
-        assert_eq!(first.label, "new session");
+        assert_eq!(first.label, "new chat");
         assert_eq!(first.hint, "/home/me/work", "the row says where the new one would stand");
         assert!(first.value.is_empty(), "empty is the new row: no session id can be");
 
         let screen = frame_of(&mut app, 100, 30);
-        assert!(screen.contains("new session"), "{screen}");
+        assert!(screen.contains("new chat"), "{screen}");
         assert!(screen.contains("an older one"), "the box's own list is under it: {screen}");
     }
 
@@ -4062,11 +4062,11 @@ mod tests {
         let open = app.menu.as_ref().expect("the picker is still up");
         let row = open.chosen().expect("the path row is what enter takes");
         assert_eq!(row.value, menu::NEW_IN, "a typed path is not a session id");
-        assert_eq!(row.label, "new session here", "the row's own name");
+        assert_eq!(row.label, "new chat here", "the row's own name");
         assert_eq!(row.hint, "/home/me/deep", "and the directory it would stand in");
 
         let screen = frame_of(&mut app, 100, 30);
-        assert!(screen.contains("new session here"), "{screen}");
+        assert!(screen.contains("new chat here"), "{screen}");
         assert!(screen.contains("/home/me/deep"), "{screen}");
     }
 
@@ -5446,7 +5446,7 @@ mod tests {
         typed(&mut app, "/permissions sideways");
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let said = app.log.rows.last().cloned().expect("nothing was said");
-        assert!(matches!(&said, Row::Notice { head, .. } if head.contains("no mode called")), "{said:?}");
+        assert!(matches!(&said, Row::Notice { head, .. } if head.contains("no permission mode called")), "{said:?}");
     }
 
     /// The `/` menu as it is drawn: the worker's own list, with this screen's two
@@ -5736,7 +5736,7 @@ mod tests {
         let shown = frame(&mut app, 80, 24);
         if std::env::var("SHOW_QUESTION_PANEL").is_ok() { println!("{shown}"); }
         assert!(shown.contains("notes.txt"), "typed text not drawn:\n{shown}");
-        assert!(shown.contains("enter sends it"), "no hint while typing:\n{shown}");
+        assert!(shown.contains("enter to send"), "no hint while typing:\n{shown}");
         assert!(!shown.contains("or type your own"), "still prompting for input it has:\n{shown}");
 
         // 2d. A digit picks an option while the list has the cursor, and is text
@@ -5853,7 +5853,7 @@ mod tests {
         assert!(shown.contains("and a second"), "the answer's last line is not drawn:\n{shown}");
         assert!(shown.contains('\u{2588}'), "the caret left the box:\n{shown}");
         assert!(
-            shown.contains("esc clears"),
+            shown.contains("esc to clear"),
             "the hint is the box's last row and it was clipped:\n{shown}"
         );
 
@@ -6012,7 +6012,7 @@ mod tests {
         for state in [State::Running, State::Tools] {
             assert_eq!(
                 switch_refusal(Some(&at(&state))),
-                Some("a round is still running, escape stops it"),
+                Some("Still running, esc stops it"),
                 "{state:?} is a round in flight"
             );
         }
@@ -6077,12 +6077,12 @@ mod tests {
         let step = || Some("thinking".to_string());
 
         let wide = status_line(&snap, 80, 0, step()).to_string();
-        assert!(wide.contains("thinking") && wide.contains("esc interrupt"), "{wide:?}");
+        assert!(wide.contains("thinking") && wide.contains("esc to stop"), "{wide:?}");
         assert!(wide.contains("deepseek-v4.1-flash"), "{wide:?}");
         assert!(wide.contains("12k of 200k"), "{wide:?}");
 
         let narrow = status_line(&snap, 40, 0, step()).to_string();
-        assert!(!narrow.contains("esc interrupt"), "the key went last: {narrow:?}");
+        assert!(!narrow.contains("esc to stop"), "the key went last: {narrow:?}");
         assert!(!narrow.contains("12k"), "the window went after it: {narrow:?}");
         assert!(narrow.contains("deepseek"), "the model is the third to go: {narrow:?}");
 

@@ -556,7 +556,7 @@ impl App {
             }
             How::Failed => {
                 let said = self.log.rows.iter().rev().find_map(|r| if let Row::Error(e) = r { Some(e.as_str()) } else { None });
-                let why = said.and_then(|e| e.lines().next()).unwrap_or("The turn failed").to_string();
+                let why = said.and_then(|e| e.lines().next()).unwrap_or("The reply failed").to_string();
                 Some(After { pill: Pill::Failed(why), cost: Vec::new(), since: Instant::now(), until: None })
             }
             _ => None,
@@ -643,7 +643,7 @@ impl App {
     fn act(&mut self, action: &str, fields: Value) {
         match self.sess.as_mut().map(|s| s.command(action, fields)) {
             Some(Err(e)) => self.say(e),
-            None => self.say("No chat is open here. Press ctrl+g to choose a machine."),
+            None => self.say("No chat is open here. Press ctrl+g to choose a computer."),
             Some(Ok(())) => {}
         }
     }
@@ -667,7 +667,7 @@ impl App {
             }
         }
         if self.sess.is_none() {
-            self.say("No chat is open here. Press ctrl+g to choose a machine.");
+            self.say("No chat is open here. Press ctrl+g to choose a computer.");
             return;
         }
         let sent = self.draft.take();
@@ -718,10 +718,10 @@ impl App {
             _ => {
                 let line = format!("/{name} {arg}").trim().to_string();
                 if self.sess.is_none() {
-                    self.say("No chat is open here. Press ctrl+g to choose a machine.");
+                    self.say("No chat is open here. Press ctrl+g to choose a computer.");
                 } else if self.running() {
                     // The model would be handed it as words.
-                    self.say(format!("{line} runs when this turn ends"));
+                    self.say(format!("{line} will run when this reply is done"));
                     self.held.push(line);
                 } else {
                     self.send_text(&line);
@@ -1014,7 +1014,7 @@ impl App {
                 next.draft = std::mem::take(&mut self.draft);
                 *self = next;
             }
-            Err(e) => self.say(format!("Could not start CuaCode on that machine: {e}")),
+            Err(e) => self.say(format!("Could not start CuaCode on that computer: {e}")),
         }
     }
 
@@ -1022,12 +1022,12 @@ impl App {
     /// is doing goes on.
     fn detach(&mut self) {
         let Some(host) = self.host.take() else {
-            self.flash("This chat runs on this computer, so there is nothing to detach from");
+            self.flash("This chat runs on this computer, so there is nothing to disconnect from");
             return;
         };
         self.leave();
         self.sess = None;
-        self.say(format!("Detached from {}. Its work goes on. Press ctrl+g to come back to it.", host.name));
+        self.say(format!("Disconnected from {}. It keeps working there. Press ctrl+g to come back to it.", host.name));
     }
 
     // ---- files and pictures
@@ -1512,7 +1512,7 @@ impl App {
             return self.flash("Opened in the browser");
         }
         self.mark.extend(copy::copy(url));
-        self.flash(if web { "Copied the address" } else { "Copied the path" });
+        self.flash(if web { "Copied the link" } else { "Copied the path" });
     }
 
     fn click(&mut self, hit: Hit, at: Position) {
@@ -1638,7 +1638,7 @@ impl App {
             (Action::Background, "move a command to the background"),
             (Action::AskUp, "go to the message before"),
             (Action::PageUp, "scroll up"),
-            (Action::Host, "switch to another machine"),
+            (Action::Host, "switch to another computer"),
         ]);
         let mouse = plain(&[("click", "open a step, or change the model or effort"), ("drag", "select text and copy it"), ("right edge", "jump to one of your messages")]);
         let commands: Vec<_> = menu::commands(&self.commands).iter().map(|c| (c.shown(), c.hint.split([':', ',']).next().unwrap_or("").to_string())).collect();
@@ -1685,7 +1685,7 @@ impl App {
             let news = version::check();
             let offer = match &news {
                 News::Behind(_) => update::offer(),
-                News::Current => Err("it is already the newest version".into()),
+                News::Current => Err("you already have the newest version".into()),
                 News::Unknown(why) => Err(why.clone()),
             };
             let _ = tx.send((news, offer));
@@ -1702,7 +1702,7 @@ impl App {
             Some(Step::Building | Step::Installing) => {}
             Some(Step::Failed) | None => {
                 self.wanted = true;
-                self.flash("Looking for an update");
+                self.flash("Checking for an update");
                 if self.news_rx.is_none() {
                     self.ask_news();
                 }
@@ -1733,7 +1733,7 @@ impl App {
                         self.start_update();
                     }
                 }
-                Err(why) if wanted => self.say(format!("Clovi was not updated: {}.", why.trim_end_matches('.'))),
+                Err(why) if wanted => self.say(format!("Clovi could not be updated: {}.", why.trim_end_matches('.'))),
                 Err(_) => {}
             }
             drew = true;
@@ -1785,7 +1785,7 @@ impl App {
             }
             Err(why) => {
                 self.update = Some(Step::Failed);
-                self.say(format!("The update did not go in: {}.", why.trim_end_matches('.')));
+                self.say(format!("The update could not be installed: {}.", why.trim_end_matches('.')));
             }
         }
     }

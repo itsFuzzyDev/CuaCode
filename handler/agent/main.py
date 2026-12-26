@@ -22,8 +22,8 @@ def _open(p, provider: str, model: str, messages: list, tools: list, system: str
         if config.is_image_rejection(str(e)):
             config.learn_blind(provider, model)
             raise RuntimeError(
-                f"{model} cannot see images. That is remembered now, so your next "
-                f"message will go without them.") from e
+                f"{model} cannot see images. CuaCode will leave them out "
+                f"from your next message on.") from e
         learned = effort.learn(str(e), params)
         if learned is None: raise
         fixed, dropped = learned
@@ -339,8 +339,8 @@ def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop
         raise
     yield {"type": "compacting", "stage": "done", "done": jobs, **what}
     text = f"Compacted the chat, which freed about {usage.amount(shown['freed'])} tokens"
-    if failed: text += f". {failed} of {len(wrote)} parts have no summary, because the model that writes them failed"
-    if "error" in note: text += ". The note on where things stand could not be written, so it goes on from the one before"
+    if failed: text += f". {failed} of {len(wrote)} older parts could not be summarized"
+    if "error" in note: text += ". A new summary could not be written, so the one from before was kept"
     return {"text": text, "shown": shown}
 
 
@@ -374,7 +374,7 @@ def _todo_note(ctx) -> str:
         return t if len(t) <= 40 else t[:40].rsplit(" ", 1)[0].rstrip(" ,;:-(") + "\u2026"
     where = (f"in progress: {cut(s['current'])}" if s["current"]
              else f"next: {cut(s['next'])}")
-    head = f"todo: {s['done']}/{s['total']} done, {s['open']} open, {where}"
+    head = f"To-do list: {s['done']} of {s['total']} done, {where}"
     return (f"{head}\n\n"
             "<todo_status>\n"
             f"{s['done']}/{s['total']} done, {s['open']} open, {where}.\n"
@@ -414,7 +414,7 @@ def _peer_note(mail: list[dict]) -> str:
     operator's, and it has to survive being read back later.
     """
     if not mail: return ""
-    return "\n\n".join("Another agent, %s, sent a message during this reply\n\n%s"
+    return "\n\n".join("Message from %s\n\n%s"
                         % (r.get("from_name", "?"), peers.render(r)) for r in mail)
 
 def _steer_note(typed: list[dict]) -> str:
@@ -429,7 +429,7 @@ def _steer_note(typed: list[dict]) -> str:
             attached = "[attached: " + ", ".join(names) + "]"
             said = said + "\n" + attached if said else attached
         parts.append(said)
-    return ("the user sent this while you were working\n\n"
+    return ("Message sent while the agent was working\n\n"
             "<user_message>\n" + "\n\n".join(parts) + "\n</user_message>")
 
 def _skill_note(typed: list[dict]) -> str:
@@ -600,8 +600,8 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                 did, unwritten = None, True
                 if not stop():
                     yield {"type": "notice", "local": True, "text":
-                           "This chat is long enough to compact, but the note to carry on from could not be written, "
-                           f"so it was left as it is. The error was: {e}"}
+                           "The chat was not compacted, because its summary could not be written. "
+                           f"The error was: {e}"}
             if did:
                 measured = 0        # it described a history that no longer exists
                 mark = len(messages)
@@ -843,7 +843,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                     if ask is not None and not ask(tool, call.name, args, _preview(tool, args, ctx), reason):
                         denied = "denied by the user"
                     elif ask is None:
-                        denied = "denied by the permission model: %s" % reason
+                        denied = "not allowed by the model that checks tool calls: %s" % reason
             elif needed and ask is not None and not ask(tool, call.name, args, _preview(tool, args, ctx)):
                 denied = "denied by the user"
             if denied:

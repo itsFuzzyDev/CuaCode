@@ -318,7 +318,7 @@ check("a failed summary still leaves a section, with its range",
       len(kept["sections"]) == 1 and kept["sections"][0]["short"] == compact.FAILED
       and kept["sections"][0]["end"] > kept["sections"][0]["start"], kept["sections"])
 check("a failed note keeps the previous one, and the fold says so",
-      kept["state"] == "the note from last time" and "from the one before" in (said or ""),
+      kept["state"] == "the note from last time" and "the one from before was kept" in (said or ""),
       (kept["state"], said))
 check("and the fold still happened, with one compact record",
       sum(1 for r in sess._records if r.get("t") == "compact") == 1, sess._records[:3])

@@ -371,7 +371,7 @@ def as_cmds(sid: str) -> list:
     from handler.protocol import Envelope
     out = []
     for rec in collect(sid):
-        text = f"agent {rec.get('from_name')} sent this while you were idle\n\n{render(rec)}"
+        text = f"{head(rec)}\n\n{render(rec)}"
         out.append(Envelope("cmd", rec["id"], {"action": "chat", "text": text,
                                                "peer": {"id": rec.get("id"), "from": rec.get("from"),
                                                         "name": rec.get("from_name"),

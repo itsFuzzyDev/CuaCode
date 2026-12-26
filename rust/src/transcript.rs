@@ -78,7 +78,7 @@ impl Row {
         } else {
             (text.trim().to_string(), 0)
         };
-        Row::Notice { head, hidden }
+        Row::Notice { head: reworded(&head).unwrap_or(head), hidden }
     }
 
     /// A peer row, from the head line the worker sent and whatever it hid.
@@ -248,7 +248,9 @@ impl Transcript {
                 // here put a line between that call and the one after it. It stays on
                 // the records, where the model reads it.
                 let text = ev.token_text();
-                if text.trim_start().starts_with("todo:") && text.contains("<todo_status>") {
+                let head = text.trim_start();
+                // The second is how chats saved before the wording changed have it.
+                if (head.starts_with("To-do list:") || head.starts_with("todo:")) && text.contains("<todo_status>") {
                     return false;
                 }
                 // Said the same way now and when the chat is opened again, by which time
@@ -642,6 +644,24 @@ impl Transcript {
     }
 }
 
+/// The head of a notice in a chat saved before the worker's wording changed, said the way
+/// the worker says it now. None for a head that is already that.
+fn reworded(head: &str) -> Option<String> {
+    let (kind, rest) = head.split_once(": ").unwrap_or((head, ""));
+    let n = rest.split(' ').next().unwrap_or("");
+    let many = |one: &str, more: &str| if n == "1" { one.to_string() } else { more.to_string() };
+    Some(match kind {
+        "recall" if rest.contains("memor") => format!("{n} related {} found", many("memory", "memories")),
+        "recall" => format!("{n} related {} found", many("chat", "chats")),
+        "project docs" => format!("{n} project {} not read yet", many("doc", "docs")),
+        "skill loaded" => format!("Loaded the skill {rest}"),
+        "todo" => format!("To-do list: {rest}"),
+        "the user sent this while you were working" => "Message sent while the agent was working".into(),
+        "stopped -- the partial turn above was kept" => "The last reply was stopped, and what it had done so far was kept".into(),
+        _ => return None,
+    })
+}
+
 /// A result read for what a frontend decides on, whichever shape it came in.
 ///
 /// Tools answer one level down, as `{"result": {...}}`, and report their own errors
@@ -653,7 +673,7 @@ fn read_fact(name: &str, result: &Value) -> Fact {
     let yes = |key: &str| inner.get(key) == Some(&Value::Bool(true));
     let code = inner.get("exit_code").or_else(|| inner.get("code")).and_then(Value::as_i64);
     let outcome = match word(result).or_else(|| word(inner)) {
-        Some(e) if e.starts_with("denied by") => Outcome::Refused,
+        Some(e) if e.starts_with("denied by the user") => Outcome::Refused,
         Some(e) if e.contains("while this call was running") => Outcome::Stopped,
         Some(e) if e.contains("before this call ran") => Outcome::NeverRan,
         Some(e) => Outcome::Failed(first_line(&e)),
@@ -1105,7 +1125,7 @@ mod tests {
         assert_eq!(
             t.rows,
             vec![
-                Row::Notice { head: "recall: 3 memories outside this scope".into(), hidden: 5 },
+                Row::Notice { head: "3 related memories found".into(), hidden: 5 },
                 Row::Notice { head: "provider -> ollama".into(), hidden: 0 },
             ]
         );
@@ -1118,6 +1138,7 @@ mod tests {
     fn the_todo_note_is_not_a_row_of_its_own() {
         let mut t = Transcript::default();
         t.apply(&ev(r#"{"type":"token","id":"a","data":{"state":"notice","token":"todo: 2/7 done, 5 open, in progress: Improve the namer's input\n\n<todo_status>\n2/7 done, 5 open, in progress: Improve the namer's input.\nYou have not touched the list in a while. Update it with the todo tool if you have\nmoved on, or clear it if it no longer describes what you are doing.\n</todo_status>"}}"#));
+        t.apply(&ev(r#"{"type":"token","id":"a","data":{"state":"notice","token":"To-do list: 2 of 7 done, in progress: Improve the input\n\n<todo_status>\n2/7 done\n</todo_status>"}}"#));
         assert!(t.rows.is_empty(), "{:?}", t.rows);
     }
 

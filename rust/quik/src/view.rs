@@ -730,7 +730,7 @@ fn step(
     }
 
     // What the step cost and what it ran, on one line hung under the name:
-    // `└ Reasoning │ 5.8k tokens  223 tok/s   ·   ran shell ×9`. The count is the
+    // `└ Thinking │ 5.8k tokens  223 tok/s   ·   ran shell ×9`. The count is the
     // step's own, summed over its rounds, and the rate is the last round's, because
     // three rounds have three speeds and an average names none. Each verb carries
     // how many times it ran, so nine shells and four edits say both numbers instead
@@ -740,7 +740,7 @@ fn step(
     if think.is_some() && (spent.is_some() || !tally.is_empty()) {
         let mut runs: Vec<Run> = Vec::new();
         if let Some(round) = spent {
-            runs.push(("Reasoning".to_string(), Style::new().fg(ink::quiet())));
+            runs.push(("Thinking".to_string(), Style::new().fg(ink::quiet())));
             runs.push((" \u{2502} ".to_string(), Style::new().fg(ink::branch())));
             runs.push((cost(round), Style::new().fg(ink::faint())));
         }
@@ -1662,20 +1662,20 @@ pub fn keys(map: &Keymap) -> Opened {
         KeyRow {
             group: "the mouse",
             key: "drop or paste".to_string(),
-            also: "a path".to_string(),
-            what: "attach the picture at it",
+            also: "an image path".to_string(),
+            what: "attach that image",
         },
         KeyRow {
             group: "the mouse",
             key: "click".to_string(),
-            also: "a chip".to_string(),
-            what: "take that picture off the message",
+            also: "an image tag".to_string(),
+            what: "remove that image",
         },
         KeyRow {
             group: "the mouse",
             key: "double click".to_string(),
             also: String::new(),
-            what: "a call in full, a thinking opened, or what a compaction kept",
+            what: "open a step, a thought or a compaction",
         },
     ]);
     // The widest key, capped: a chord is short, and the cap is what keeps a page
@@ -2947,7 +2947,7 @@ mod tests {
         let live = pieces_at(&thought, &all_open(), &mine, Some(0), true);
         assert_eq!(live.len(), 2, "the head and the line under it");
         assert_eq!(live[0].text(), "hm", "the head is the name alone");
-        assert_eq!(live[1].text(), "Reasoning \u{2502} ~2.0k tokens  351 tok/s");
+        assert_eq!(live[1].text(), "Thinking \u{2502} ~2.0k tokens  351 tok/s");
         // The step's mark says what the step was, not how loud it is: quiet at rest
         // and quiet while it runs, and the band over the name is the motion.
         assert_eq!(live[0].lead_style.fg, Some(ink::quiet()));
@@ -2955,7 +2955,7 @@ mod tests {
         // what is happening now.
         let after = pieces_at(&thought, &all_open(), &mine, None, true);
         assert_eq!(after[0].text(), "hm");
-        assert_eq!(after[1].text(), "Reasoning \u{2502} ~2.0k tokens  351 tok/s");
+        assert_eq!(after[1].text(), "Thinking \u{2502} ~2.0k tokens  351 tok/s");
         assert_eq!(after[0].lead_style.fg, Some(ink::quiet()));
         // A thought with nothing filed is its name alone, and no empty line under it.
         let bare = pieces_at(&thought, &all_open(), &no_figures(), Some(0), true);
@@ -2986,7 +2986,7 @@ mod tests {
         assert_eq!(ps.len(), 2, "a tally on the head's line is not said again as a fold row");
         assert_eq!(
             ps[1].text(),
-            "Reasoning \u{2502} 400 tokens  100 tok/s   \u{b7}   ran shell \u{d7}2",
+            "Thinking \u{2502} 400 tokens  100 tok/s   \u{b7}   ran shell \u{d7}2",
             "the step's figures and what it ran, on the one line under it"
         );
     }
@@ -3011,7 +3011,7 @@ mod tests {
         let ps = pieces_at(&stream, &|_: usize, _: &Row| false, &mine, Some(2), true);
         assert_eq!(ps[0].text(), "first", "the head is the name alone");
         assert!(
-            ps[1].text().starts_with("Reasoning \u{2502} 4.5k tokens  80 tok/s"),
+            ps[1].text().starts_with("Thinking \u{2502} 4.5k tokens  80 tok/s"),
             "the step's count with the live round's rate: {:?}",
             ps[1].text()
         );
@@ -3759,7 +3759,7 @@ mod tests {
             screen,
             vec![
                 "\u{276f} hi",
-                "  recall: 1 memory may bear on this scope",
+                "  1 related memory found",
                 "",
                 "\u{25cf} Checking",
                 "\u{2713} read(a.py)  content:1B",
@@ -3823,9 +3823,9 @@ mod tests {
             .collect();
         assert_eq!(
             heads,
-            ["the message", "editing", "the caret", "the conversation", "the app", "the mouse"]
+            ["writing", "editing", "moving the cursor", "the chat", "the app", "the mouse"]
         );
-        assert_eq!(text[0], "the message");
+        assert_eq!(text[0], "writing");
         for (i, line) in text.iter().enumerate() {
             if line.is_empty() {
                 assert!(i > 0 && !text[i - 1].is_empty(), "two blank lines at {i}");

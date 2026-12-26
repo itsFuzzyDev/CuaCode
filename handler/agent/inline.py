@@ -27,12 +27,12 @@ from handler.agent.effort import LADDER
 COMMANDS = (
     ("provider", "Switch the provider", True),
     ("model",    "Switch the model", True),
-    ("vision",   "Choose which provider looks at images", True),
+    ("vision",   "Choose which provider reads images", True),
     ("effort",   "Set how hard it thinks: off, low, medium, high or max", True),
     ("cwd",      "Change the folder it works in", True),
-    ("compact",  "Summarize the chat to free up context, or set when that happens", True),
-    ("context",  "Show what is filling the context window", False),
-    ("usage",    "Show the tokens used by this chat and all the others", False),
+    ("compact",  "Summarize older messages to free up context, or set when that happens", True),
+    ("context",  "Show what is using the context", False),
+    ("usage",    "Show the tokens your chats have used", False),
     ("version",  "Show the version", False),
 )
 

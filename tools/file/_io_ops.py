@@ -4,10 +4,10 @@ import _common, _diff, _undo, _verify
 from _common import READ_CAP, READ_LINES
 from handler import gate
 
-LOSSY = "not valid UTF-8 -- writing it back would destroy the bytes shown as �"
+LOSSY = "not valid UTF-8. Writing it back would destroy the bytes shown as �"
 
 def read(path: Path, args: dict, ctx=None) -> dict:
-    if path.is_dir(): return {"error": f"is a directory: {path} -- use glob or grep"}
+    if path.is_dir(): return {"error": f"{path} is a folder. Use glob or grep"}
     if not path.is_file(): return {"error": f"not a file: {path}"}
     f = _common.load(path)
     lines = f["text"].split("\n")
@@ -48,14 +48,14 @@ def read(path: Path, args: dict, ctx=None) -> dict:
 def write(path: Path, args: dict, ctx=None) -> dict:
     content = args.get("content")
     if content is None: return {"error": "content required"}
-    if path.is_dir(): return {"error": f"is a directory: {path}"}
+    if path.is_dir(): return {"error": f"{path} is a folder"}
 
     meta, before = {}, None
     if path.exists():
         # The same gate edit uses. Overwriting is the more destructive of the two
         # -- an edit that misses fails, a write that misses takes the file with it.
         if str(path) not in gate.read_files:
-            return {"error": f"read {path} before overwriting it"}
+            return {"error": f"{path} has to be read before it can be overwritten"}
         if msg := _common.stale(path): return {"error": msg}
         old = _common.load(path)
         if old["meta"]["lossy"]: return {"error": f"{path} is {LOSSY}"}
@@ -75,7 +75,7 @@ def write(path: Path, args: dict, ctx=None) -> dict:
 
 def edit(path: Path, args: dict, ctx=None) -> dict:
     if not path.is_file(): return {"error": f"not a file: {path}"}
-    if str(path) not in gate.read_files: return {"error": f"read {path} before editing it"}
+    if str(path) not in gate.read_files: return {"error": f"{path} has to be read before it can be edited"}
     if msg := _common.stale(path): return {"error": msg}
     edits = args.get("edits")
     if not edits: return {"error": "edits required"}
@@ -85,14 +85,15 @@ def edit(path: Path, args: dict, ctx=None) -> dict:
     before = text = f["text"]
     for i, e in enumerate(edits):
         old, new = e.get("old"), e.get("new", "")
-        if not old: return {"error": f"edit {i}: old required"}
+        which = f"edit {i}: " if len(edits) > 1 else ""
+        if not old: return {"error": f"{which}old is missing, which is the text to replace"}
         n = text.count(old)
         # Nothing is written until every edit has landed, so a batch that fails
         # halfway leaves the file as it was rather than half rewritten.
-        if n == 0: return {"error": f"edit {i}: old string not found", **_repair(text, old)}
+        if n == 0: return {"error": f"{which}the text to replace is not in the file", **_repair(text, old)}
         if n > 1 and not e.get("all"):
-            return {"error": f"edit {i}: old string matches {n} times, "
-                             "add surrounding context to make it unique or set all: true"}
+            return {"error": f"{which}the text to replace is in the file {n} times. "
+                             "Add surrounding lines to make it unique, or set all: true"}
         text = text.replace(old, new)
 
     if text == before: return {"path": str(path), "edits": len(edits), "unchanged": True}
@@ -128,4 +129,4 @@ def _repair(text: str, old: str) -> dict:
                         f"(lines {', '.join(str(h + 1) for h in hits[:5])})"}
     i = hits[0]
     return {"did_you_mean": {"line": i + 1, "text": "\n".join(lines[i:i + len(want)])},
-            "hint": "only whitespace differs -- pass did_you_mean.text verbatim as old"}
+            "hint": "only whitespace differs. Pass did_you_mean.text as old, exactly as it is"}

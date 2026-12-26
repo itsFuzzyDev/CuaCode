@@ -60,10 +60,13 @@ Return the step's name as JSON.
 - The calls are what actually happened; the thinking is the intent. When they
   disagree the calls win: a step that ran three greps is about searching,
   whatever the thinking said it was going to do.
+- Use the everyday verb: Reading, Finding, Checking, Comparing, Fixing, Writing,
+  Testing, Planning, Answering. Not Determining, Analyzing, Evaluating,
+  Investigating, Providing or Composing.
 - Keep the identifier that makes this step different from the one above it: a
   filename, a command, a function, an error. That is what the reader scans for.
 - Sometimes the agent is still thinking and has run nothing yet. Then name what it is
-  working out at the end of the thought, not where it began: "Weighing two lock
+  working out at the end of the thought, not where it began: "Comparing two lock
   designs", "Working out why the test hangs".
 - If this step already has a name, answer with that same name, word for word, unless
   the work has moved on to something else.
@@ -71,7 +74,7 @@ Return the step's name as JSON.
   this one did that it did not: "Patching the wrap" under "Reading the wrap",
   not "Reading the wrap" again. If it really is the same work carrying on, name
   what moved on.
-- Never count without saying what: "3 files" says nothing, "Sizing the three
+- Never count without saying what: "3 files" says nothing, "Measuring the three
   frontends" says what the step was for.
 - Never quote the agent's own typography: no "====", no "foo -> bar", no
   backticks in the name. Plain words.

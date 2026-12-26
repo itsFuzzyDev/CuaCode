@@ -42,7 +42,7 @@ pub enum Target {
 impl Target {
     pub fn name(&self) -> &str {
         match self {
-            Target::Local => "this machine",
+            Target::Local => "this computer",
             Target::Remote(h) => &h.name,
         }
     }
@@ -306,7 +306,7 @@ impl Worker {
         if let Some(h) = self.hosted.clone() {
             return ssh_run(&h, &h.send_command(&env.to_line()), None).map(|_| ());
         }
-        let stdin = self.stdin.as_mut().ok_or("worker is closed")?;
+        let stdin = self.stdin.as_mut().ok_or("CuaCode is not running")?;
         stdin.write_all(env.to_line().as_bytes()).map_err(|e| e.to_string())?;
         stdin.flush().map_err(|e| e.to_string())
     }
@@ -450,7 +450,7 @@ fn read_stdout(stdout: impl Read + Send + 'static, tx: Sender<Event>, closing: A
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(e) => {
-                    let _ = tx.send(wire::worker_exit(&format!("Lost contact with the worker: {e}. Restart CuaCode to continue.")));
+                    let _ = tx.send(wire::worker_exit(&format!("CuaCode stopped answering: {e}. Restart it to continue.")));
                     return;
                 }
             }
@@ -463,14 +463,14 @@ fn read_stdout(stdout: impl Read + Send + 'static, tx: Sender<Event>, closing: A
                 // Saying so beats the silent stop a byte-scanner would give:
                 // over the limit, the rest of this line is not recoverable.
                 let _ = tx.send(wire::worker_exit(&format!(
-                    "The worker sent a message over {} MB, which is too big to read. Restart CuaCode to continue.", MAX_LINE >> 20)));
+                    "CuaCode sent a message over {} MB, which is too big to read. Restart it to continue.", MAX_LINE >> 20)));
                 break;
             }
             // A malformed line becomes an error event rather than a gap in the
             // stream: a frontend drawing worker errors draws this one too.
             let ev = match wire::parse(line) {
                 Ok(ev) => ev,
-                Err(e) => wire::worker_exit(&format!("The worker sent a message CuaCode could not read: {e}")),
+                Err(e) => wire::worker_exit(&format!("A message from CuaCode could not be read: {e}")),
             };
             if tx.send(ev).is_err() {
                 break; // nobody is listening; the UI is gone
@@ -481,7 +481,7 @@ fn read_stdout(stdout: impl Read + Send + 'static, tx: Sender<Event>, closing: A
         // safe point to reap the process.
         if !closing.load(Ordering::SeqCst) {
             let tail = String::from_utf8_lossy(&errors.lock().unwrap()).trim().to_string();
-            let mut msg = format!("The worker stopped unexpectedly (process {pid}). Restart CuaCode to continue.");
+            let mut msg = format!("CuaCode stopped unexpectedly (process {pid}). Restart it to continue.");
             if !tail.is_empty() {
                 msg.push('\n');
                 msg.push_str(&tail);

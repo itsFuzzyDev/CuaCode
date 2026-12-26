@@ -831,14 +831,13 @@ fn for_the_model(log: &Transcript, block: &Block) -> Option<usize> {
 /// What a notice's head says was sent, in as few words as a list of them has room for. A
 /// head that is not one of these is said as it is.
 fn given(head: &str) -> String {
-    let (kind, rest) = head.split_once(": ").unwrap_or(("", head));
-    let number = rest.split(' ').next().unwrap_or("");
-    match kind {
-        "recall" => rest.split(" outside ").next().and_then(|s| s.split(" that ").next()).unwrap_or(rest).replace("session", "chat"),
-        "project docs" => format!("{number} unread project {}", if number == "1" { "doc" } else { "docs" }),
-        "skill loaded" => format!("the skill {rest}"),
-        _ => head.to_string(),
+    if let Some(found) = head.strip_suffix(" found") {
+        return found.to_string();
     }
+    if let Some((number, docs)) = head.split_once(" project doc") {
+        return format!("{number} unread project doc{}", if docs.starts_with('s') { "s" } else { "" });
+    }
+    head.strip_prefix("Loaded ").unwrap_or(head).to_string()
 }
 
 /// The pieces of a call's line in their colours.
@@ -1000,7 +999,7 @@ mod tests {
             r#"{"type":"token","id":"a","data":{"state":"content","token":"Hello."}}"#,
         ]);
         let said = |all| Chat::build(&log, &Look { all, ..Look::default() }, 90).lines.iter().map(|l| text(&l.line).trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
-        let line = "+ Also sent: 1 memory, 2 earlier chats, 1 unread project doc";
+        let line = "+ Also sent: 1 related memory, 2 related chats, 1 unread project doc";
         assert_eq!(said(false), ["> hi", line, "● Hello."]);
         assert_eq!(said(true), ["> hi", line, "a note", "one", "two", "README.md", "● Hello."]);
     }
