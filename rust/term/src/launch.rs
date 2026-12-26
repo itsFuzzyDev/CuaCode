@@ -33,7 +33,7 @@ pub fn flag(args: &[String], name: &str) -> Option<String> {
 /// and a launch that resumes must not also send the id as a message. A bare
 /// `-r` with a message right after it is the one combination this reads wrong,
 /// and it reads wrong in the flag parsing itself.
-pub const WITH_VALUE: &[&str] = &["--fixture", "--home", "--resume", "-r", "--continue", "-c"];
+pub const WITH_VALUE: &[&str] = &["--fixture", "--home", "--resume", "-r", "--continue", "-c", "--restore", "--fallback"];
 
 /// The message to open the conversation with, from the launch itself, so a
 /// session can be handed something to do without a person typing it.

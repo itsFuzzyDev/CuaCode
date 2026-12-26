@@ -312,6 +312,9 @@ fn header(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
         Some(Step::Building | Step::Installing) => "updating...".into(),
         Some(Step::Ready(_)) if fit.narrow => "(updates after)".into(),
         Some(Step::Ready(_)) => "(updates when this finishes)".into(),
+        Some(Step::Trying) => "restarting...".into(),
+        Some(Step::Tried(_)) if fit.narrow => "(restarts after)".into(),
+        Some(Step::Tried(_)) => "(restarts when this finishes)".into(),
         Some(Step::Failed) if fit.narrow => "Update failed".into(),
         Some(Step::Failed) => "Update failed, /doctor to diagnose".into(),
         // A program that is running cannot be replaced there.
@@ -322,7 +325,7 @@ fn header(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
         put(buf, end, at.y, &said, theme::amber());
         let on = Rect { x: end, y: at.y, width: columns(&said) as u16, height: 1 };
         match &app.update {
-            Some(Step::Building | Step::Installing) => shimmer(buf, on, theme::bright(), app.born.elapsed()),
+            Some(Step::Building | Step::Installing | Step::Trying) => shimmer(buf, on, theme::bright(), app.born.elapsed()),
             Some(Step::Offered(_)) if let Some(since) = app.calling() => shimmer(buf, on, theme::bright(), since),
             _ => {}
         }

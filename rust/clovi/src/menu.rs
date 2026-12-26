@@ -463,6 +463,7 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     ("resume", "", "Open an older chat"),
     ("permissions", "", "Choose when it asks for permission"),
     ("update", "", "Update Clovi and restart it"),
+    ("restart", "", "Restart into the newest version and stay in this chat"),
     ("doctor", "", "Check the install and the last update"),
     ("help", "", "Show the keys and commands"),
     ("quit", "", "Close Clovi"),

@@ -12,12 +12,15 @@ mod menu;
 mod pill;
 mod prose;
 mod rail;
+mod restart;
 mod theme;
 mod update;
 mod when;
 
 use std::io::{self, Write};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::Show;
@@ -30,6 +33,7 @@ use ratatui::Terminal;
 use ratatui::backend::{CrosstermBackend, TestBackend};
 
 use app::{App, FRAME};
+use update::Restore;
 use cuacode_term::picture;
 use chat::{Chat, Look};
 
@@ -87,37 +91,90 @@ fn begin() -> io::Result<()> {
     }
     let home = flag(&args, "--home").map(PathBuf::from);
     theme::install(theme::few_colours());
-    let app = match (fixture, flag(&args, "--restore")) {
-        (Some(raw), _) => App::replay(&raw),
-        (None, Some(file)) => App::resumed(file.into(), home.as_deref()).map_err(io::Error::other)?,
-        (None, None) => App::live(None, home.as_deref(), start, opening).map_err(io::Error::other)?,
+    if let Some(session) = flag(&args, "--try") {
+        return restart::trial(&session).map_err(io::Error::other);
+    }
+    // The version this one took over from, for as long as this one runs.
+    let back = flag(&args, "--fallback").map(PathBuf::from).filter(|path| path.is_file());
+    let file = flag(&args, "--restore").map(PathBuf::from).filter(|_| fixture.is_none());
+    let came = file.as_ref().and_then(|file| Restore::read(file).ok()).unwrap_or_default();
+    let started = match (fixture, file) {
+        (Some(raw), _) => Ok(App::replay(&raw)),
+        (None, Some(file)) => App::resumed(file, home.as_deref()),
+        (None, None) => App::live(None, home.as_deref(), start, opening),
+    };
+    let mut app = match (started, &back) {
+        (Ok(app), _) => app,
+        (Err(why), Some(back)) => return Err(restart::go_back(back, came, &why, home.as_deref())),
+        (Err(why), None) => return Err(io::Error::other(why)),
     };
     // A panic anywhere puts the terminal back before it says anything, or its message is
     // written onto a screen that is about to go.
+    static BROKE: Mutex<String> = Mutex::new(String::new());
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore();
+        if let Ok(mut broke) = BROKE.lock() {
+            *broke = info.to_string().split_whitespace().collect::<Vec<_>>().join(" ");
+        }
         hook(info);
     }));
-    let result = run(app);
+    let own = std::thread::spawn(restart::keep);
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(&mut app)));
     restore();
-    match result? {
-        Some(file) => Err(carry_on(&file, home)),
-        None => Ok(()),
+    let own = own.join().ok().flatten();
+    let forget = |copy: &Option<PathBuf>| copy.iter().for_each(|copy| restart::drop_copy(copy));
+    let result = match (result, &back) {
+        (Ok(result), _) => result,
+        (Err(_), Some(back)) => {
+            forget(&own);
+            // One that broke before its chat was here only has what it was given.
+            let now = app.kept();
+            let kept = if now.session.is_empty() { came } else { now };
+            if let Some(sess) = &mut app.sess {
+                sess.close();
+            }
+            let why = BROKE.lock().map(|broke| broke.clone()).unwrap_or_default();
+            return Err(restart::go_back(back, kept, &why, home.as_deref()));
+        }
+        (Err(panic), None) => {
+            forget(&own);
+            std::panic::resume_unwind(panic);
+        }
+    };
+    forget(&back);
+    match result {
+        Ok(Some(file)) => Err(match &app.into {
+            Some(binary) => {
+                let why = restart::become_one(binary, &file, home.as_deref(), own.as_deref());
+                io::Error::new(why.kind(), format!("Clovi did not start again: {why}\nTo continue, run: cuacode clovi --restore {}", file.display()))
+            }
+            None => carry_on(&file, home, own),
+        }),
+        Ok(None) => {
+            forget(&own);
+            Ok(())
+        }
+        Err(e) => {
+            forget(&own);
+            Err(e)
+        }
     }
 }
 
 /// Become the version that was just put in place, in this window. Returns only when that
 /// did not work.
-fn carry_on(file: &Path, home: Option<PathBuf>) -> io::Error {
+fn carry_on(file: &Path, home: Option<PathBuf>, back: Option<PathBuf>) -> io::Error {
     println!("Restarting Clovi. If it does not come back, your message is saved in {}", file.display());
     let Some(root) = cuacode::version::root() else {
         return wrong("Clovi could not find its CuaCode folder, so it did not start again.");
     };
     let mut next = std::process::Command::new(root.join("run.sh"));
     next.arg("clovi").arg("--restore").arg(file);
-    if let Some(home) = home {
-        next.arg("--home").arg(home);
+    for (name, path) in [("--home", home), ("--fallback", back)] {
+        if let Some(path) = path {
+            next.arg(name).arg(path);
+        }
     }
     next.env("CUACODE_CWD", cuacode::session::working_dir());
     #[cfg(unix)]
@@ -152,7 +209,7 @@ fn restore() {
 }
 
 /// The screen, until it is closed. A file is what the next version goes on from.
-fn run(mut app: App) -> io::Result<Option<PathBuf>> {
+fn run(app: &mut App) -> io::Result<Option<PathBuf>> {
     enable_raw_mode()?;
     let mut out = io::stdout();
     execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
@@ -196,7 +253,7 @@ fn run(mut app: App) -> io::Result<Option<PathBuf>> {
                 execute!(term.backend_mut(), BeginSynchronizedUpdate)?;
                 app.cell = window_size().ok().filter(|w| w.width > 0 && w.columns > 0 && w.rows > 0).map(|w| (w.width / w.columns, w.height / w.rows));
             }
-            term.draw(|f| draw::draw(f, &mut app))?;
+            term.draw(|f| draw::draw(f, app))?;
             if icons::on() {
                 term.backend_mut().write_all(&std::mem::take(&mut app.strips.out))?;
                 execute!(term.backend_mut(), EndSynchronizedUpdate)?;
@@ -249,5 +306,5 @@ fn run(mut app: App) -> io::Result<Option<PathBuf>> {
         sess.close();
     }
     update::stop(&app.building);
-    Ok(app.restart)
+    Ok(app.restart.take())
 }

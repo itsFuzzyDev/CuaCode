@@ -53,6 +53,8 @@ The mockups are written out in `docs/clovi-plan.md`.
   A frame lays out only what changed since the last one. What a block is drawn from is in
   `Made`, so anything new that changes how one looks goes in there, or it stays as it was.
 - `composer.rs` - the message: characters and chips, the caret, wrapping.
+- `restart.rs` - `/restart`. The newest version is tried with a copy of the chat before this
+  one leaves, and one that breaks later goes back to the copy of the one before.
 - `menu.rs` - the lists, how they are ordered, and the settings.
 - `prose.rs` - what models write around markdown, made into the markdown `rust/term` draws.
   Its links are the chat's own: a click opens them and pointing says where they go.

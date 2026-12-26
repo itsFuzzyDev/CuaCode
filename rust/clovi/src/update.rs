@@ -22,6 +22,10 @@ pub enum Step {
     Building,
     /// Built and tried. It goes in once nothing is running.
     Ready(Built),
+    /// `/restart`: the newest version here is being built and tried.
+    Trying,
+    /// It opened this chat. It is gone to once nothing is running.
+    Tried(PathBuf),
     /// Installing what the new worker needs.
     Installing,
     Failed,
@@ -154,13 +158,20 @@ fn clear(root: &Path, tree: &Path) {
 }
 
 fn compile(tree: &Path, place: &Path, lock: &File, out: &File, running: &Running) -> Result<PathBuf, String> {
+    // The lock goes along, so that a build which outlives this program still has it.
+    let lock = lock.try_clone().map_err(|e| e.to_string())?;
+    cargo(&tree.join("rust"), place, lock.into(), out, running)?;
+    Ok(place.join("release/clovi"))
+}
+
+/// Build this program from `source` into `target`, in a way that [`stop`] can end.
+pub fn cargo(source: &Path, target: &Path, stdin: Stdio, out: &File, running: &Running) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let child = Command::new("cargo")
         .args(["build", "--release", "-p", "cuacode-clovi"])
-        .current_dir(tree.join("rust"))
-        .env("CARGO_TARGET_DIR", place)
-        // The lock goes along, so that a build which outlives this program still has it.
-        .stdin(lock.try_clone().map_err(io)?)
+        .current_dir(source)
+        .env("CARGO_TARGET_DIR", target)
+        .stdin(stdin)
         .stdout(out.try_clone().map_err(io)?)
         .stderr(out.try_clone().map_err(io)?)
         .spawn()
@@ -176,7 +187,7 @@ fn compile(tree: &Path, place: &Path, lock: &File, out: &File, running: &Running
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
     running.lock().unwrap().take();
-    if status.success() { Ok(place.join("release/clovi")) } else { Err("the new version does not build".into()) }
+    if status.success() { Ok(()) } else { Err("the new version does not build".into()) }
 }
 
 /// Stop a build that is running.
@@ -239,12 +250,16 @@ fn swap_in(built: &Built) -> Result<(), String> {
 }
 
 /// What the next version has to know to carry on from here.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Restore {
     pub session: String,
     pub draft: Value,
     pub place: Option<(usize, usize)>,
     pub host: String,
+    /// The version that wrote this.
+    pub from: String,
+    /// What the version that wrote it broke on, which is why this one is back.
+    pub broke: String,
 }
 
 impl Restore {
@@ -256,7 +271,7 @@ impl Restore {
         open.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-        let body = json!({ "session": self.session, "draft": self.draft, "place": self.place, "host": self.host });
+        let body = json!({ "session": self.session, "draft": self.draft, "place": self.place, "host": self.host, "from": version::ID, "broke": self.broke });
         let written = open.open(&path).and_then(|mut f| f.write_all(body.to_string().as_bytes()));
         written.map(|()| path.clone()).map_err(|e| format!("{}: {e}", path.display()))
     }
@@ -266,7 +281,7 @@ impl Restore {
         let v: Value = serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
         let text = |key: &str| v[key].as_str().unwrap_or("").to_string();
         let place = v["place"][0].as_u64().zip(v["place"][1].as_u64()).map(|(a, b)| (a as usize, b as usize));
-        Ok(Restore { session: text("session"), draft: v["draft"].clone(), place, host: text("host") })
+        Ok(Restore { session: text("session"), draft: v["draft"].clone(), place, host: text("host"), from: text("from"), broke: text("broke") })
     }
 }
 

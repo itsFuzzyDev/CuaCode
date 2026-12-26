@@ -36,6 +36,7 @@ use crate::keys::{self, Action, Keymap};
 use crate::menu::{self, About, Item, Kind, Menu, Recent};
 use crate::pill::{Pill, Speed};
 use crate::rail::Rail;
+use crate::restart;
 use crate::theme;
 use crate::when;
 use crate::update::{self, Built, Restore, Running, Step};
@@ -194,6 +195,11 @@ pub struct App {
     jobs_asked: Option<Instant>,
     /// The file that brings the next version back to here, once this one is to go.
     pub restart: Option<PathBuf>,
+    /// The program `/restart` goes to. An update goes through `run.sh`.
+    pub into: Option<PathBuf>,
+    tried_rx: Option<Receiver<Result<PathBuf, String>>>,
+    /// Where an update was before that, to go back to when it does not work out.
+    before: Option<Step>,
     /// The same file, on the other side: to be removed once its message is on screen.
     pub restored: Option<PathBuf>,
     back_to: Option<Place>,
@@ -290,6 +296,9 @@ impl App {
             wanted: false,
             jobs_asked: None,
             restart: None,
+            into: None,
+            tried_rx: None,
+            before: None,
             restored: None,
             back_to: None,
             panel_rx: None,
@@ -344,7 +353,13 @@ impl App {
         app.draft.restore(&kept.draft);
         app.back_to = kept.place.map(|(row, off)| Place::At(row, off));
         app.restored = Some(file);
-        app.flash(format!("✓ Updated to {}", number()));
+        if !kept.broke.is_empty() {
+            app.say(format!("The new version stopped working, so this is {} again. It said: {}", number(), kept.broke));
+        } else if kept.from == version::ID {
+            app.flash("✓ Restarted");
+        } else {
+            app.flash(format!("✓ Now on {}", number()));
+        }
         Ok(app)
     }
 
@@ -495,7 +510,7 @@ impl App {
             self.helpers = ev.env.data.clone();
             return;
         }
-        if ev.env.kind == "jobs" && matches!(self.update, Some(Step::Ready(_))) {
+        if ev.env.kind == "jobs" && matches!(self.update, Some(Step::Ready(_) | Step::Tried(_))) {
             if !jobs_busy(&ev.env.data) && self.at_rest() {
                 self.go_on();
             }
@@ -669,7 +684,7 @@ impl App {
         matches!(self.pill(), Some(Pill::Working | Pill::Stopping | Pill::Needs(_)))
             || self.after.as_ref().is_some_and(|a| a.pill == Pill::Done && a.since.elapsed() < Duration::from_secs(3))
             || self.menu.as_ref().is_some_and(|m| m.dial)
-            || matches!(self.update, Some(Step::Building | Step::Installing))
+            || matches!(self.update, Some(Step::Building | Step::Installing | Step::Trying))
             || self.rail.moving
             || self.greeting()
             || self.calling().is_some()
@@ -772,6 +787,7 @@ impl App {
             ("resume", _) => self.pick(Kind::Sessions),
             ("help", _) => self.opened = Some(self.help()),
             ("update", _) => self.ask_update(),
+            ("restart", _) => self.ask_restart(),
             ("doctor", _) => self.doctor(),
             ("context" | "usage", "") if self.sess.is_some() => self.figures(name),
             ("quit", _) => self.quit = true,
@@ -842,6 +858,8 @@ impl App {
             (Some(Step::Offered(to)), _) => format!(", v{to} is ready"),
             (Some(Step::Building | Step::Installing), _) => ", updating...".into(),
             (Some(Step::Ready(_)), _) => ", updates when this finishes".into(),
+            (Some(Step::Trying), _) => ", restarting...".into(),
+            (Some(Step::Tried(_)), _) => ", restarts when this finishes".into(),
             (Some(Step::Failed), _) => ", the update failed".into(),
             (None, Some(News::Current)) => ", up to date".into(),
             (None, Some(News::Behind(_))) => ", there is a newer one".into(),
@@ -1807,8 +1825,8 @@ impl App {
         match self.update {
             Some(Step::Offered(_)) => self.start_update(),
             // Asked for again while it waits for the turn: not waiting is what is meant.
-            Some(Step::Ready(_)) => self.go_on(),
-            Some(Step::Building | Step::Installing) => {}
+            Some(Step::Ready(_) | Step::Tried(_)) => self.go_on(),
+            Some(Step::Building | Step::Installing | Step::Trying) => {}
             Some(Step::Failed) | None => {
                 self.wanted = true;
                 self.flash("Checking for an update");
@@ -1817,6 +1835,26 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Restart into the newest version there is here, once it is known to open this chat and
+    /// nothing is running.
+    fn ask_restart(&mut self) {
+        match self.update {
+            _ if cfg!(windows) => return self.say("Clovi cannot restart itself on Windows. Close it and start it again."),
+            Some(Step::Ready(_) | Step::Tried(_)) => return self.go_on(),
+            Some(Step::Building | Step::Installing | Step::Trying) => return,
+            Some(Step::Offered(_) | Step::Failed) | None => {}
+        }
+        let (tx, rx) = mpsc::channel();
+        let (running, home, kept) = (self.building.clone(), self.home.clone(), self.kept());
+        // One on another machine is not here to be copied, so it is tried with a new chat.
+        let session = if kept.host.is_empty() { kept.session } else { String::new() };
+        std::thread::spawn(move || {
+            let _ = tx.send(restart::newest(&session, home.as_deref(), &running));
+        });
+        self.tried_rx = Some(rx);
+        self.before = self.update.replace(Step::Trying);
     }
 
     fn start_update(&mut self) {
@@ -1853,7 +1891,18 @@ impl App {
             self.update = Some(built.map_or(Step::Failed, Step::Ready));
             drew = true;
         }
-        if matches!(self.update, Some(Step::Ready(_))) && self.at_rest() && self.jobs_asked.is_none_or(|at| at.elapsed() >= JOBS_EVERY) {
+        if let Some(tried) = self.tried_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            (self.tried_rx, self.jobs_asked) = (None, None);
+            self.update = match tried {
+                Ok(binary) => Some(Step::Tried(binary)),
+                Err(why) => {
+                    self.say(format!("Clovi did not restart: {}. This is still the version you had.", why.trim_end_matches('.')));
+                    self.before.take()
+                }
+            };
+            drew = true;
+        }
+        if matches!(self.update, Some(Step::Ready(_) | Step::Tried(_))) && self.at_rest() && self.jobs_asked.is_none_or(|at| at.elapsed() >= JOBS_EVERY) {
             self.jobs_asked = Some(Instant::now());
             // Closing the worker ends the commands it left running, so it is asked first. One
             // on another machine stays where it is.
@@ -1875,7 +1924,23 @@ impl App {
 
     /// Put a version that is ready in place, and leave for it.
     fn go_on(&mut self) {
-        let Some(Step::Ready(built)) = self.update.take() else { return };
+        let built = match self.update.take() {
+            Some(Step::Ready(built)) => built,
+            Some(Step::Tried(binary)) => {
+                match self.kept().write() {
+                    Ok(file) => {
+                        (self.restart, self.into) = (Some(file), Some(binary));
+                        self.quit = true;
+                    }
+                    Err(why) => self.say(format!("Clovi did not restart: {why}.")),
+                }
+                return;
+            }
+            other => {
+                self.update = other;
+                return;
+            }
+        };
         if built.needs {
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
@@ -1899,7 +1964,7 @@ impl App {
         }
     }
 
-    fn kept(&self) -> Restore {
+    pub fn kept(&self) -> Restore {
         // A chat nobody has written in is not on the disk to go back to.
         let session = if self.log.spans().is_empty() { String::new() } else { self.snap().session_id.clone() };
         Restore {
@@ -1907,6 +1972,7 @@ impl App {
             draft: self.draft.save(),
             place: if let Place::At(row, off) = self.place { Some((row, off)) } else { None },
             host: self.host.as_ref().map(|h| h.name.clone()).unwrap_or_default(),
+            ..Restore::default()
         }
     }
 
