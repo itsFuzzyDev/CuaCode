@@ -31,6 +31,13 @@ pub enum Pill {
     Done,
 }
 
+impl Pill {
+    /// Whether it starts with a mark. An ending is only its words.
+    pub fn marked(&self) -> bool {
+        !matches!(self, Pill::Failed(_) | Pill::Done)
+    }
+}
+
 /// The words of the pill at this width, and the colour of its border and its mark.
 pub struct Face {
     pub text: String,

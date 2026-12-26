@@ -11,6 +11,8 @@ The mockups are written out in `docs/clovi-plan.md`.
 
 1. **The chat is the past and the pill is the present.** Anything still going on is
    said in the pill and nowhere else. When it is over it is a line in the chat.
+   A window too small for the pill's own box has it in the top edge of the message's, so
+   it takes no rows and nothing moves when work starts or ends.
 2. **Work is one line, called what it was for.** `Reading the news articles   10
    commands, thought for 7s`. The name is from the worker's small model and comes a moment
    late; without one the line says what was done. A long thought has one while it goes on,

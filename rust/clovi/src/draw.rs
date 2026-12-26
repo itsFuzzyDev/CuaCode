@@ -41,16 +41,15 @@ const PAD: u16 = 2;
 struct Fit {
     /// The columns the screen is drawn in.
     across: Rect,
-    /// Too narrow for the rail, the margin and a box around the pill.
+    /// Too narrow for the rail and the margin.
     narrow: bool,
-    /// Too short for a box around the pill.
+    /// Too small for a box around the pill, which is then in the top edge of the message's.
     flat: bool,
     /// Tall enough for air: around the edges, and inside the message box.
     tall: bool,
     header: bool,
     /// The most rows the message gets.
     text: usize,
-    tiny: bool,
 }
 
 impl Fit {
@@ -65,7 +64,6 @@ impl Fit {
             tall: h >= 28,
             header: h >= 14,
             text: if h < 14 { 1 } else { (h as usize / 3).clamp(1, 10) },
-            tiny: w < 30 || h < 8,
         }
     }
 }
@@ -104,7 +102,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         Rect { y: *below, height, ..across }
     };
     let message = take(&mut below, shown as u16 + 3);
-    let pill_at = (!fit.tiny && app.pill().is_some()).then(|| take(&mut below, if fit.flat { 1 } else { 3 }));
+    let pill_at = (!fit.flat && app.pill().is_some()).then(|| take(&mut below, 3));
     let top = if fit.header { 2 + air } else { 0 };
     // Whatever opens leaves the chat a few rows, so that what it is about can be seen.
     let room = (below.saturating_sub(top) as usize).saturating_sub(if fit.header { 3 } else { 0 });
@@ -135,7 +133,8 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     });
 
     // The last line of the chat keeps clear of whatever is under it.
-    below -= air.min(below.saturating_sub(top));
+    let clear = u16::from(fit.tall || fit.flat && fit.header);
+    below -= clear.min(below.saturating_sub(top));
     let chat = Rect { y: top, width: across.width - if fit.narrow { 0 } else { RAIL }, height: below.saturating_sub(top), ..across };
     if fit.header {
         header(buf, Rect { y: air, height: 1, ..across }, fit, app);
@@ -159,16 +158,23 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     if let (Some((at, extra)), Some(menu)) = (list, &app.menu) {
         menu_rows(buf, at, menu, extra, area.width < 60, app.born.elapsed(), &mut app.hits);
     }
-    if let Some(at) = pill_at {
+    let caret = composer(buf, message, fit, app, &rows, shown);
+    if let Some(at) = pill_at.or((fit.flat && message.height >= 4).then_some(message)) {
         pill_row(buf, at, fit, app);
     }
-    composer(buf, message, fit, app, &rows, shown)
+    caret
 }
 
 fn boxed(buf: &mut Buffer, at: Rect, colour: Color) {
     Clear.render(at, buf);
-    let style = Style::new().bg(theme::page());
-    Block::bordered().border_type(BorderType::Rounded).border_style(style.fg(colour)).style(style).render(at, buf);
+    buf.set_style(at, Style::new().bg(theme::page()));
+    edged(buf, at, colour);
+}
+
+/// The edge of a box, and nothing inside it.
+fn edged(buf: &mut Buffer, at: Rect, colour: Color) {
+    let style = Style::new().bg(theme::page()).fg(colour);
+    Block::bordered().border_type(BorderType::Rounded).border_style(style).render(at, buf);
 }
 
 fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, colour: Color) {
@@ -824,8 +830,13 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
     };
     let doing = pill::doing(&app.log, Some(app.snap()), app.retry.as_deref());
     let tick = (app.born.elapsed().as_millis() / SPIN_EVERY.as_millis()) as usize;
-    let around = if fit.flat { 0 } else { 2 * PAD as usize };
-    let face = pill::face(&state, &doing, tick, cost, (at.width as usize).saturating_sub(around));
+    // In the message's edge the words start where the message's do, with the mark before them.
+    let edge = if state.marked() { PAD + 1 } else { PAD + 3 };
+    let around = if fit.flat { edge + PAD + 1 } else { 2 * PAD };
+    let face = pill::face(&state, &doing, tick, cost, (at.width as usize).saturating_sub(around as usize));
+    if face.text.is_empty() {
+        return;
+    }
     let runs = face.runs();
     // What is going on has the colour of that work, and a light over it for as long as it
     // goes on. An ending gets one, once.
@@ -838,14 +849,18 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
     };
     let time = since.unwrap_or(app.born.elapsed());
     let wide = columns(&face.text) as u16;
-    let x = if fit.flat { at.x + if fit.narrow { 0 } else { PAD } } else { at.x + PAD };
-    let y = if fit.flat { at.y } else { at.y + 1 };
-    if !fit.flat {
-        let at = Rect { width: wide + 2 * PAD, ..at };
-        boxed(buf, at, face.border);
-        if let Some(light) = light {
-            orbit(buf, at, light, time);
-        }
+    let around = if fit.flat { at } else { Rect { width: wide + 2 * PAD, ..at } };
+    if fit.flat {
+        edged(buf, around, face.border);
+    } else {
+        boxed(buf, around, face.border);
+    }
+    if let Some(light) = light {
+        orbit(buf, around, light, time);
+    }
+    let (x, y) = if fit.flat { (at.x + edge, at.y) } else { (at.x + PAD, at.y + 1) };
+    if fit.flat {
+        buf.set_string(x - 1, y, " ".repeat(wide as usize + 2), Style::new());
     }
     put_runs(buf, x, y, &runs);
     if let Some(light) = light {
@@ -862,6 +877,8 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
 }
 
 // ---- the message
+
+const STOP: &str = "esc to stop";
 
 fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize, usize)], shown: usize) -> Option<Position> {
     if at.height < 4 {
@@ -888,7 +905,9 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     let mut used = columns_of(app, rows[first + shown - 1]);
     if app.draft.is_empty() {
         let said = "Ask anything. @ files, $ skills, / commands";
-        let said = if columns(said) + 2 > app.draft_width { "Ask anything" } else { said };
+        // How to stop what is running comes before what else can be typed.
+        let beside = if app.running() && !asking { columns(STOP) + 3 } else { 2 };
+        let said = if columns(said) + beside > app.draft_width { "Ask anything" } else { said };
         // What can be typed first is a shade nearer than what it does.
         let runs: Vec<Run> = said.chars().map(|c| (c.to_string(), Style::new().fg(if "@$/".contains(c) { theme::soft() } else { theme::gray() }))).collect();
         put_runs(buf, text, last, &runs);
@@ -913,9 +932,8 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     }
     app.hits.push((Rect { x: right - wide, y: last, width: wide, height: high }, Hit::Send));
     let end = right - wide - 2;
-    let hint = "esc to stop";
-    if app.running() && !asking && used + columns(hint) + 3 <= app.draft_width {
-        put(buf, end - columns(hint) as u16, last, hint, theme::gray());
+    if app.running() && !asking && used + columns(STOP) + 3 <= app.draft_width {
+        put(buf, end - columns(STOP) as u16, last, STOP, theme::gray());
     }
 
     // The line under it: who answers, how hard, and how full the window is.
@@ -1050,6 +1068,24 @@ mod tests {
     }
 
     /// Nothing to assert: a reply with one of everything in it, to be looked at.
+    #[test]
+    fn a_small_window_has_the_pill_in_the_edge_of_the_message_and_nothing_moves_for_it() {
+        for (w, h) in [(100, 22), (59, 34), (45, 16), (29, 20), (20, 6)] {
+            let mut app = working();
+            let row = |rows: &[String], what: &str| rows.iter().position(|r| r.contains(what)).unwrap_or_else(|| panic!("{w}x{h} {what} {rows:#?}"));
+            let rows = seen(&mut app, w, h);
+            let edge = row(&rows, "╭─ ⠋ Thinking ");
+            assert!(rows[edge].ends_with("─╮"), "{rows:#?}");
+            assert!(h < 14 || rows[edge - 1].trim_matches(['━', ' ']).is_empty(), "{rows:#?}");
+            feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+            assert_eq!(row(&seen(&mut app, w, h), "╭─── 1s"), edge);
+            app.after.as_mut().unwrap().pill = Pill::Failed("The provider did not answer in time".into());
+            assert_eq!(row(&seen(&mut app, w, h), "╭─── The"), edge);
+            app.after = None;
+            assert_eq!(row(&seen(&mut app, w, h), "╭──────"), edge);
+        }
+    }
+
     #[test]
     fn a_reply_with_one_of_everything() {
         let mut app = working();
@@ -1289,7 +1325,7 @@ mod tests {
         assert_eq!(chosen(&app), "max");
         // Too short for the bars beside the title and keys, the same list.
         let mut short = effort_picker();
-        let rows = seen(&mut short, 100, 12);
+        let rows = seen(&mut short, 100, 11);
         assert!(rows.iter().any(|r| r.contains("Choose an effort")), "{rows:#?}");
         assert!(rows.iter().all(|r| !r.contains("How hard should it think?") && !r.contains('█') && !r.contains('▁')), "{rows:#?}");
         // 53 columns is the narrowest that fits five 9-column sections and their gaps.
