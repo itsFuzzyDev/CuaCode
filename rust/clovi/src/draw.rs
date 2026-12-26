@@ -1693,17 +1693,71 @@ a \| b | long<br>one | 1
     /// The target is 8 ms a frame in a release build, which this is not.
     #[test]
     #[ignore = "a measurement: cargo test --release -p cuacode-clovi -- --ignored --nocapture"]
-    fn a_long_chat_is_drawn_in_time() {
-        let mut app = App::new(None);
-        for n in 0..500 {
-            feed(&mut app, "token", json!({ "state": "user", "token": format!("question {n}") }));
-            token(&mut app, "thinking", json!("some thought"));
-            call(&mut app, json!({ "action": "read", "path": "hello.sh" }), Some(json!({ "content": "x" })));
-            token(&mut app, "content", json!("An answer with **bold** and `code`, long enough to be wrapped once or twice. ".repeat(4)));
-        }
+    fn a_frame_is_drawn_in_time() {
+        const SAID: &str = "An answer with **bold** and `code`, long enough to be wrapped once or twice, and a [link](https://example.com/a) in it.\n\n- one thing\n- another `thing`\n\n```rs\nfn main() {}\n```\n\n";
         let mut term = Terminal::new(TestBackend::new(160, 50)).unwrap();
-        let from = Instant::now();
-        (0..50).for_each(|_| drop(term.draw(|f| draw(f, &mut app)).unwrap()));
-        println!("{} rows, {:?} a frame", app.log.rows.len(), from.elapsed() / 50);
+        let mut time = |about: String, app: &mut App, change: &dyn Fn(&mut App)| {
+            let mut took = Duration::ZERO;
+            for n in 0..21 {
+                change(app);
+                let from = Instant::now();
+                term.draw(|f| draw(f, app)).unwrap();
+                // The first lays out what is there, which happens once.
+                took += if n > 0 { from.elapsed() } else { Duration::ZERO };
+            }
+            println!("{about}: {:?} a frame", took / 20);
+        };
+        let round = |app: &mut App, n: usize| {
+            token(app, "thinking", json!(format!("I should look at file {n} first.")));
+            call(app, json!({ "action": "read", "path": format!("src/file{n}.rs") }), Some(json!({ "content": "x" })));
+            call(app, json!({ "command": format!("cargo test case_{n}") }), Some(json!({ "exit_code": 0, "output": "ok" })));
+        };
+        for turns in [200, 2000] {
+            let mut app = App::new(None);
+            for n in 0..turns {
+                feed(&mut app, "token", json!({ "state": "user", "token": format!("question {n}") }));
+                round(&mut app, n);
+                token(&mut app, "content", json!(SAID));
+                feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+            }
+            app.after = None;
+            time(format!("{turns} turns, still"), &mut app, &|_| {});
+            let row = app.log.rows.iter().position(|r| matches!(r, Row::Thinking { .. })).unwrap();
+            time(format!("{turns} turns, the first step opened or closed"), &mut app, &|app| if !app.open.remove(&row) { app.open.insert(row); });
+            time(format!("{turns} turns, all opened or closed"), &mut app, &|app| app.all = !app.all);
+        }
+        for rounds in [100, 1000] {
+            let mut app = App::new(None);
+            app.log.say("go", Vec::new());
+            for n in 0..rounds {
+                round(&mut app, n);
+                token(&mut app, "content", json!("Now the next one."));
+            }
+            time(format!("a turn of {rounds} rounds, writing"), &mut app, &|app| token(app, "content", json!(" word")));
+        }
+        for kb in [20, 100, 400] {
+            let mut app = App::new(None);
+            app.log.say("go", Vec::new());
+            token(&mut app, "content", json!(SAID.repeat(kb * 1024 / SAID.len())));
+            time(format!("an answer of {kb} KB, writing"), &mut app, &|app| token(app, "content", json!(" word")));
+        }
+        let mut app = App::new(None);
+        app.log.say("go", Vec::new());
+        token(&mut app, "content", json!(format!("```rs\n{}", "    let one = two(3); // so\n".repeat(700))));
+        time("a block of code of 20 KB, writing".into(), &mut app, &|app| token(app, "content", json!(" word")));
+
+        icons::load(&mut Vec::new()).unwrap();
+        let mut app = App::new(None);
+        app.cell = Some((16, 34));
+        let ask = |app: &mut App| feed(app, "token", json!({ "state": "user", "token": "a question" }));
+        (0..40).for_each(|_| ask(&mut app));
+        seen(&mut app, 160, 50);
+        app.strips.out.clear();
+        ask(&mut app);
+        for _ in 0..12 {
+            seen(&mut app, 160, 50);
+            std::thread::sleep(crate::app::FRAME);
+        }
+        println!("the rail, one more message: {} bytes", app.strips.out.len());
     }
 }

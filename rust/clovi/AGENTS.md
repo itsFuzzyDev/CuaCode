@@ -48,6 +48,8 @@ The mockups are written out in `docs/clovi-plan.md`.
 - `draw.rs` - one frame. A clickable thing records its place as it is drawn, in
   `Hit`, and the mouse looks there. There is no second copy of the layout.
 - `chat.rs`, `blocks.rs` - the turns as lines at a width.
+  A frame lays out only what changed since the last one. What a block is drawn from is in
+  `Made`, so anything new that changes how one looks goes in there, or it stays as it was.
 - `composer.rs` - the message: characters and chips, the caret, wrapping.
 - `menu.rs` - the lists, how they are ordered, and the settings.
 - `prose.rs` - what models write around markdown, made into the markdown `rust/term` draws.

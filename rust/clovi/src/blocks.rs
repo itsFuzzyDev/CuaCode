@@ -2,7 +2,7 @@
 //! its own, and tables.
 
 use cuacode::code::{Fence, Tone};
-use cuacode_term::markdown::{fence_info, inline, rule_cell};
+use cuacode_term::markdown::{fence_info, inline, quote, rule_cell};
 use cuacode_term::text::{Link, Run, runs_width, untabbed, wrap_runs};
 use ratatui::style::{Modifier, Style};
 
@@ -74,6 +74,57 @@ pub fn pieces(text: &str) -> Vec<Piece> {
     }
     close(&mut prose, &mut out);
     out
+}
+
+/// How much of a text that is still being written is drawn the same whatever comes after
+/// it: all before the last whole line that starts something of its own. `None` when there
+/// is no such line yet.
+pub fn sure(text: &str) -> Option<usize> {
+    let whole = text.rfind('\n')? + 1;
+    let (mut at, mut found, mut fenced, mut before) = (0, None, false, "");
+    // The last line with something on it, and whether anything before this one is drawn.
+    let (mut words, mut drawn) = ("", false);
+    // Whether a list may still be going on, which neither code nor a table ends.
+    let mut listed = false;
+    // Whether a line of nothing but spaces came since, which is not always drawn.
+    let mut spaces = false;
+    for line in text[..whole].split_inclusive('\n') {
+        let said = &line[..line.len() - 1];
+        let fence = fence_info(said.trim_start()).is_some();
+        // Not what goes on with the list, the table or the quote above it, nor what could
+        // be the underline of a heading or a divider.
+        let own = said.starts_with(|c: char| !c.is_whitespace())
+            && (fence || said.contains(char::is_alphanumeric))
+            && !(listed && (fence || said.contains('|')))
+            && !(said.contains('|') && before.contains('|'))
+            && !(said.starts_with('>') && before.trim_start().starts_with('>'))
+            // A line that can turn out to be nothing stays with the words on both sides of it.
+            && !said.starts_with('<')
+            && !words.contains('<')
+            && !silent(words)
+            && !silent(said)
+            && !spaces;
+        if own && !fenced && drawn {
+            found = Some(at);
+        }
+        spaces = said.trim().is_empty() && (spaces || !said.is_empty());
+        if !said.trim().is_empty() {
+            words = said;
+            drawn |= !silent(said);
+        }
+        let trimmed = said.trim_start();
+        if !fenced && !fence && !trimmed.is_empty() && (trimmed.len() == said.len() || prose::item(trimmed)) {
+            listed = prose::item(trimmed) || (listed && said.contains('|'));
+        }
+        fenced ^= fence;
+        (before, at) = (said, at + line.len());
+    }
+    found
+}
+
+/// A line that is never drawn: where a link goes, or the fence of code in a quote.
+fn silent(line: &str) -> bool {
+    prose::definition(line).is_some() || quote(line.trim()).is_some_and(|(_, inside)| fence_info(inside).is_some())
 }
 
 fn cells(line: &str) -> Vec<String> {

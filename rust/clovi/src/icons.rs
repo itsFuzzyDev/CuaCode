@@ -14,7 +14,11 @@ use ratatui::style::{Color, Style};
 
 use crate::theme;
 
+#[cfg(not(test))]
 static ON: OnceLock<()> = OnceLock::new();
+// Tests run beside each other, and one that loads the pictures is not to change the rest.
+#[cfg(test)]
+thread_local!(static ON: OnceLock<()> = const { OnceLock::new() });
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Icon(u8);
@@ -38,7 +42,7 @@ const PLACE: [char; 5] = ['\u{305}', '\u{30d}', '\u{30e}', '\u{310}', '\u{312}']
 
 /// The picture by this name, on a terminal that shows them.
 pub fn named(name: &str) -> Option<Icon> {
-    ON.get()?;
+    on().then_some(())?;
     let name = if name.eq_ignore_ascii_case("google") { "gemini" } else { name };
     ALL.iter().position(|(n, _)| n.eq_ignore_ascii_case(name)).map(|n| Icon(n as u8))
 }
@@ -63,13 +67,19 @@ pub fn load(out: &mut impl Write) -> io::Result<()> {
         let (wide, high) = if n < 4 && *name != "file" { BUTTON } else { SMALL };
         send(out, id(n), (wide, high), "f=100", png)?;
     }
+    #[cfg(not(test))]
     let _ = ON.set(());
+    #[cfg(test)]
+    let _ = ON.with(|on| on.set(()));
     out.flush()
 }
 
 /// Whether there are pictures here.
 pub fn on() -> bool {
-    ON.get().is_some()
+    #[cfg(not(test))]
+    return ON.get().is_some();
+    #[cfg(test)]
+    ON.with(|on| on.get().is_some())
 }
 
 fn send(out: &mut impl Write, id: u32, (wide, high): (u16, u16), kind: &str, bytes: &[u8]) -> io::Result<()> {
@@ -122,7 +132,8 @@ impl Strips {
         let n = STRIPS.0 + 2 * row + usize::from(*other);
         if new {
             let (wide, high) = (5 * cell.0, cell.1);
-            send(&mut self.out, id(n), (5, 1), &format!("f=24,s={wide},v={high}"), &strip(wide, high, &lines)).ok();
+            let packed = miniz_oxide::deflate::compress_to_vec_zlib(&strip(wide, high, &lines), 1);
+            send(&mut self.out, id(n), (5, 1), &format!("f=24,o=z,s={wide},v={high}"), &packed).ok();
         }
         place(buf, x, y, id(n), (5, 1));
     }
@@ -150,7 +161,7 @@ fn strip(wide: u16, high: u16, lines: &[Line]) -> Vec<u8> {
 
 /// Take them back, on the way out.
 pub fn unload(out: &mut impl Write) {
-    if ON.get().is_some() {
+    if on() {
         for n in (0..ALL.len()).chain(STRIPS.0..STRIPS.0 + STRIPS.1) {
             let _ = write!(out, "\u{1b}_Gq=2,a=d,d=I,i={}\u{1b}\\", id(n));
         }
@@ -193,7 +204,7 @@ pub enum Copy {
 
 /// The columns a copy button takes, which where there are no pictures is a word.
 pub fn copy_width() -> u16 {
-    if ON.get().is_some() { SMALL.0 } else { 6 }
+    if on() { SMALL.0 } else { 6 }
 }
 
 pub fn copy(buf: &mut Buffer, x: u16, y: u16, state: Copy) {
@@ -250,6 +261,10 @@ mod tests {
         };
         let (first, second, third) = (put(48), put(48), put(64));
         assert!(first.1 > 0 && second == (first.0, 0) && third.1 > 0 && third.0 != first.0);
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 1);
+        assert_eq!(miniz_oxide::inflate::decompress_to_vec_zlib(&packed).unwrap(), bytes);
+        // Eight thousand bytes of pixels, and a rail is many of these many times a second.
+        assert!(third.1 < 600, "{}", third.1);
     }
 
     #[test]

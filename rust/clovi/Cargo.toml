@@ -15,5 +15,7 @@ crossterm = "0.29.0"
 ratatui = "0.30.2"
 # The time of day where the person is. Everything else here links it already.
 libc = "0.2"
+# The rail is sent as pictures, which are mostly one colour.
+miniz_oxide = "0.8"
 serde_json = "1"
 unicode-width = "0.2"

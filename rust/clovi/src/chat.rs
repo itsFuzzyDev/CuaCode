@@ -5,6 +5,7 @@
 //! a line is kept beside it, so there is no second idea of where anything was drawn.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use cuacode::steps::{self, Block, JOIN, Kind, Step, Tone, Turn};
 use cuacode::transcript::{Outcome, Row, Transcript};
@@ -85,23 +86,82 @@ pub struct Chat {
     pub dated: Option<i64>,
     /// The columns to the left of all text. A mark hangs in the last two of them.
     margin: usize,
+    /// What all of it was laid out for. Another width is another chat.
     kept: Kept,
+    turns: Vec<Laid>,
+    growing: Option<Growing>,
 }
 
-/// The part of the chat that cannot change any more, so that a frame lays out only what
-/// can: how much of each list it is, the row after it, and what it was laid out for.
 #[derive(Default)]
 struct Kept {
-    lines: usize,
-    links: usize,
-    copies: usize,
-    asks: usize,
-    row: usize,
     width: usize,
     tight: bool,
     all: bool,
     open: HashSet<usize>,
     chips: usize,
+}
+
+/// How much of each list there is at some point of the chat.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct At {
+    lines: usize,
+    links: usize,
+    copies: usize,
+    asks: usize,
+}
+
+impl At {
+    /// The same point, once what was at `from` is at `to`.
+    fn moved(self, from: At, to: At) -> At {
+        At {
+            lines: self.lines + to.lines - from.lines,
+            links: self.links + to.links - from.links,
+            copies: self.copies + to.copies - from.copies,
+            asks: self.asks + to.asks - from.asks,
+        }
+    }
+}
+
+/// A turn as it was laid out: where it starts and what each part of it was made from, so
+/// that the next frame begins at the first part that is made from something else.
+struct Laid {
+    from: usize,
+    user: Option<usize>,
+    /// Whether the message was open, which a long one can be.
+    asked: bool,
+    start: At,
+    /// Where the message ends and the first block starts.
+    head: At,
+    blocks: Vec<(Made, At)>,
+    /// The live thought and the ending.
+    last: (Option<String>, Option<String>),
+}
+
+/// Everything a block is drawn from. Rows are only ever added and a result comes once, so
+/// besides the block itself that is how long its text is and what is open in it.
+#[derive(PartialEq, Debug)]
+struct Made {
+    block: Block,
+    text: usize,
+    open: bool,
+    thoughts: Vec<usize>,
+    live: bool,
+    glow: bool,
+    /// For what the runtime told the model: whether the next block goes on the same line.
+    joins: bool,
+}
+
+/// The answer that is being written, as far as nothing that is still to come can change
+/// how it is drawn.
+struct Growing {
+    row: usize,
+    refs: Refs,
+    start: At,
+    /// How much of the text that is, and the end of it here.
+    text: usize,
+    at: At,
+    /// Whether it ends in prose, which the blank lines after it are then part of.
+    prose: bool,
 }
 
 /// What is open, and what else the chat needs besides the conversation.
@@ -130,6 +190,8 @@ impl Look<'_> {
 
 /// A message longer than this shows its head until it is opened.
 const LONG: usize = 12;
+/// More things than this opened or closed at once, and the chat is laid out whole.
+const MANY: usize = 16;
 
 impl Chat {
     pub fn build(log: &Transcript, look: &Look, width: usize) -> Chat {
@@ -141,93 +203,207 @@ impl Chat {
     /// Lay out what has changed since the last time, or all of it when it would all look
     /// different. A different conversation needs a new `Chat`.
     pub fn update(&mut self, log: &Transcript, look: &Look, width: usize) {
-        let (open, chips) = (look.open.cloned().unwrap_or_default(), look.chips.map_or(0, HashSet::len));
+        let none = HashSet::new();
+        let (open, chips) = (look.open.unwrap_or(&none), look.chips.map_or(0, HashSet::len));
         let kept = &self.kept;
         let older = self.dated.is_some_and(|at| at <= look.now);
-        if older || (kept.width, kept.tight, kept.all, kept.chips) != (width, look.tight, look.all, chips) || kept.open != open {
-            self.dated = None;
-            self.kept = Kept { width, tight: look.tight, all: look.all, open, chips, ..Kept::default() };
-        }
+        let changed: Vec<usize> = kept.open.symmetric_difference(open).copied().collect();
+        let other = (kept.width, kept.tight, kept.all, kept.chips) != (width, look.tight, look.all, chips);
         self.margin = if look.tight { 2 } else { 4 };
-        self.lines.truncate(self.kept.lines);
-        self.links.truncate(self.kept.links);
-        self.copies.truncate(self.kept.copies);
-        self.asks.truncate(self.kept.asks);
-        let turns = steps::turns_from(log, self.kept.row);
-        // The last two are laid out every time: the newest is being written, and a message
-        // typed into the one before it can turn out to be the start of the newest.
+        // The last two turns are looked at every time: the newest is being written, and a
+        // message typed into the one before it can turn out to be the start of the newest.
         let settled = log.spans().len().checked_sub(2).map_or(0, |at| log.spans()[at].from);
-        let last = turns.len().saturating_sub(1);
-        for (n, turn) in turns.iter().enumerate() {
-            if turn.from <= settled {
-                (self.kept.lines, self.kept.links, self.kept.asks) = (self.lines.len(), self.links.len(), self.asks.len());
-                self.kept.copies = self.copies.len();
-                self.kept.row = turn.from;
-            }
-            let live = n == last && log.running().is_some();
-            self.turn(log, look, turn, live, n == last && look.hold_end, width);
+        let mut first = self.turns.iter().rposition(|t| t.from <= settled).unwrap_or(0);
+        if older || other || changed.len() > MANY {
+            self.back_to(At::default());
+            self.turns.clear();
+            (self.dated, self.growing, first) = (None, None, 0);
+            self.kept = Kept { width, tight: look.tight, all: look.all, open: open.clone(), chips };
+        } else if !changed.is_empty() {
+            let mut turns: Vec<usize> = changed.iter().filter_map(|&key| self.turn_of(key.min(thought_key(key)))).filter(|&n| n < first).collect();
+            turns.sort_unstable();
+            turns.dedup();
+            turns.into_iter().for_each(|n| self.again(log, look, n, width));
+            self.kept.open.clone_from(open);
+        }
+        let turns = steps::turns_from(log, self.turns.get(first).map_or(0, |t| t.from));
+        let end = first + turns.len();
+        for (n, turn) in (first..).zip(turns) {
+            let newest = n + 1 == end;
+            self.turn(log, look, turn, n, newest && log.running().is_some(), newest && look.hold_end, width);
+        }
+        if let Some(gone) = self.turns.get(end).map(|t| t.start) {
+            self.back_to(gone);
+            self.turns.truncate(end);
         }
     }
 
-    fn turn(&mut self, log: &Transcript, look: &Look, turn: &Turn, live: bool, hold: bool, width: usize) {
-        if let Some(row) = turn.user {
-            self.user(log, look, row, width);
-        }
-        let mut told: Vec<usize> = Vec::new();
-        for (n, block) in turn.blocks.iter().enumerate() {
-            // What the runtime told the model, all of it on one line.
-            if let Some(row) = for_the_model(log, block) {
-                told.push(row);
-                if !turn.blocks.get(n + 1).is_some_and(|next| for_the_model(log, next).is_some()) {
-                    self.told(log, look, &std::mem::take(&mut told), width);
-                }
-                continue;
+    fn here(&self) -> At {
+        At { lines: self.lines.len(), links: self.links.len(), copies: self.copies.len(), asks: self.asks.len() }
+    }
+
+    fn back_to(&mut self, at: At) {
+        self.lines.truncate(at.lines);
+        self.links.truncate(at.links);
+        self.copies.truncate(at.copies);
+        self.asks.truncate(at.asks);
+    }
+
+    /// The turn a row is drawn in. A message can be drawn in the turn after its own.
+    fn turn_of(&self, row: usize) -> Option<usize> {
+        self.turns.iter().position(|t| t.user == Some(row)).or_else(|| self.turns.partition_point(|t| t.from <= row).checked_sub(1))
+    }
+
+    /// Lay out one turn that is over again, and move what is under it to where that ends.
+    fn again(&mut self, log: &Transcript, look: &Look, n: usize, width: usize) {
+        let Some(turn) = steps::turns_from(log, self.turns[n].from).into_iter().next() else { return };
+        let was = self.turns[n + 1].start;
+        let mut lines = self.lines.split_off(was.lines);
+        let links = self.links.split_off(was.links);
+        let copies = self.copies.split_off(was.copies);
+        let asks = self.asks.split_off(was.asks);
+        let under = self.turns.split_off(n + 1);
+        self.back_to(self.turns[n].start);
+        self.turns.truncate(n);
+        self.turn(log, look, turn, n, false, false, width);
+
+        // The blank line between the two is the next one's, unless this one ends in one.
+        let end = self.here();
+        let air = |line: Option<&Drawn>| line.is_some_and(|l| l.line.width() == 0 && l.ground.is_none());
+        let (mut from, mut to) = (was, end);
+        match (air(self.lines.last()), air(lines.first())) {
+            (true, true) => {
+                lines.remove(0);
+                from.lines += 1;
             }
-            // Work sits right under the words that announced it, and close together: a run
-            // of it is one thing to read. Words get air.
-            let work = matches!(block, Block::Steps(_) | Block::Call(_) | Block::Edits(_));
-            let after_user = n == 0 || matches!(turn.blocks[n - 1], Block::Said(_) | Block::Other(_));
-            if !work || after_user {
+            (false, false) => {
                 self.gap();
+                to.lines = self.lines.len();
             }
-            let at = self.lines.len();
-            match block {
-                Block::Text(row) => self.reply(log, *row, width),
-                Block::Said(row) => self.user(log, look, *row, width),
-                Block::Steps(steps) => self.steps(log, look, steps, width),
-                Block::Call(step) => self.call(log, step, width),
-                Block::Edits(steps) => self.edits(log, look, steps, width),
-                Block::Other(row) => self.other(log, look, *row, live, width),
-            }
-            // The newest work, for as long as nothing has been said after it.
-            if live && look.thought.is_empty() && n + 1 == turn.blocks.len() && let Block::Steps(steps) = block {
-                self.lines[at].glow = Some(theme::work(steps::mostly(steps)));
-            }
+            (false, true) => lines[0].row = self.lines.last().map_or(0, |l| l.row),
+            (true, false) => {}
         }
-        if live && !look.thought.is_empty() {
-            if turn.blocks.is_empty() {
+        let line = |at: usize| at + to.lines - from.lines;
+        self.lines.extend(lines);
+        self.links.extend(links.into_iter().map(|l| Link { line: line(l.line), ..l }));
+        self.copies.extend(copies.into_iter().map(|c| Whole { line: line(c.line), ..c }));
+        self.asks.extend(asks.into_iter().map(|(row, at)| (row, line(at))));
+        self.turns.extend(under.into_iter().map(|mut t| {
+            t.start = if t.start == was { end } else { t.start.moved(from, to) };
+            // Nothing was between the start and the message of a turn that has none.
+            t.head = if t.head == was { end } else { t.head.moved(from, to) };
+            t.blocks.iter_mut().for_each(|(_, at)| *at = at.moved(from, to));
+            t
+        }));
+        self.growing.iter_mut().for_each(|g| g.at = g.at.moved(from, to));
+    }
+
+    /// Lay out the `n`th turn, from the first part of it that is not as it was.
+    #[allow(clippy::too_many_arguments)]
+    fn turn(&mut self, log: &Transcript, look: &Look, turn: Turn, n: usize, live: bool, hold: bool, width: usize) {
+        let asked = turn.user.is_some_and(|row| look.is_open(row));
+        let thought = (live && !look.thought.is_empty()).then(|| look.thought.to_string());
+        let ending = self.ending(&turn, look, width).filter(|_| !hold);
+        let made = made(log, look, turn.blocks, live);
+        let last = (thought, ending);
+        let old = self.turns.get_mut(n).filter(|t| (t.from, t.user, t.asked) == (turn.from, turn.user, asked));
+        if old.as_ref().is_some_and(|t| t.last == last && t.blocks.iter().map(|(made, _)| made).eq(&made)) {
+            return;
+        }
+        let (start, head, mut blocks) = if let Some(t) = old {
+            (t.start, t.head, std::mem::take(&mut t.blocks))
+        } else {
+            let start = self.turns.get(n).map_or(self.here(), |t| t.start);
+            self.back_to(start);
+            if let Some(row) = turn.user {
+                self.user(log, look, row, width);
+            }
+            (start, self.here(), Vec::new())
+        };
+        self.turns.truncate(n);
+
+        let mut same = blocks.iter().zip(&made).take_while(|((was, _), now)| was == *now).count();
+        // A line for several of them is started from its first.
+        while same > 0 && made[same - 1].joins {
+            same -= 1;
+        }
+        // There can be more of the answer that was being written, and most of it stays.
+        let text = |made: Option<&Made>| made.map(|m| &m.block).filter(|b| matches!(b, Block::Text(_))).cloned();
+        let goes_on = text(made.get(same)).filter(|now| text(blocks.get(same).map(|(made, _)| made)).as_ref() == Some(now));
+        self.growing = self.growing.take().filter(|g| goes_on == Some(Block::Text(g.row)));
+        blocks.truncate(same);
+        self.back_to(self.growing.as_ref().map(|g| g.at).or(blocks.last().map(|&(_, at)| at)).unwrap_or(head));
+
+        let (mut told, bare) = (Vec::new(), made.is_empty());
+        for part in made.into_iter().skip(same) {
+            self.block(log, look, &part, blocks.last().map(|(made, _)| &made.block), &mut told, width);
+            let end = self.here();
+            blocks.push((part, end));
+        }
+        if let Some(thought) = &last.0 {
+            if bare {
                 self.gap();
             }
             let row = log.open_row().unwrap_or(log.rows.len());
-            self.one(row, None, vec![(look.thought.to_string(), fg(theme::faint()))], width);
+            self.one(row, None, vec![(thought.clone(), fg(theme::faint()))], width);
             self.lines.last_mut().into_iter().for_each(|l| l.glow = Some(theme::work(Kind::Think)));
         }
-        if let Some(said) = steps::end_line(turn).filter(|_| !hold) {
+        if let Some(said) = &last.1 {
             self.gap();
             // Under the last row it had, so a place in the chat is still counted in order.
             let row = self.lines.last().map_or(0, |l| l.row);
-            // When that was. The figures make room for it, from the right.
-            let time = turn.end.and_then(|end| end.at).and_then(|at| when::said(at, look.now)).map(|(time, until)| {
-                self.dated = self.dated.into_iter().chain(until).min();
-                time
-            });
-            let mut parts: Vec<&str> = said.split(JOIN).collect();
-            let whole = |parts: &[&str]| parts.iter().copied().chain(time.as_deref()).collect::<Vec<_>>().join(JOIN);
-            while parts.len() > 1 && columns(&whole(&parts)) + self.margin > width {
-                parts.pop();
-            }
-            self.one(row, None, dotted(&whole(&parts), theme::gray()), width);
+            self.one(row, None, dotted(said, theme::gray()), width);
         }
+        self.turns.push(Laid { from: turn.from, user: turn.user, asked, start, head, blocks, last });
+    }
+
+    /// One block, under the one before it.
+    fn block(&mut self, log: &Transcript, look: &Look, made: &Made, before: Option<&Block>, told: &mut Vec<usize>, width: usize) {
+        // What the runtime told the model, all of it on one line.
+        if let Some(row) = for_the_model(log, &made.block) {
+            told.push(row);
+            if !made.joins {
+                self.told(log, look, &std::mem::take(told), width);
+            }
+            return;
+        }
+        if let Some(growing) = self.growing.take() {
+            return self.reply(log, growing.row, Some(growing), width);
+        }
+        // Work sits right under the words that announced it, and close together: a run
+        // of it is one thing to read. Words get air.
+        let work = matches!(made.block, Block::Steps(_) | Block::Call(_) | Block::Edits(_));
+        if !work || before.is_none_or(|b| matches!(b, Block::Said(_) | Block::Other(_))) {
+            self.gap();
+        }
+        let at = self.lines.len();
+        match &made.block {
+            Block::Text(row) => self.reply(log, *row, None, width),
+            Block::Said(row) => self.user(log, look, *row, width),
+            Block::Steps(steps) => self.steps(log, look, steps, width),
+            Block::Call(step) => self.call(log, step, width),
+            Block::Edits(steps) => self.edits(log, look, steps, width),
+            Block::Other(row) => self.other(log, look, *row, made.live, width),
+        }
+        // The newest work, for as long as nothing has been said after it.
+        if made.glow && let Block::Steps(steps) = &made.block {
+            self.lines[at].glow = Some(theme::work(steps::mostly(steps)));
+        }
+    }
+
+    /// How a turn ended and when. The figures make room for the time, from the right.
+    fn ending(&mut self, turn: &Turn, look: &Look, width: usize) -> Option<String> {
+        let said = steps::end_line(turn)?;
+        let time = turn.end.and_then(|end| end.at).and_then(|at| when::said(at, look.now)).map(|(time, until)| {
+            self.dated = self.dated.into_iter().chain(until).min();
+            time
+        });
+        let mut parts: Vec<&str> = said.split(JOIN).collect();
+        let whole = |parts: &[&str]| parts.iter().copied().chain(time.as_deref()).collect::<Vec<_>>().join(JOIN);
+        while parts.len() > 1 && columns(&whole(&parts)) + self.margin > width {
+            parts.pop();
+        }
+        Some(whole(&parts))
     }
 
     fn user(&mut self, log: &Transcript, look: &Look, row: usize, width: usize) {
@@ -265,14 +441,61 @@ impl Chat {
         self.ground(start - 1, theme::raised(), (0, (wide + self.margin - 2).min(width)), "");
     }
 
-    fn reply(&mut self, log: &Transcript, row: usize, width: usize) {
+    /// An answer. One that is still being written goes on from where it was last certain.
+    fn reply(&mut self, log: &Transcript, row: usize, growing: Option<Growing>, width: usize) {
         let Row::Content { text, .. } = &log.rows[row] else { return };
-        let (margin, start) = (self.margin, self.lines.len());
-        let room = width.saturating_sub(margin);
         let refs = prose::refs(text);
-        for piece in blocks::pieces(text) {
+        let start = growing.as_ref().map_or(self.here(), |g| g.start);
+        // An address that arrives late changes the words that were waiting for it.
+        let mut growing = growing.filter(|g| g.refs == refs);
+        let fresh = growing.is_none();
+        if fresh {
+            self.back_to(start);
+        }
+        let (mut from, mut prose) = growing.as_ref().map_or((0, false), |g| (g.text, g.prose));
+        if log.open_row() == Some(row) && let Some(sure) = blocks::sure(&text[from..]) {
+            prose = self.pieces(row, text, from..from + sure, &refs, prose, width);
+            from += sure;
+            growing = Some(Growing { row, refs: refs.clone(), start, text: from, at: self.here(), prose });
+        }
+        self.pieces(row, text, from..text.len(), &refs, prose, width);
+        let start = start.lines;
+        while self.lines.len() > start + 1 && self.lines.last().is_some_and(|l| l.line.width() == 0 && l.ground.is_none()) {
+            self.lines.pop();
+        }
+        // The mark in front of it all is on what is kept, so there has to be a line of that.
+        self.growing = growing.filter(|g| log.open_row() == Some(row) && (start + 1..=self.lines.len()).contains(&g.at.lines));
+        if !fresh {
+            return;
+        }
+        // On the first line with words on it, which in a block of code is not its first.
+        let at = start + usize::from(self.lines.get(start).is_some_and(|l| l.ground.is_some()));
+        if let Some(line) = self.lines.get_mut(at) {
+            let margin = self.margin;
+            let lead = line.lead.max(margin);
+            let mut spans = vec![Span::raw(" ".repeat(margin - 2)), Span::styled("●", fg(theme::bright())), Span::raw(" ".repeat(lead - margin + 1))];
+            // The lead is always a span of its own, and the first.
+            spans.extend(line.line.spans.drain(..).skip(1));
+            line.line.spans = spans;
+        }
+    }
+
+    /// Lay out part of an answer. `prose` is whether what is above it ends in prose, and
+    /// what comes back is whether this does.
+    fn pieces(&mut self, row: usize, text: &str, part: Range<usize>, refs: &Refs, mut prose: bool, width: usize) -> bool {
+        let (margin, room) = (self.margin, width.saturating_sub(self.margin));
+        // Blank lines between two stretches of prose are drawn, and any others are not.
+        let above = &text[..part.start];
+        let blank = (above.len() - above.trim_end_matches('\n').len()).saturating_sub(1);
+        for (n, piece) in blocks::pieces(&text[part]).into_iter().enumerate() {
             match piece {
-                Piece::Prose(said) => self.prose(row, &said, &refs, width),
+                Piece::Prose(said) => {
+                    if prose && n == 0 && blank > 0 {
+                        self.prose(row, &"\n".repeat(blank), refs, width);
+                    }
+                    self.prose(row, &said, refs, width);
+                    prose = true;
+                }
                 Piece::Code(lang, code) => {
                     self.blank(row);
                     let from = self.lines.len();
@@ -284,15 +507,17 @@ impl Chat {
                     }
                     self.blank(row);
                     self.ground(from - 1, theme::sunken(), (margin, width), &lang);
+                    prose = false;
                 }
                 Piece::Table(rows) => {
                     let button = icons::copy_width() as usize + 1;
-                    let Some((lines, links)) = blocks::table(&rows, room.saturating_sub(button), &refs) else {
-                        self.prose(row, &rows.join("\n"), &refs, width);
+                    let Some((lines, links)) = blocks::table(&rows, room.saturating_sub(button), refs) else {
+                        self.prose(row, &rows.join("\n"), refs, width);
+                        prose = false;
                         continue;
                     };
                     // A block of code already ends in air.
-                    if self.lines.len() > start && self.lines.last().is_some_and(|l| l.ground.is_none()) {
+                    if self.lines.last().is_some_and(|l| l.row == row && l.ground.is_none()) {
                         self.gap();
                     }
                     let at = self.lines.len();
@@ -304,21 +529,11 @@ impl Chat {
                         self.line(row, None, margin, runs);
                     }
                     self.gap();
+                    prose = false;
                 }
             }
         }
-        while self.lines.len() > start + 1 && self.lines.last().is_some_and(|l| l.line.width() == 0 && l.ground.is_none()) {
-            self.lines.pop();
-        }
-        // On the first line with words on it, which in a block of code is not its first.
-        let at = start + usize::from(self.lines.get(start).is_some_and(|l| l.ground.is_some()));
-        if let Some(line) = self.lines.get_mut(at) {
-            let lead = line.lead.max(margin);
-            let mut spans = vec![Span::raw(" ".repeat(margin - 2)), Span::styled("●", fg(theme::bright())), Span::raw(" ".repeat(lead - margin + 1))];
-            // The lead is always a span of its own, and the first.
-            spans.extend(line.line.spans.drain(..).skip(1));
-            line.line.spans = spans;
-        }
+        prose
     }
 
     fn prose(&mut self, row: usize, said: &str, refs: &Refs, width: usize) {
@@ -571,6 +786,31 @@ impl Chat {
     }
 }
 
+/// The blocks of a turn with all that each of them is drawn from.
+fn made(log: &Transcript, look: &Look, blocks: Vec<Block>, live: bool) -> Vec<Made> {
+    let told: Vec<bool> = blocks.iter().map(|b| for_the_model(log, b).is_some()).collect();
+    let count = blocks.len();
+    // A line for several is opened by the first of them.
+    let mut leads = 0;
+    blocks.into_iter().enumerate().map(|(n, block)| {
+        let joins = told[n] && told.get(n + 1) == Some(&true);
+        let thought = |s: &Step| (s.kind == Kind::Think && look.open.is_some_and(|open| open.contains(&thought_key(s.row)))).then_some(s.row);
+        let (row, text, thoughts) = match &block {
+            Block::Text(row) => (*row, if let Row::Content { text, .. } = &log.rows[*row] { text.len() } else { 0 }, Vec::new()),
+            Block::Steps(steps) | Block::Edits(steps) => (steps[0].row, 0, steps.iter().filter_map(thought).collect()),
+            Block::Call(step) => (step.row, 0, Vec::new()),
+            Block::Said(row) | Block::Other(row) => (*row, 0, Vec::new()),
+        };
+        if !told[n] || n == 0 || !told[n - 1] {
+            leads = row;
+        }
+        let glow = live && look.thought.is_empty() && n + 1 == count && matches!(block, Block::Steps(_));
+        // Only what the runtime says reads differently while the turn runs.
+        let live = live && matches!(block, Block::Other(_));
+        Made { block, text, open: look.is_open(leads), thoughts, live, glow, joins }
+    }).collect()
+}
+
 /// The row of a notice the model reads and a person is only told of.
 fn for_the_model(log: &Transcript, block: &Block) -> Option<usize> {
     let Block::Other(row) = block else { return None };
@@ -762,9 +1002,111 @@ mod tests {
             chat.update(&log, &look, 83);
         }
         let all = Chat::build(&log, &look, 83);
-        assert!(chat.kept.row > 0);
+        assert!(chat.turns.len() > 5);
         assert_eq!((chat.lines.len(), &chat.asks), (all.lines.len(), &all.asks));
         assert!(chat.lines.iter().zip(&all.lines).all(|(a, b)| a.line == b.line && a.row == b.row));
+    }
+
+    /// All there is to see and to press, for two chats to be compared by.
+    fn whole(chat: &Chat) -> Vec<String> {
+        let line = |l: &Drawn| {
+            let ground = l.ground.as_ref().map(|g| (match g.part { Part::Top => 0, Part::Middle => 1, Part::Bottom => 2 }, g.colour, g.from, g.to, g.tag.clone()));
+            format!("{:?}", (&l.line, l.row, l.press, l.lead, l.joined, ground, l.glow))
+        };
+        let links = chat.links.iter().map(|l| format!("{:?}", (l.line, l.col, l.width, &l.url)));
+        let copies = chat.copies.iter().map(|c| format!("{:?}", (c.line, c.right, &c.text)));
+        chat.lines.iter().map(line).chain(links).chain(copies).chain([format!("{:?}", chat.asks)]).collect()
+    }
+
+    fn same(chat: &Chat, log: &Transcript, look: &Look, width: usize, about: &str) {
+        let (now, new) = (whole(chat), whole(&Chat::build(log, look, width)));
+        let at = now.iter().zip(&new).position(|(a, b)| a != b).unwrap_or(now.len().min(new.len()));
+        assert!(now == new, "{about}\nat {at} of {} and {}\nkept {:?}\nnew  {:?}", now.len(), new.len(), now.get(at), new.get(at));
+    }
+
+    /// Numbers that are the same on every run.
+    fn dice(mut seed: u64) -> impl FnMut(usize) -> usize {
+        move |most| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % most
+        }
+    }
+
+    #[test]
+    fn an_answer_laid_out_as_it_is_written_is_the_answer_laid_out_at_once() {
+        const LINES: &[&str] = &[
+            "", "", "", "", "Some words that go on for long enough to be wrapped at this width.", "More `code` and **bold** words.", "# Title", "- one", "  - two, set in",
+            "1. first", "2) second", "    set in by four", "```rs", "```", "~~~", "let a = 1; // so", "| a | b |", "|---|--:|", "| 1 | 2 |", "a | b", "> quoted", "> ```", "> - item",
+            "---", "===", "***", "--", "  ", "[x]: https://example.com/x", "See [x] and [this][x].", "https://example.com/a.", "<br>", "<div>", "</div>", "- [ ] todo", "\tset in by a tab", "&lt;b&gt;", "[^1]: note",
+        ];
+        // Another test may do this meanwhile, and the colours are then others.
+        theme::install(false);
+        let look = Look::default();
+        for seed in 0..300 {
+            let mut dice = dice(seed);
+            let text = (0..4 + dice(22)).map(|_| LINES[dice(LINES.len())]).collect::<Vec<_>>().join("\n");
+            let say = |log: &mut Transcript, state: &str, said: &str| {
+                let part = serde_json::json!({ "type": "token", "id": "a", "data": { "state": state, "status": "running", "token": said } });
+                log.apply(&wire::parse(&part.to_string()).unwrap());
+            };
+            let (mut log, mut chat) = (Transcript::default(), Chat::default());
+            log.say("go", Vec::new());
+            let mut rest = text.as_str();
+            while !rest.is_empty() {
+                let (now, then) = rest.split_at((1 + dice(24)).min(rest.len()));
+                rest = then;
+                say(&mut log, "content", now);
+                chat.update(&log, &look, 40);
+                // The same words as an answer nothing more is added to, which is laid out whole.
+                let (said, mut whole) = (&text[..text.len() - rest.len()], Transcript::default());
+                whole.say("go", Vec::new());
+                say(&mut whole, "content", said);
+                say(&mut whole, "tool_calls", "");
+                same(&chat, &whole, &look, 40, &format!("seed {seed}, after {said:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_chat_with_things_opened_and_closed_is_the_chat_laid_out_with_them_open() {
+        // Another test may do this meanwhile, and the colours are then others.
+        theme::install(false);
+        for seed in 0..2 {
+            let mut log = Transcript::default();
+            let mut chat = Chat::default();
+            let mut open: HashSet<usize> = HashSet::new();
+            let mut dice = dice(seed);
+            let mut all = false;
+            for (n, line) in include_str!("../../fixtures/replay.jsonl").lines().enumerate() {
+                log.apply(&wire::parse(line).unwrap());
+                if n % 20 > 0 {
+                    continue;
+                }
+                for _ in 0..dice(4) {
+                    let row = dice(log.rows.len().max(1));
+                    let key = if dice(3) == 0 { thought_key(row) } else { row };
+                    if !open.remove(&key) {
+                        open.insert(key);
+                    }
+                }
+                if dice(60) == 0 {
+                    (all, open) = (!all, HashSet::new());
+                }
+                let look = Look { open: Some(&open), all, thought: if dice(3) == 0 { "still thinking" } else { "" }, ..Look::default() };
+                chat.update(&log, &look, 83);
+                same(&chat, &log, &look, 83, &format!("event {n}"));
+            }
+            // Long after, with nothing new, where all but the end is settled.
+            for n in 0..300 {
+                let press = chat.lines[dice(chat.lines.len())].press;
+                if let Some(Press::Toggle(key)) = press && !open.remove(&key) {
+                    open.insert(key);
+                }
+                let look = Look { open: Some(&open), all, ..Look::default() };
+                chat.update(&log, &look, 83);
+                same(&chat, &log, &look, 83, &format!("press {n} on {press:?}"));
+            }
+        }
     }
 
     #[test]

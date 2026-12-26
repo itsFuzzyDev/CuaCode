@@ -15,7 +15,7 @@ use crate::theme;
 pub type Refs = HashMap<String, String>;
 
 /// `[ref]: https://example.com "title"` on a line of its own.
-fn definition(line: &str) -> Option<(String, String)> {
+pub fn definition(line: &str) -> Option<(String, String)> {
     let (name, rest) = line.trim().strip_prefix('[')?.split_once("]:")?;
     let to = rest.split_whitespace().next()?.trim_matches(['<', '>']);
     (!name.starts_with('^') && !name.contains(']')).then(|| (name.to_lowercase(), to.to_string()))
@@ -54,6 +54,13 @@ pub fn plain(text: &str, refs: &Refs) -> String {
             out.push(format!("{bars} `` {inside} ``"));
         } else {
             out.push(format!("{bars} {}", within(inside, refs)));
+        }
+    }
+    // The parser drops the line right under a row of bars, so it gets an empty one to drop.
+    let row = |line: &str| line.trim_start().starts_with('|');
+    for at in (1..out.len()).rev() {
+        if row(&out[at - 1]) && !row(&out[at]) {
+            out.insert(at, String::new());
         }
     }
     out.join("\n")
