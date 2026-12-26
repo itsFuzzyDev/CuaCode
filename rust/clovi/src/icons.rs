@@ -233,7 +233,11 @@ mod tests {
         assert_eq!([at(60, 16), at(60, 17), at(60, 10), at(60, 24), at(20, 17)], [255, 255, theme::PAGE.0, theme::PAGE.0, theme::PAGE.0]);
         if let Some(folder) = std::env::var_os("SHOTS") {
             let rail: Vec<u8> = (0..6).flat_map(|row| {
-                let lines = (0..8).map(|k| (k * 24 + 17 - row * 34, if k == 7 { 80 } else { 48 }, if k == 7 { 4 } else { 2 }, if k == 7 { white } else { theme::faint() }));
+                // Two at rest, four on the screen, the one being read, one at rest.
+                let lines = (0..8).map(|k| {
+                    let (long, thick, tone) = match k { 6 => (80, 4, white), 2..6 => (64, 3, theme::mix(theme::faint(), white, 0.5)), _ => (48, 2, theme::faint()) };
+                    (k * 24 + 17 - row * 34, long, thick, tone)
+                });
                 strip(80, 34, &lines.collect::<Vec<_>>())
             }).collect();
             let head = b"P6 80 204 255\n".to_vec();

@@ -32,6 +32,7 @@ use crate::menu::{self, About, Item, Kind, Menu, Recent};
 use crate::pill::{Pill, Speed};
 use crate::rail::Rail;
 use crate::theme;
+use crate::when;
 use crate::update::{self, Built, Restore, Running, Step};
 
 /// How long the finished turn's figures stay in the pill before the chat has them.
@@ -136,6 +137,10 @@ pub struct App {
     pub rested: Instant,
     /// The rail mark pressed last and which of its messages that was.
     pub railed: Option<(usize, usize)>,
+    /// The message last gone to, with the line at the top of the view and how many
+    /// messages there were. It is the one being read until either changes, wherever in
+    /// the view it had to stay.
+    went: Option<(usize, usize, usize)>,
     pub rail: Rail,
     pub strips: icons::Strips,
     /// How big a cell is in pixels, where the terminal says so.
@@ -239,6 +244,7 @@ impl App {
             hover: None,
             rested: now,
             railed: None,
+            went: None,
             rail: Rail::default(),
             strips: icons::Strips::default(),
             cell: None,
@@ -428,6 +434,8 @@ impl App {
             self.after.as_ref().and_then(|a| a.until),
             self.flash.as_ref().map(|(_, at)| *at),
             self.copied.map(|(_, at)| at),
+            // An ending on the screen that is about to be old enough for its date.
+            self.chat.dated.map(|at| at - when::now()).filter(|&left| left > 0).map(|left| Instant::now() + Duration::from_secs(left as u64)),
             self.pending.as_ref().map(|_| self.since_key + ASK_AFTER),
             self.hover.map(|_| self.rested + REST).filter(|at| *at > Instant::now()),
             matches!(self.update, Some(Step::Offered(_))).then(|| {
@@ -580,7 +588,7 @@ impl App {
         self.retry = None;
         self.held.clear();
         self.follow();
-        self.railed = None;
+        (self.railed, self.went) = (None, None);
         self.select = None;
         self.files = None;
         if let Some(sess) = &mut self.sess {
@@ -1331,7 +1339,7 @@ impl App {
 
     /// Go to the end and stay there as it grows.
     fn follow(&mut self) {
-        (self.place, self.was_at) = (Place::End, None);
+        (self.place, self.was_at, self.went) = (Place::End, None, None);
     }
 
     /// The line at the top of the view, in the chat as it is laid out now.
@@ -1351,14 +1359,26 @@ impl App {
     pub fn go_ask(&mut self, n: usize) {
         if let Some(&(_, line)) = self.chat.asks.get(n) {
             self.go(line);
+            self.went = Some((n, self.top, self.chat.asks.len()));
         }
     }
 
+    /// The message last gone to, for as long as nothing has moved since.
+    pub fn went(&self) -> Option<usize> {
+        self.went.filter(|&(_, top, asks)| (top, asks) == (self.top, self.chat.asks.len())).map(|(n, ..)| n)
+    }
+
     fn ask_step(&mut self, by: isize) {
-        let starts = self.chat.asks.iter().map(|&(_, line)| line);
-        let to = if by < 0 { starts.rev().find(|&l| l < self.top) } else { starts.clone().find(|&l| l > self.top) };
+        let asks = &self.chat.asks;
+        // Several can be on the last screen of the chat, where the view stays put.
+        let to = match (self.went(), by < 0) {
+            (Some(n), true) => n.checked_sub(1),
+            (Some(n), false) => Some(n + 1).filter(|&n| n < asks.len()),
+            (None, true) => asks.iter().rposition(|&(_, line)| line < self.top),
+            (None, false) => asks.iter().position(|&(_, line)| line > self.top),
+        };
         match to {
-            Some(line) => self.go(line),
+            Some(n) => self.go_ask(n),
             None if by > 0 => self.follow(),
             None => {}
         }

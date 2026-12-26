@@ -80,6 +80,9 @@ pub struct Chat {
     pub copies: Vec<Whole>,
     /// Each message you sent: its row, and the line it starts on.
     pub asks: Vec<(usize, usize)>,
+    /// When the first of the endings that say only a time has to say its date as well, in
+    /// seconds since 1970.
+    pub dated: Option<i64>,
     /// The columns to the left of all text. A mark hangs in the last two of them.
     margin: usize,
     kept: Kept,
@@ -115,6 +118,8 @@ pub struct Look<'a> {
     pub hold_end: bool,
     /// No room for a margin in front of the marks.
     pub tight: bool,
+    /// Seconds since 1970, which is what an ending is old against.
+    pub now: i64,
 }
 
 impl Look<'_> {
@@ -138,7 +143,9 @@ impl Chat {
     pub fn update(&mut self, log: &Transcript, look: &Look, width: usize) {
         let (open, chips) = (look.open.cloned().unwrap_or_default(), look.chips.map_or(0, HashSet::len));
         let kept = &self.kept;
-        if (kept.width, kept.tight, kept.all, kept.chips) != (width, look.tight, look.all, chips) || kept.open != open {
+        let older = self.dated.is_some_and(|at| at <= look.now);
+        if older || (kept.width, kept.tight, kept.all, kept.chips) != (width, look.tight, look.all, chips) || kept.open != open {
+            self.dated = None;
             self.kept = Kept { width, tight: look.tight, all: look.all, open, chips, ..Kept::default() };
         }
         self.margin = if look.tight { 2 } else { 4 };
@@ -210,7 +217,10 @@ impl Chat {
             // Under the last row it had, so a place in the chat is still counted in order.
             let row = self.lines.last().map_or(0, |l| l.row);
             // When that was. The figures make room for it, from the right.
-            let time = turn.end.and_then(|end| end.at).and_then(when::clock);
+            let time = turn.end.and_then(|end| end.at).and_then(|at| when::said(at, look.now)).map(|(time, until)| {
+                self.dated = self.dated.into_iter().chain(until).min();
+                time
+            });
             let mut parts: Vec<&str> = said.split(JOIN).collect();
             let whole = |parts: &[&str]| parts.iter().copied().chain(time.as_deref()).collect::<Vec<_>>().join(JOIN);
             while parts.len() > 1 && columns(&whole(&parts)) + self.margin > width {

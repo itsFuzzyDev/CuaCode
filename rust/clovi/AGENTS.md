@@ -54,8 +54,10 @@ The mockups are written out in `docs/clovi-plan.md`.
   Its links are the chat's own: a click opens them and pointing says where they go.
 - `rail.rs` - the marks beside the chat, in pixels where the terminal shows pictures
   (`icons::Strips`) and in characters elsewhere. Look at both.
+  A mark is longest for the message being read, less so for the others on the screen.
 - `pill.rs`, `copy.rs`, `icons.rs`, `theme.rs`, `keys.rs` - one each.
-- `when.rs` - the time of day a turn ended, on this machine's clock.
+- `when.rs` - the time of day a turn ended, on this machine's clock, with its date once
+  that is another day or eight hours ago.
 - `update.rs` - building the next version and putting it in place.
 
 Wrapping, markdown, key parsing and the permission panel's text are in `rust/term`.

@@ -3,12 +3,15 @@
 //! Where the terminal shows pictures the marks are drawn in pixels, closer together than
 //! its rows are, and elsewhere they are characters, one to a row. They move the same way.
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 /// How far apart two marks are, in rows, where they are not held to rows.
 const GAP: f32 = 0.72;
-/// The columns of a mark at rest, and of the one that is being read.
+/// The columns of a mark at rest, of one whose message or answer is on the screen too, and
+/// of the one that is being read.
 const REST: f32 = 3.0;
+const SEEN: f32 = 4.0;
 pub const FULL: f32 = 5.0;
 /// How long a mark takes to go most of the way to where it is going.
 const EASE: f32 = 0.07;
@@ -42,8 +45,10 @@ pub struct Rail {
 }
 
 impl Rail {
-    /// Move everything on to `now`. `over` is the row the pointer is on.
-    pub fn step(&mut self, asks: usize, height: usize, fine: bool, current: Option<usize>, over: Option<usize>, now: Instant) {
+    /// Move everything on to `now`. `view` is the messages on the screen, and `over` the
+    /// row the pointer is on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(&mut self, asks: usize, height: usize, fine: bool, current: Option<usize>, view: Range<usize>, over: Option<usize>, now: Instant) {
         let gap = if fine { GAP } else { 1.0 };
         let shared = marks(asks, (((height as f32 - 1.0) / gap) as usize + 1).min(asks * height));
         let (n, was) = (shared.len(), self.marks.len());
@@ -74,7 +79,8 @@ impl Rail {
             // Those beside the pointer lean the same way, less the further off they are.
             let off = under.map(|(first, last)| if until <= first { first - until + 1 } else { from.saturating_sub(last - 1) });
             let swell = off.map_or(0.0, |off| [1.4, 0.8, 0.35].get(off * n / asks.max(1)).copied().unwrap_or(0.0));
-            let to = if here { FULL } else { REST + swell };
+            let seen = from < view.end && view.start < until;
+            let to = if here { FULL } else if seen { SEEN + swell * 0.5 } else { REST + swell };
             mark.wide = if snap { to } else { mark.wide + (to - mark.wide) * along };
             if (to - mark.wide).abs() < 0.03 {
                 mark.wide = to;
@@ -102,6 +108,14 @@ pub fn current(starts: &[usize], top: usize, height: usize, bottom: bool) -> Opt
     Some(starts.iter().rposition(|&at| at <= top + height / 3).unwrap_or(0)).filter(|_| !starts.is_empty())
 }
 
+/// The messages with any of themselves or of what was answered in view. The blank row
+/// before the next one is neither, and nor is the edge a message starts with.
+pub fn in_view(starts: &[usize], lines: usize, top: usize, height: usize) -> Range<usize> {
+    let end = |n: usize| starts.get(n + 1).map_or(lines, |next| next - 1);
+    let first = (0..starts.len()).find(|&n| end(n) > top).unwrap_or(starts.len());
+    first..starts.partition_point(|&at| at + 1 < top + height).max(first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,29 +138,43 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         for fine in [false, true] {
             let mut rail = Rail::default();
-            rail.step(4, 20, fine, Some(3), None, at(0));
+            rail.step(4, 20, fine, Some(3), 3..4, None, at(0));
             assert_eq!(rail.marks.iter().map(|m| m.wide).collect::<Vec<_>>(), [REST, REST, REST, FULL], "a chat that is opened is not played in");
             assert!(!rail.moving);
-            rail.step(5, 20, fine, Some(4), None, at(40));
+            rail.step(5, 20, fine, Some(4), 4..5, None, at(40));
             assert!(rail.moving && rail.marks[4].wide < 1.0 + FULL / 2.0 && rail.marks[3].wide > 4.0);
-            (2..60).for_each(|n| rail.step(5, 20, fine, Some(4), None, at(n * 40)));
+            (2..60).for_each(|n| rail.step(5, 20, fine, Some(4), 4..5, None, at(n * 40)));
             assert_eq!((rail.moving, rail.marks[3].wide, rail.marks[4]), (false, REST, Mark { at: 19.5, wide: FULL }));
             let near = rail.marks[4].at - rail.marks[3].at;
             assert!((near - if fine { GAP } else { 1.0 }).abs() < 0.001);
             // The one pointed at, then its neighbours, then nothing.
-            (60..90).for_each(|n| rail.step(5, 20, fine, Some(4), Some(0), at(n * 40)));
+            (60..90).for_each(|n| rail.step(5, 20, fine, Some(4), 4..5, Some(0), at(n * 40)));
             assert!(rail.marks[0].wide > REST + 1.0 && rail.marks[1].wide >= rail.marks[2].wide, "{:?}", rail.marks);
+            // Those on the screen with the one being read are between it and the rest.
+            (90..120).for_each(|n| rail.step(5, 20, fine, Some(1), 1..4, None, at(n * 40)));
+            assert_eq!(rail.marks.iter().map(|m| m.wide).collect::<Vec<_>>(), [REST, FULL, SEEN, SEEN, REST]);
         }
         for (asks, height) in [(1, 1), (3, 30), (40, 30), (41, 30), (300, 7), (0, 5)] {
             for fine in [false, true] {
                 let mut rail = Rail::default();
-                rail.step(asks, height, fine, None, None, start);
+                rail.step(asks, height, fine, None, 0..0, None, start);
                 let covered: Vec<usize> = rail.rows.iter().flat_map(|&(_, (from, until))| from..until).collect();
                 assert_eq!(covered, (0..asks).collect::<Vec<_>>(), "{asks} {height}");
                 assert!(rail.rows.windows(2).all(|w| w[0].0 < w[1].0) && rail.rows.iter().all(|r| (r.0 as usize) < height));
                 assert!(rail.marks.iter().all(|m| m.at >= 0.0));
             }
         }
+    }
+
+    #[test]
+    fn a_message_is_in_view_while_any_of_it_or_its_answer_is() {
+        let starts = [0, 20, 40];
+        assert_eq!(in_view(&starts, 60, 0, 60), 0..3);
+        assert_eq!(in_view(&starts, 60, 0, 21), 0..1, "only the edge of the second");
+        assert_eq!(in_view(&starts, 60, 18, 4), 0..2);
+        assert_eq!(in_view(&starts, 60, 19, 4), 1..2, "only the blank row after the first");
+        assert_eq!(in_view(&starts, 60, 25, 5), 1..2);
+        assert_eq!(in_view(&[], 0, 0, 30), 0..0);
     }
 
     #[test]

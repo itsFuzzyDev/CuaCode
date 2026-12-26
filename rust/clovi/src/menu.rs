@@ -416,7 +416,7 @@ const BLIND: &str = "cannot see images";
 /// The rows in a reply to one of the list commands, and which list it answers.
 pub fn from_reply(kind: &str, data: &Value) -> Option<(Kind, Vec<Item>)> {
     let active = text(data, "active");
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now = crate::when::now();
     Some(match kind {
         "commands" => (Kind::Commands, commands(data)),
         "skills" => (

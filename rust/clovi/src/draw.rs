@@ -311,7 +311,7 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
     // Held as it was while text is being selected: it must not move under the pointer.
     if app.select.is_none() {
         let hold_end = app.after.as_ref().is_some_and(|a| a.pill == Pill::Done);
-        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), hold_end, tight: fit.narrow };
+        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), hold_end, tight: fit.narrow, now: crate::when::now() };
         app.chat.update(&app.log, &look, area.width as usize);
         app.top = app.find();
         // Everything in view is the end of it, wherever it was scrolled to.
@@ -399,13 +399,15 @@ fn corner(buf: &mut Buffer, chat: Rect, app: &mut App) {
 
 fn rail_marks(buf: &mut Buffer, chat: Rect, right: u16, app: &mut App) {
     let starts: Vec<usize> = app.chat.asks.iter().map(|&(_, line)| line).collect();
-    let now = rail::current(&starts, app.top, chat.height as usize, app.place == Place::End);
+    let height = chat.height as usize;
+    let now = app.went().or_else(|| rail::current(&starts, app.top, height, app.place == Place::End));
+    let view = rail::in_view(&starts, app.chat.lines.len(), app.top, height);
     let cell = app.cell.filter(|_| icons::on());
     let over = match app.over {
         Some(Hit::Rail(n)) if app.select.is_none() => Some(n),
         _ => None,
     };
-    app.rail.step(starts.len(), chat.height as usize, cell.is_some(), now, over, Instant::now());
+    app.rail.step(starts.len(), height, cell.is_some(), now, view, over, Instant::now());
     let x = right.saturating_sub(rail::FULL as u16);
     app.hits.extend(app.rail.rows.iter().enumerate().map(|(n, &(row, _))| (Rect { x, y: chat.y + row, width: 5, height: 1 }, Hit::Rail(n))));
     let tone = |mark: &rail::Mark| theme::mix(theme::mix(theme::page(), theme::faint(), mark.wide / 3.0), theme::bright(), mark.lit());
@@ -1065,7 +1067,7 @@ mod tests {
         assert!(!rows.iter().any(|r| r.contains("Done in")), "the pill has it for now");
         app.after = None;
         let ended = |rows: Vec<String>| rows.iter().find(|r| r.contains("Done in 1s")).unwrap().trim().to_string();
-        let (time, line) = (crate::when::clock(app.log.spans()[0].end.unwrap().at.unwrap()).unwrap(), ended(seen(&mut app, 100, 30)));
+        let (time, line) = (crate::when::said(app.log.spans()[0].end.unwrap().at.unwrap(), crate::when::now()).unwrap().0, ended(seen(&mut app, 100, 30)));
         assert_eq!(line, format!("Done in 1s · 3 tools · {time}"));
         // The time stays where the figures have no room.
         assert_eq!(ended(seen(&mut app, 24, 30)), format!("Done in 1s · {time}"));
@@ -1622,6 +1624,54 @@ a \| b | long<br>one | 1
                 assert!(rows.iter().any(|r| r.contains("↓ new")));
             }
         }
+    }
+
+    #[test]
+    fn the_rail_shows_what_is_on_the_screen_and_which_of_them_was_gone_to() {
+        let mut app = App::new(None);
+        for n in 0..12 {
+            feed(&mut app, "token", json!({ "state": "user", "token": format!("question {n}") }));
+            token(&mut app, "content", json!(format!("answer {n}")));
+            feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+        }
+        app.after = None;
+        // Long enough for every mark to have got where it is going.
+        let wide = |app: &mut App| {
+            seen(app, 100, 30);
+            std::thread::sleep(Duration::from_millis(400));
+            seen(app, 100, 30);
+            assert!(!app.rail.moving);
+            app.rail.marks.iter().map(|m| m.wide as u16).collect::<Vec<_>>()
+        };
+        let end = wide(&mut app);
+        assert_eq!((end[0], end[8], end[11]), (3, 3, 5), "{end:?}");
+        assert!(end[10] == 4 && end.windows(2).all(|w| w[0] <= w[1]), "{end:?}");
+        // The last screen has several, and going to one of them moves nothing but the light.
+        app.go_ask(10);
+        assert_eq!((wide(&mut app)[10..].to_vec(), app.place), (vec![5, 4], Place::End));
+        app.go_ask(3);
+        let far = wide(&mut app);
+        assert_eq!((far[2], far[3], far[4], far[11]), (3, 5, 4, 3), "{far:?}");
+        app.scroll(1000);
+        assert_eq!(wide(&mut app), end);
+    }
+
+    #[test]
+    fn an_ending_gets_its_date_when_it_is_old_enough_even_in_the_part_that_is_kept() {
+        let mut app = App::new(None);
+        let now = crate::when::now();
+        for n in 0..4 {
+            feed(&mut app, "token", json!({ "state": "user", "token": "go" }));
+            feed(&mut app, "token", json!({ "state": "content", "token": "Fine." }));
+            feed(&mut app, "token", json!({ "state": "turn_end", "how": "done", "secs": 9.0, "at": now - 3 + n }));
+        }
+        let mut dates = |now: i64| {
+            app.chat.update(&app.log, &Look { now, ..Look::default() }, 90);
+            app.chat.lines.iter().map(|l| l.line.to_string()).filter(|l| l.contains("Done in") && l.contains(", ")).count()
+        };
+        // Around midnight some are of another day, and that is right.
+        assert!(dates(now) < 4);
+        assert_eq!(dates(now + 8 * 3600), 4);
     }
 
     #[test]
