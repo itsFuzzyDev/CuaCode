@@ -192,6 +192,9 @@ pub struct Payload {
 pub struct ImageRef {
     #[serde(default)]
     pub name: Option<String>,
+    /// The file its base64 is in, on the worker's own disk.
+    #[serde(default)]
+    pub file: Option<String>,
 }
 
 /// One worker line, both ways round.

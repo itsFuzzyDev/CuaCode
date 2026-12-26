@@ -19,6 +19,7 @@ use serde_json::Value;
 pub use cuacode_term::call::*;
 pub use cuacode_term::ink;
 use cuacode_term::markdown::*;
+use cuacode_term::picture::Pictures;
 pub use cuacode_term::text::*;
 
 /// The page colour, in one place: the terminal's own background is set to this
@@ -290,6 +291,31 @@ pub fn draw(pieces: &[Held], width: usize) -> Drawn {
     Drawn { lines, spans, anchors: pieces.iter().map(|p| (p.row, p.head)).collect(), links }
 }
 
+/// The pictures of each message under what it says, on a terminal that draws them.
+pub fn with_pictures(pieces: Vec<Held>, rows: &[Row], width: usize, pictures: &Pictures) -> Vec<Held> {
+    if !pictures.on() {
+        return pieces;
+    }
+    let mut out: Vec<Held> = Vec::with_capacity(pieces.len());
+    let mut pieces = pieces.into_iter().peekable();
+    while let Some(mut held) = pieces.next() {
+        let row = held.row;
+        let last = pieces.peek().is_none_or(|next| next.row != row);
+        let lines = match &rows[row] {
+            Row::User { images, .. } if last && !images.is_empty() => pictures.gallery(images, width.saturating_sub(columns(NOTE_LEAD))),
+            _ => Vec::new(),
+        };
+        // The air under the message goes under its pictures.
+        let air = !lines.is_empty() && std::mem::take(&mut held.piece.air_below);
+        out.push(held);
+        if !lines.is_empty() {
+            let piece = Piece { air_below: air, lines, ..plain(NOTE_LEAD, Style::new(), "", Style::new()) };
+            out.push(Held { row, head: row, piece });
+        }
+    }
+    out
+}
+
 /// One piece, and where it came from.
 ///
 /// `row` is the transcript row the piece is drawn from, which is what a click on
@@ -477,7 +503,7 @@ pub fn pieces(
                             out.push(Held { row: i, head: i, piece: plain(
                                 NOTE_LEAD,
                                 Style::new(),
-                                &format!("{} attached: {}", images.len(), images.join(", ")),
+                                &format!("{} attached: {}", images.len(), cuacode::attach::names(images).join(", ")),
                                 Style::new().fg(ink::faint()),
                             ) });
                         }

@@ -17,6 +17,8 @@ use cuacode_term::ask::{ASK_AFTER, Ask, Press as Pressed, answered, needs_you};
 use cuacode_term::call::{Opened, ask_body, call_detail, call_from_row, command_block};
 use cuacode_term::input::{altgr, expand_tilde, shell_words};
 use cuacode_term::launch::Start;
+use cuacode::attach::Shown;
+use cuacode_term::picture::{self, Pictures};
 use cuacode_term::page::{Fresh, page};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -24,7 +26,7 @@ use ratatui::text::{Line, Span};
 use serde_json::{Value, json};
 
 use crate::chat::{Chat, Press, last_words};
-use crate::composer::{Chip, Draft, Fill, file_chip};
+use crate::composer::{Unit, Chip, Draft, Fill, file_chip};
 use crate::copy::{self, Select};
 use crate::draw;
 use crate::icons;
@@ -144,6 +146,7 @@ pub struct App {
     went: Option<(usize, usize, usize)>,
     pub rail: Rail,
     pub strips: icons::Strips,
+    pub pictures: Pictures,
     /// How big a cell is in pixels, where the terminal says so.
     pub cell: Option<(u16, u16)>,
     pub flash: Option<(String, Instant)>,
@@ -250,6 +253,7 @@ impl App {
             went: None,
             rail: Rail::default(),
             strips: icons::Strips::default(),
+            pictures: Pictures::default(),
             cell: None,
             flash: None,
             copied: None,
@@ -392,7 +396,7 @@ impl App {
 
     /// Take in what has arrived and let what is due happen. Whether to draw.
     pub fn pump(&mut self) -> bool {
-        let mut drew = false;
+        let mut drew = self.pictures.arrived();
         drew |= self.updating();
         if let Some(lines) = self.panel_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.panel_rx = None;
@@ -641,9 +645,19 @@ impl App {
         self.after.as_ref().map(|a| a.pill.clone())
     }
 
-    /// Whether the worker owes an answer.
+    /// Whether something was asked for and is on its way.
     pub fn expecting(&self) -> bool {
-        self.sess.as_ref().is_some_and(Session::expecting)
+        self.pictures.busy() || self.sess.as_ref().is_some_and(Session::expecting)
+    }
+
+    /// The pictures in the message being written.
+    fn attached(&self) -> Vec<Shown> {
+        self.draft.images().map(|(_, image)| image).collect()
+    }
+
+    /// The one of them the caret is by.
+    pub fn beside(&self) -> Option<Shown> {
+        picture::beside(self.draft.images(), self.draft.caret())
     }
 
     /// Whether anything moves by itself.
@@ -711,7 +725,7 @@ impl App {
         self.menu = None;
         self.after = None;
         self.chips.extend(sent.chips);
-        self.log.send(&sent.text, sent.images.iter().map(|i| i.name.clone()).collect());
+        self.log.send(&sent.text, sent.images.iter().map(Shown::from).collect());
         self.follow();
         let Some(sess) = &mut self.sess else { return };
         if let Err(e) = sess.chat(&sent.text, &sent.images) {
@@ -1157,6 +1171,9 @@ impl App {
             }
             return;
         }
+        if self.pictures.key(k.code) {
+            return;
+        }
         if self.opened.is_some() {
             return self.panel_key(k);
         }
@@ -1477,6 +1494,8 @@ impl App {
                         self.mark.extend(copy::copy(&text));
                         self.flash("Copied");
                     }
+                } else if pressed == Some(at) && self.pictures.press(at, &self.log, &self.attached()) {
+                    // It has been dealt with.
                 } else if pressed == Some(at) {
                     let hit = self.hit(at);
                     // A press anywhere else closes a list, and is still that press.
@@ -1649,6 +1668,9 @@ impl App {
                 let left = self.hits.iter().rev().find(|(r, h)| r.contains(at) && *h == hit).map_or(0, |(r, _)| r.x);
                 let unit = self.draft.unit_at((from, to), (at.x - left) as usize);
                 self.draft.go(unit);
+                if let Some(Unit::Chip(Chip::Image(image, _))) = self.draft.units().get(unit).filter(|_| self.pictures.on()) {
+                    self.pictures.enlarge(&Shown::from(image), &self.log, &self.attached());
+                }
             }
         }
     }

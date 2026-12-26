@@ -10,6 +10,10 @@ edition = "2024"
 cuacode = { path = "..", package = "cuacode-rs" }
 crossterm = "0.29.0"
 ratatui = "0.30.2"
+# Reads the pictures in a chat, and only the four kinds a message can have. They are sent to
+# the terminal at the size they are shown, packed.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+miniz_oxide = "0.8"
 serde_json = "1"
 # A terminal column is not a char. This is the table ratatui itself lays a line
 # out by, so what the wrap counts is what the screen paints.

@@ -10,6 +10,7 @@ use std::ops::Range;
 use cuacode::steps::{self, Block, JOIN, Kind, Step, Tone, Turn};
 use cuacode::transcript::{Mood, Outcome, Row, Transcript};
 use cuacode_term::markdown::formatted;
+use cuacode_term::picture::Pictures;
 use cuacode_term::text::{Link, Run, clip, clip_runs, columns, runs_width, wrap_runs};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -99,6 +100,7 @@ struct Kept {
     all: bool,
     open: HashSet<usize>,
     chips: usize,
+    lost: usize,
 }
 
 /// How much of each list there is at some point of the chat.
@@ -180,6 +182,8 @@ pub struct Look<'a> {
     pub tight: bool,
     /// Seconds since 1970, which is what an ending is old against.
     pub now: i64,
+    /// What draws the pictures sent with a message, where there is something that does.
+    pub pictures: Option<&'a Pictures>,
 }
 
 impl Look<'_> {
@@ -205,10 +209,11 @@ impl Chat {
     pub fn update(&mut self, log: &Transcript, look: &Look, width: usize) {
         let none = HashSet::new();
         let (open, chips) = (look.open.unwrap_or(&none), look.chips.map_or(0, HashSet::len));
+        let lost = look.pictures.map_or(0, Pictures::lost);
         let kept = &self.kept;
         let older = self.dated.is_some_and(|at| at <= look.now);
         let changed: Vec<usize> = kept.open.symmetric_difference(open).copied().collect();
-        let other = (kept.width, kept.tight, kept.all, kept.chips) != (width, look.tight, look.all, chips);
+        let other = (kept.width, kept.tight, kept.all, kept.chips, kept.lost) != (width, look.tight, look.all, chips, lost);
         self.margin = if look.tight { 2 } else { 4 };
         // The last two turns are looked at every time: the newest is being written, and a
         // message typed into the one before it can turn out to be the start of the newest.
@@ -218,7 +223,7 @@ impl Chat {
             self.back_to(At::default());
             self.turns.clear();
             (self.dated, self.growing, first) = (None, None, 0);
-            self.kept = Kept { width, tight: look.tight, all: look.all, open: open.clone(), chips };
+            self.kept = Kept { width, tight: look.tight, all: look.all, open: open.clone(), chips, lost };
         } else if !changed.is_empty() {
             let mut turns: Vec<usize> = changed.iter().filter_map(|&key| self.turn_of(key.min(thought_key(key)))).filter(|&n| n < first).collect();
             turns.sort_unstable();
@@ -420,7 +425,7 @@ impl Chat {
         // A picture is named in the text where it was sent from here. Reopened, or sent
         // from another frontend, its name is all there is.
         if !images.is_empty() && !text.contains("[image ") {
-            let names = images.iter().map(|n| format!("[{n}]")).collect::<Vec<_>>().join(" ");
+            let names = images.iter().map(|i| format!("[{}]", i.name)).collect::<Vec<_>>().join(" ");
             self.wrapped(row, self.margin, mark(text.is_empty()), &[(names, fg(theme::amber()))], inner);
         }
         let drawn = self.lines.len() - start;
@@ -439,6 +444,11 @@ impl Chat {
         // Only as wide as its words, with the same air on both sides.
         let wide = self.lines[start..].iter().map(|l| l.line.width()).max().unwrap_or(0);
         self.ground(start - 1, theme::raised(), (0, (wide + self.margin - 2).min(width)), "");
+        // None of it is text, so none of it is copied.
+        for mut runs in look.pictures.map(|p| p.gallery(images, inner.saturating_sub(self.margin))).unwrap_or_default() {
+            runs.insert(0, lead(self.margin, None));
+            self.line(row, None, runs_width(&runs), runs);
+        }
     }
 
     /// An answer. One that is still being written goes on from where it was last certain.

@@ -266,7 +266,8 @@ Exit codes: `0` for `stop` or stdin closing, `2` for the removed
 
 - **Blobs.** An image's bytes live in `messages`, and on disk under the session's
   `blobs/`. A `tool_output` for an image says `{"n": 1}`; a replay names the
-  attachment and never sends its bytes.
+  attachment and never sends its bytes: `images` is `[{"name", "file"}]`, where `file` is
+  the base64 on the worker's own disk, left out when it is not there.
 - **Whole tool results.** A tool declares how much of its result a row needs
   (`Tool.brief`); the full one is in the conversation. `tool.detail` is how a
   client asks for one in full, and it is capped at 20k characters per string.

@@ -1693,7 +1693,7 @@ impl App {
         // Drawn here and not sent to the worker: a live turn is never echoed
         // back, so this is the only chance to show what was asked. The row says
         // the pictures by name, the way a replayed one does.
-        self.log.say(&text, images.iter().map(|i| i.name.clone()).collect());
+        self.log.say(&text, images.iter().map(attach::Shown::from).collect());
         match &mut self.sess {
             Some(sess) => {
                 if let Err(e) = sess.chat(&text, &images) {

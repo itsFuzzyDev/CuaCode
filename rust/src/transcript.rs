@@ -5,6 +5,7 @@
 //! fixture is for -- and a GUI frontend wanting the same shape does not have to
 //! re-derive it from the wire.
 
+use crate::attach::{Shown, Source};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -27,9 +28,9 @@ pub enum Mood {
 /// One thing in the transcript.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
-    /// What the user said. `images` are names only: the payloads never come
-    /// back on a replay, by design.
-    User { text: String, images: Vec<String> },
+    /// What the user said, and what was with it. A replay says where a picture is and
+    /// never sends it.
+    User { text: String, images: Vec<Shown> },
     /// Runtime text the worker put in front of the model: recall pointers,
     /// project documentation, a finished background job, a skill body.
     /// Runtime text put in front of the model. A tagged block -- recall
@@ -228,12 +229,18 @@ pub struct Transcript {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Waiting {
     pub text: String,
-    /// The names of what is attached.
-    pub images: Vec<String>,
+    /// What is attached.
+    pub images: Vec<Shown>,
     /// The id it went out under, empty until it has.
     pub id: String,
     /// Whether it waits for the turn to end rather than for the next step.
     pub command: bool,
+}
+
+/// An attachment as the worker tells of it. One without a name is not one.
+fn shown(image: &crate::wire::ImageRef) -> Option<Shown> {
+    let source = image.file.clone().map_or(Source::Unknown, Source::File);
+    Some(Shown { name: image.name.clone()?, source })
 }
 
 impl Transcript {
@@ -256,7 +263,7 @@ impl Transcript {
     fn fold(&mut self, ev: &Event) -> bool {
         match (ev.env.kind.as_str(), ev.state()) {
             ("token", "user") => {
-                let images = ev.payload.images.iter().filter_map(|i| i.name.clone()).collect();
+                let images = ev.payload.images.iter().filter_map(shown).collect();
                 // One typed into a turn that was running, which is where it still belongs.
                 if ev.env.data.get("mid").is_some() {
                     self.typed.push((self.rows.len(), String::new()));
@@ -471,17 +478,13 @@ impl Transcript {
     /// acknowledgement that carries no text. So the line is the frontend's to
     /// draw, at the moment it is typed, or it does not appear at all.
     ///
-    /// `images` is what the row says was attached to it: the names, never the
-    /// payloads, because a replay has no pictures to draw and a row that carried
-    /// megabytes to say "a picture was here" would be the wrong shape of thing.
-    ///
     /// It does not close the message being written. A line typed while a turn is
     /// streaming is a message *to* that turn, not the end of it: bumping here
     /// stranded the thought in flight, which could no longer be extended and was
     /// redrawn as finished with a second one starting under it. The seam that
     /// stops two answers merging is the turn ending (`done`), and a replayed user
     /// turn still closes the message before it.
-    pub fn say(&mut self, text: &str, images: Vec<String>) {
+    pub fn say(&mut self, text: &str, images: Vec<Shown>) {
         let at = self.rows.len();
         if self.running().is_some() {
             self.typed.push((at, String::new()));
@@ -494,7 +497,7 @@ impl Transcript {
 
     /// Draw what was just sent: a line of the chat, or something waiting when a turn is
     /// still running and has yet to read it.
-    pub fn send(&mut self, text: &str, images: Vec<String>) {
+    pub fn send(&mut self, text: &str, images: Vec<Shown>) {
         if self.running().is_some() || !self.waiting.is_empty() {
             self.waiting.push(Waiting { text: text.to_string(), images, id: String::new(), command: false });
         } else {

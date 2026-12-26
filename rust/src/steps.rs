@@ -674,7 +674,7 @@ pub fn waiting(log: &Transcript) -> Vec<(String, &'static str)> {
     let line = |w: &crate::transcript::Waiting| {
         let mut said = w.text.split_whitespace().collect::<Vec<_>>().join(" ");
         if !w.images.is_empty() && !said.contains("[image ") {
-            said = format!("{said} [{}]", w.images.join("] [")).trim().to_string();
+            said = format!("{said} [{}]", crate::attach::names(&w.images).join("] [")).trim().to_string();
         }
         let when = match (running, w.command) {
             (false, _) => "next",

@@ -97,6 +97,8 @@ file.
   draws nothing: `text` (wrapping, links, columns), `markdown`, `call` (a call's name,
   its details, a permission's document), `ink` (the palette), `keys`, `ask`, `input`, and
   `launch` (the flags, and `--frame`). A fix there lands in every terminal frontend.
+  `term/picture.rs` is every picture in a cell: how one is sent, the small ones with a
+  message, and the large one. It is off unless the terminal is one known to draw them.
 - `quik/view.rs` - what a row looks like in cells.
 - `quik/keys.rs` - every global key as a named action, and `~/.cuacode/keys.json`.
 - `quik/main.rs`, `quik/menu.rs` - the window, the keys, and the `/`, `$`, `@` menus.

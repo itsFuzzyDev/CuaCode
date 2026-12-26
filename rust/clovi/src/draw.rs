@@ -77,7 +77,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let caret = {
         let buf = f.buffer_mut();
         buf.set_style(area, Style::new().bg(theme::page()).fg(theme::text()));
-        frame(buf, area, &fit, app)
+        let caret = frame(buf, area, &fit, app);
+        let pictures = app.pictures.notice(buf);
+        app.strips.out.extend(pictures);
+        caret
     };
     if let Some(at) = caret {
         f.set_cursor_position(at);
@@ -157,6 +160,12 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     if app.opened.is_none() {
         corner(buf, chat, app);
     }
+    if panel.is_some() {
+        app.pictures.shut();
+    } else if list.is_none() && app.opened.is_none() && let Some(image) = app.beside() {
+        app.pictures.float(buf, Rect { width: across.width, ..chat }, &image, app.hover);
+    }
+    app.pictures.large(buf, Rect { width: across.width, ..chat });
     if let Some((at, panel)) = &panel {
         panel.draw(buf, *at, &mut app.hits);
     }
@@ -348,7 +357,7 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
     // Held as it was while text is being selected: it must not move under the pointer.
     if app.select.is_none() {
         let hold_end = app.after.as_ref().is_some_and(|a| a.pill == Pill::Done);
-        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), hold_end, tight: fit.narrow, now: crate::when::now() };
+        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), hold_end, tight: fit.narrow, now: crate::when::now(), pictures: Some(&app.pictures) };
         app.chat.update(&app.log, &look, area.width as usize);
         app.top = app.find();
         // Everything in view is the end of it, wherever it was scrolled to.
@@ -488,7 +497,7 @@ fn preview(buf: &mut Buffer, chat: Rect, right: u16, mark: u16, (from, until): (
     let row = app.chat.asks[ask].0;
     let Row::User { text, images } = &app.log.rows[row] else { return };
     let inner = (width as usize).saturating_sub(4);
-    let asked = if text.is_empty() { images.join(" ") } else { text.clone() };
+    let asked = if text.is_empty() { cuacode::attach::names(images).join(" ") } else { text.clone() };
     let mut lines = head(&asked, inner, 2, theme::bright());
     let end = app.chat.asks.get(ask + 1).map_or(app.log.rows.len(), |&(row, _)| row);
     let reply = app.log.rows[row + 1..end].iter().find_map(|r| match r {
@@ -1439,6 +1448,36 @@ mod tests {
         let mut rows = seen(app, 100, h);
         rows.truncate(app.area.bottom() as usize);
         rows.iter().map(|r| r.chars().take(app.area.right() as usize).collect::<String>().trim_end().to_string()).collect()
+    }
+
+    /// A gray picture, 400 by 160.
+    const SHOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAZAAAACgCAAAAAAH2WUJAAAA8UlEQVR42u3RMQEAAAzCMKQjHQl7d6QSmlSvigVABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgADR1QABaQdUNdW0kgAAAABJRU5ErkJggg==";
+
+    /// Over the message while it is written, under it once it is sent, and large when it is
+    /// pressed. What it is made of is no part of what is copied.
+    #[test]
+    fn a_picture_is_shown_before_and_after_it_is_sent() {
+        let mut app = App::new(None);
+        app.pictures.start_with((10, 20));
+        let holds = |rows: &[String]| rows.iter().filter(|r| r.contains('\u{10eeee}')).count();
+        app.draft.paste("what is this ");
+        app.draft.chip(crate::composer::Chip::Image(cuacode::attach::Image { name: "shot.png".into(), b64: SHOT.into() }, None));
+        let rows = seen(&mut app, 100, 40);
+        assert_eq!(holds(&rows), 8, "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("shot.png") && r.contains('\u{2715}')));
+        let sent = app.draft.take();
+        app.log.send(&sent.text, sent.images.iter().map(cuacode::attach::Shown::from).collect());
+        let rows = seen(&mut app, 100, 40);
+        assert_eq!(holds(&rows), 8, "{rows:#?}");
+        assert!(!rows.iter().any(|r| r.contains('\u{2715}')));
+        let all = crate::copy::Select { from: (0, 0), to: (app.chat.lines.len(), 0) }.text(&app.chat.lines);
+        assert_eq!(all.trim(), "> what is this [image 1]".trim_start_matches("> "));
+        let line = rows.iter().position(|r| r.contains('\u{10eeee}')).unwrap() as u16;
+        click(&mut app, 12, line + 2);
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("400 \u{d7} 160") && r.contains("esc to close")), "{rows:#?}");
+        app.key(crossterm::event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(holds(&seen(&mut app, 100, 40)), 8);
     }
 
     #[test]

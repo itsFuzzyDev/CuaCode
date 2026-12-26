@@ -145,6 +145,21 @@ def test_the_file_menu_lists_what_git_would():
     assert got.index("top.py") < got.index("src/deep/a.rs"), "the nearest is not first"
 
 
+def test_a_picture_reopens_with_where_it_is():
+    from handler.session import blobs
+    root = Path(tempfile.mkdtemp(prefix="shot-"))
+    ref, out = blobs.put(root, "aGk="), []
+    records = [{"t": "user", "text": "look", "images": [{"name": "a.png", "b64": ref}, {"name": "b.png", "b64": {"$blob": "gone"}}]},
+               {"t": "user", "text": "x", "said": [{"text": "one"}, {"text": "two", "images": ["c.png"]}], "images": [{"name": "c.png", "b64": ref}]}]
+    sess = SimpleNamespace(provider="ollama", records=lambda: records, _records=records, blobs_dir=root, meta={}, id="s", step_names=dict)
+    for i, r in enumerate(records): r["ts"] = at(i)
+    commands.replay(SimpleNamespace(sess=sess, ipc=SimpleNamespace(reply=lambda env, kind, data: out.append(data))), None)
+    file = str(root / f"{ref['$blob']}.b64")
+    got = [d.get("images") for d in out if d["state"] == "user"]
+    assert got == [[{"name": "a.png", "file": file}, {"name": "b.png"}], [], [{"name": "c.png", "file": file}]], got
+    assert "aGk=" not in str(out), "the bytes stay where they are"
+
+
 def test_the_command_menu():
     rows = {r["name"]: r for r in inline.listing()}
     assert rows["compact"]["aliases"] == ["compress"] and "off" in rows["effort"]["choices"]

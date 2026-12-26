@@ -103,6 +103,13 @@ def _peer_text(text: str) -> str:
     return m.group(1) if m else text
 
 
+def _attached(w, image: dict) -> dict:
+    """An attachment as a frontend is told of it: its name, and the file with its base64."""
+    out, ref = {"name": image.get("name") or "image"}, image.get("b64")
+    if isinstance(ref, dict) and (f := w.sess.blobs_dir / f"{ref.get('$blob')}.b64").is_file(): out["file"] = str(f)
+    return out
+
+
 def replay(w, env):
     """Re-send a reopened conversation as the same events the live run sent, so a
     frontend redraws it with the code it already has. Nothing here carries a
@@ -147,9 +154,10 @@ def replay(w, env):
             w.ipc.reply(env, "token", {"state": "peer", "token":
                 "Message from %s\n%s" % (r.get("from_name") or "?", _peer_text(r.get("text") or ""))})
         elif t == "user" and r.get("said"):
+            kept = iter(r.get("images") or [])
             for m in r["said"]:
                 w.ipc.reply(env, "token", {"state": "user", "token": m.get("text") or "", "mid": True,
-                                           "images": [{"name": n} for n in m.get("images") or []]})
+                                           "images": [_attached(w, {**next(kept, {}), "name": n}) for n in m.get("images") or []]})
             if r.get("show"): w.ipc.reply(env, "token", {"state": "notice", "token": r["show"]})
         elif t == "user":
             # A record the worker marked as a note is runtime text it put in front of the
@@ -161,10 +169,10 @@ def replay(w, env):
             if r.get("note") or "<todo_status>" in text:
                 w.ipc.reply(env, "token", {"state": "notice", "token": text})
                 continue
-            # Names, never payloads: shipping the base64 back puts megabytes on the wire.
+            # Where they are, never payloads: shipping the base64 back puts megabytes on the wire.
             data = {"state": "user", "token": r.get("text", "")}
             if r.get("images"):
-                data["images"] = [{"name": i.get("name") or "image"} for i in r["images"]]
+                data["images"] = [_attached(w, i) for i in r["images"]]
             w.ipc.reply(env, "token", data)
         elif t == "recall":
             # Shown, not hidden: runtime text put in front of the model is the user's to see.

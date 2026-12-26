@@ -4,7 +4,7 @@
 //! That is what makes a chip atomic without a rule for it: the caret counts units, so
 //! it cannot stop inside one, and one backspace takes one unit.
 
-use cuacode::attach::{self, Image};
+use cuacode::attach::{self, Image, Shown};
 use cuacode_term::text::columns;
 use ratatui::style::Style;
 use serde_json::{Value, json};
@@ -136,7 +136,16 @@ impl Draft {
         (from, word)
     }
 
+    /// The pictures in it, each with the place it is at.
+    pub fn images(&self) -> impl Iterator<Item = (usize, Shown)> {
+        self.units.iter().enumerate().filter_map(|(at, unit)| if let Unit::Chip(Chip::Image(image, _)) = unit { Some((at, Shown::from(image))) } else { None })
+    }
+
     // ---- the caret
+
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
 
     pub fn left(&mut self) {
         self.go(self.caret.saturating_sub(1));
@@ -331,7 +340,7 @@ impl Draft {
                 (Unit::Char(c), Some(Value::String(s))) => s.push(*c),
                 (Unit::Char(c), _) => out.push(json!(c.to_string())),
                 (Unit::Chip(Chip::File(path)), _) => out.push(json!({ "file": path })),
-                (Unit::Chip(Chip::Image(image, from)), _) => out.push(json!({ "image": image.name, "b64": image.b64, "from": from })),
+                (Unit::Chip(Chip::Image(image, from)), _) => out.push(json!({ "image": image.name, "b64": &*image.b64, "from": from })),
                 (Unit::Chip(Chip::Paste(text)), _) => out.push(json!({ "paste": text })),
             }
         }
@@ -349,7 +358,7 @@ impl Draft {
             } else if let Some(paste) = text(&part["paste"]) {
                 self.units.push(Unit::Chip(Chip::Paste(paste)));
             } else if let (Some(name), Some(b64)) = (text(&part["image"]), text(&part["b64"])) {
-                self.units.push(Unit::Chip(Chip::Image(Image { name, b64 }, text(&part["from"]))));
+                self.units.push(Unit::Chip(Chip::Image(Image { name, b64: b64.into() }, text(&part["from"]))));
             }
         }
         self.caret = saved["caret"].as_u64().map_or(self.units.len(), |at| (at as usize).min(self.units.len()));

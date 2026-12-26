@@ -1,14 +1,12 @@
 //! Real pictures in the cells, on a terminal that draws them: the provider's mark, the
 //! file, and the send button.
 //!
-//! The kitty graphics protocol, with its placeholder characters: a picture is sent once
-//! under a number, and a cell holding the placeholder in that number's colour shows its
-//! part of it. To everything else here an icon is only text, so it scrolls, clips and
-//! disappears with the cells it is in.
+//! How a picture gets into a cell is in `cuacode_term::picture`.
 
 use std::io::{self, Write};
 use std::sync::OnceLock;
 
+use cuacode_term::picture::{forget, holder, number, send};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Style};
 
@@ -37,23 +35,11 @@ icons!(
 const SMALL: (u16, u16) = (2, 1);
 pub const BUTTON: (u16, u16) = (4, 2);
 
-/// Placeholders say which row and column of the picture they are by these.
-const PLACE: [char; 5] = ['\u{305}', '\u{30d}', '\u{30e}', '\u{310}', '\u{312}'];
-
 /// The picture by this name, on a terminal that shows them.
 pub fn named(name: &str) -> Option<Icon> {
     on().then_some(())?;
     let name = if name.eq_ignore_ascii_case("google") { "gemini" } else { name };
     ALL.iter().position(|(n, _)| n.eq_ignore_ascii_case(name)).map(|n| Icon(n as u8))
-}
-
-/// Whether this terminal draws them. Nothing answers that without a round trip through
-/// the keyboard, so the ones known to are named. tmux swallows pictures.
-pub fn drawn_here() -> bool {
-    let var = |name: &str| std::env::var(name).unwrap_or_default().to_lowercase();
-    let term = var("TERM");
-    let known = var("TERM_PROGRAM") == "ghostty" || term.contains("ghostty") || term.contains("kitty") || !var("KITTY_WINDOW_ID").is_empty();
-    known && var("TMUX").is_empty() && !term.starts_with("tmux") && !term.starts_with("screen")
 }
 
 fn id(n: usize) -> u32 {
@@ -80,23 +66,6 @@ pub fn on() -> bool {
     return ON.get().is_some();
     #[cfg(test)]
     ON.with(|on| on.get().is_some())
-}
-
-fn send(out: &mut impl Write, id: u32, (wide, high): (u16, u16), kind: &str, bytes: &[u8]) -> io::Result<()> {
-    let data = cuacode::attach::base64(bytes);
-    let mut parts = data.as_bytes().chunks(4096).peekable();
-    let mut first = true;
-    while let Some(part) = parts.next() {
-        let more = u8::from(parts.peek().is_some());
-        write!(out, "\u{1b}_G")?;
-        if std::mem::take(&mut first) {
-            write!(out, "q=2,a=T,U=1,{kind},i={id},c={wide},r={high},")?;
-        }
-        write!(out, "m={more};")?;
-        out.write_all(part)?;
-        write!(out, "\u{1b}\\")?;
-    }
-    Ok(())
 }
 
 /// The pictures of the rail, one for each row of it and one to change it with: a new one
@@ -163,7 +132,7 @@ fn strip(wide: u16, high: u16, lines: &[Line]) -> Vec<u8> {
 pub fn unload(out: &mut impl Write) {
     if on() {
         for n in (0..ALL.len()).chain(STRIPS.0..STRIPS.0 + STRIPS.1) {
-            let _ = write!(out, "\u{1b}_Gq=2,a=d,d=I,i={}\u{1b}\\", id(n));
+            forget(out, id(n));
         }
     }
 }
@@ -173,12 +142,10 @@ pub fn put(buf: &mut Buffer, x: u16, y: u16, Icon(n): Icon, size: (u16, u16)) {
 }
 
 fn place(buf: &mut Buffer, x: u16, y: u16, id: u32, (wide, high): (u16, u16)) {
-    let style = Style::new().fg(Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8));
     for row in 0..high {
         for col in 0..wide {
             if let Some(cell) = buf.cell_mut((x + col, y + row)) {
-                let symbol: String = ['\u{10eeee}', PLACE[row as usize], PLACE[col as usize]].iter().collect();
-                cell.set_symbol(&symbol).set_style(style);
+                cell.set_symbol(&holder(row, col)).set_style(number(id));
             }
         }
     }

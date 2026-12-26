@@ -538,7 +538,7 @@ pub fn pieces(
                     out.push(plain(
                         "",
                         Style::new(),
-                        &format!("{} attached: {}", images.len(), images.join(", ")),
+                        &format!("{} attached: {}", images.len(), cuacode::attach::names(images).join(", ")),
                         Style::new().fg(ink::faint()),
                     ));
                 }

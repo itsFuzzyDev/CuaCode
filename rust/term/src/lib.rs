@@ -9,6 +9,7 @@ pub mod keys;
 pub mod launch;
 pub mod markdown;
 pub mod page;
+pub mod picture;
 pub mod text;
 #[cfg(target_os = "windows")]
 pub mod winpaste;

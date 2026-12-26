@@ -30,6 +30,7 @@ use ratatui::Terminal;
 use ratatui::backend::{CrosstermBackend, TestBackend};
 
 use app::{App, FRAME};
+use cuacode_term::picture;
 use chat::{Chat, Look};
 
 /// A reply arriving is drawn this often.
@@ -144,6 +145,7 @@ fn restore() {
     #[cfg(not(target_os = "windows"))]
     let _ = execute!(out, event::PopKeyboardEnhancementFlags);
     icons::unload(&mut out);
+    picture::unload(&mut out);
     let _ = write!(out, "\u{1b}]111\u{7}");
     let _ = execute!(out, DisableMouseCapture, DisableBracketedPaste, LeaveAlternateScreen, Show);
     let _ = disable_raw_mode();
@@ -158,8 +160,9 @@ fn run(mut app: App) -> io::Result<Option<PathBuf>> {
     // same page. Given back by `restore`; a terminal that does not know it ignores it.
     let (r, g, b) = theme::PAGE;
     write!(out, "\u{1b}]11;#{r:02x}{g:02x}{b:02x}\u{7}")?;
-    if !theme::few_colours() && icons::drawn_here() {
+    if !theme::few_colours() && picture::drawn_here() {
         icons::load(&mut out)?;
+        app.pictures.start();
     }
     // What makes shift+enter arrive as itself. A terminal that does not know it ignores
     // it, and ctrl+j is a new line everywhere.

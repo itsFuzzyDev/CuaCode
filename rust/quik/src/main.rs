@@ -72,6 +72,7 @@ use view::{ink, Drawn};
 use cuacode_term::Opened;
 use cuacode_term::ask::{ASK_AFTER, Ask, Press, answered, needs_you};
 use cuacode_term::input::{altgr, paths_as_images};
+use cuacode_term::picture::{self, Pictures};
 use cuacode_term::markdown::formatted;
 use cuacode_term::page::{Fresh, page};
 use cuacode_term::text::clip;
@@ -266,6 +267,7 @@ struct App {
     /// is on it. Only the field tracks this: a row of the transcript has nothing
     /// to light.
     hover: Option<(u16, u16)>,
+    pictures: Pictures,
     /// What each drawn row of the field is, put there by the last frame: the row
     /// on screen, the first column of its window, and which chip each column
     /// belongs to. A click needs exactly what the draw used, so it is kept rather
@@ -494,6 +496,7 @@ impl App {
             cutting: false,
             shots: Vec::new(),
             hover: None,
+            pictures: Pictures::default(),
             field_rows: Vec::new(),
             field_top: 0,
             field_left: 0,
@@ -1642,7 +1645,7 @@ impl App {
         // back, so this is the only chance to show what was asked. The row says
         // the pictures by name, the way a replayed one does.
         // One sent while a reply is being written waits above the field until it is read.
-        self.log.send(&text, images.iter().map(|i| i.name.clone()).collect());
+        self.log.send(&text, images.iter().map(attach::Shown::from).collect());
         match &mut self.sess {
             Some(sess) => match sess.chat(&text, &images) {
                 Ok(()) => {
@@ -1806,6 +1809,9 @@ impl App {
         // it. Set before anything is decided, because the light is a fact about
         // the pointer and not about what the click does.
         self.hover = (m.kind != MouseEventKind::Up(MouseButton::Left)).then_some((m.column, m.row));
+        if m.kind == MouseEventKind::Down(MouseButton::Left) && self.pictures.press((m.column, m.row).into(), &self.log, &self.attached()) {
+            return;
+        }
         // An open call has the wheel, the way it has the keyboard.
         if let Some(open) = &mut self.opened {
             match m.kind {
@@ -1848,6 +1854,19 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The pictures in the message being written.
+    fn attached(&self) -> Vec<attach::Shown> {
+        self.shots.iter().map(|s| attach::Shown::from(&s.image)).collect()
+    }
+
+    /// The one of them the caret is by, when nothing else has the room over the message.
+    fn beside(&self) -> Option<attach::Shown> {
+        if self.menu.is_some() || self.prompt.is_some() || self.opened.is_some() {
+            return None;
+        }
+        picture::beside(self.shots.iter().map(|s| (s.at, attach::Shown::from(&s.image))), self.caret)
     }
 
     /// The shot under a screen position, if the pointer is on a chip.
@@ -1948,6 +1967,10 @@ impl App {
             self.mark = Some(answered());
             self.prompt = None;
             self.opened = None;
+            return true;
+        }
+
+        if self.pictures.key(k.code) {
             return true;
         }
 
@@ -2956,6 +2979,21 @@ fn frame_wait(idle: Duration, moving: bool) -> u64 {
     }
 }
 
+/// One frame, and the pictures that are new in it.
+fn paint(term: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App) -> io::Result<()> {
+    let mut new = Vec::new();
+    term.draw(|f| {
+        draw(f, app);
+        new = app.pictures.notice(f.buffer_mut());
+    })?;
+    if !new.is_empty() {
+        use std::io::Write;
+        term.backend_mut().write_all(&new)?;
+        term.backend_mut().flush()?;
+    }
+    Ok(())
+}
+
 fn run(mut app: App) -> io::Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -2985,6 +3023,9 @@ fn run(mut app: App) -> io::Result<()> {
         EnableBracketedPaste,
         SetBackgroundColor(TermColor::Rgb { r: view::PAGE.0, g: view::PAGE.1, b: view::PAGE.2 })
     )?;
+    if picture::drawn_here() {
+        app.pictures.start();
+    }
     let mut term = Terminal::new(CrosstermBackend::new(stdout))?;
 
     // The console's input mode, taken now and held for as long as this screen is
@@ -3007,7 +3048,7 @@ fn run(mut app: App) -> io::Result<()> {
         // drift is actually caught -- nothing tells this process that another one
         // moved the mode.
         console.reassert();
-        let arrived = app.pump();
+        let arrived = app.pump() | app.pictures.arrived();
         if arrived {
             said = Some(Instant::now());
         }
@@ -3024,11 +3065,11 @@ fn run(mut app: App) -> io::Result<()> {
         // the whole of what can change it then.
         let moving = app.animating();
         if arrived || moving {
-            term.draw(|f| draw(f, &mut app))?;
+            paint(&mut term, &mut app)?;
         }
 
         // An answer on its way is looked for as often as one arriving.
-        let owed = app.sess.as_ref().is_some_and(Session::expecting);
+        let owed = app.pictures.busy() || app.sess.as_ref().is_some_and(Session::expecting);
         let tick = frame_wait(if owed { Duration::ZERO } else { said.map_or(Duration::MAX, |at| at.elapsed()) }, moving);
         if event::poll(Duration::from_millis(tick))? {
             match event::read() {
@@ -3075,7 +3116,7 @@ fn run(mut app: App) -> io::Result<()> {
             // event -- a stream is a thousand events, and the top of the loop has
             // already taken in what just arrived.
             if !app.animating() {
-                term.draw(|f| draw(f, &mut app))?;
+                paint(&mut term, &mut app)?;
             }
         }
     };
@@ -3083,6 +3124,7 @@ fn run(mut app: App) -> io::Result<()> {
     if let Some(sess) = &mut app.sess {
         sess.close();
     }
+    picture::unload(term.backend_mut());
     disable_raw_mode()?;
     #[cfg(not(target_os = "windows"))]
     execute!(term.backend_mut(), event::PopKeyboardEnhancementFlags)?;
@@ -3553,6 +3595,7 @@ fn draw(f: &mut Frame, app: &mut App) {
         text.width.max(1) as usize,
         shimmer,
     );
+    let pieces = view::with_pictures(pieces, &app.log.rows, text.width.max(1) as usize, &app.pictures);
     let Drawn { lines, spans, anchors, links } = view::draw(&pieces, text.width.max(1) as usize);
     app.spans = spans;
     app.anchors = anchors;
@@ -3671,6 +3714,19 @@ fn draw(f: &mut Frame, app: &mut App) {
             body_at,
         );
     }
+    draw_pictures(f, app, text);
+}
+
+/// The picture the message is being written with, over the end of the conversation, or the
+/// one that was asked for large, over all of it.
+fn draw_pictures(f: &mut Frame, app: &App, over: Rect) {
+    if app.prompt.is_some() {
+        app.pictures.shut();
+    }
+    if let Some(image) = app.beside() {
+        app.pictures.float(f.buffer_mut(), over, &image, app.hover.map(Into::into));
+    }
+    app.pictures.large(f.buffer_mut(), over);
 }
 
 /// The field as it stood before a deletion, for ctrl-y to come back to.
@@ -3851,7 +3907,8 @@ fn draw_home(f: &mut Frame, app: &mut App, column: Rect) {
     // The word the program is, once, and it steps aside for a menu: the menu
     // bottoms out on the rows just above the rule, and a wordmark cut in half by a
     // list reads as a bug.
-    if app.menu.is_none() {
+    let pictured = app.pictures.is_large() || top >= room.y + 2 && app.beside().is_some_and(|image| app.pictures.floats(&image));
+    if app.menu.is_none() && !pictured {
         f.render_widget(
             Paragraph::new(centre_in(
                 Line::from(Span::styled("cuacode", Style::new().fg(ink::text()))),
@@ -3861,7 +3918,7 @@ fn draw_home(f: &mut Frame, app: &mut App, column: Rect) {
         );
     }
     let mut y = top + logo_h + 1;
-    if !name.is_empty() {
+    if !name.is_empty() && !pictured {
         f.render_widget(
             Paragraph::new(centre_in(Line::from(name), width as usize)),
             at(y, 1),
@@ -3890,6 +3947,7 @@ fn draw_home(f: &mut Frame, app: &mut App, column: Rect) {
         width: column.width,
         height: rule_at.saturating_sub(1).saturating_sub(room.y),
     });
+    draw_pictures(f, app, Rect { x, y: room.y, width, height: rule_at.saturating_sub(room.y) });
 }
 
 /// Who would answer a message: the model, the provider that serves it and the effort
@@ -4036,6 +4094,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| draw(f, app)).unwrap();
         let buf = term.backend().buffer();
+        app.pictures.notice(buf);
         (0..h)
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
@@ -4195,6 +4254,33 @@ mod tests {
             app.feed(answer(said));
             assert_eq!(app.opened.as_ref().unwrap().lines[0].to_string(), said);
         }
+    }
+
+    /// Over the message while it is written, under it once it is sent, and large when it is
+    /// pressed.
+    #[test]
+    fn a_picture_is_shown_before_and_after_it_is_sent() {
+        // A gray picture, 400 by 160.
+        let shot = "iVBORw0KGgoAAAANSUhEUgAAAZAAAACgCAAAAAAH2WUJAAAA8UlEQVR42u3RMQEAAAzCMKQjHQl7d6QSmlSvigVABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRABASIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgAARECACAkRAgAiIgADR1QABaQdUNdW0kgAAAABJRU5ErkJggg==";
+        let mut app = App::new(None);
+        app.pictures.start_with((10, 20));
+        let holds = |frame: &str| frame.lines().filter(|r| r.contains('\u{10eeee}')).count();
+        app.attach(attach::Image { name: "shot.png".into(), b64: shot.into() });
+        for (rows, what) in [(40, "the opening screen"), (20, "a short one")] {
+            let frame = frame_of(&mut app, 100, rows);
+            assert!(holds(&frame) > 0 && frame.contains("shot.png") && frame.contains('\u{2715}'), "{what}\n{frame}");
+        }
+        app.log.send("what is this", app.attached());
+        (app.shots, app.input, app.caret) = (Vec::new(), String::new(), 0);
+        let frame = frame_of(&mut app, 100, 40);
+        assert_eq!(holds(&frame), 8, "{frame}");
+        let line = frame.lines().position(|r| r.contains('\u{10eeee}')).unwrap() as u16;
+        let down = |row| MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 12, row, modifiers: KeyModifiers::NONE };
+        app.mouse(down(line + 2));
+        let frame = frame_of(&mut app, 100, 40);
+        assert!(frame.contains("400 \u{d7} 160") && frame.contains("esc to close"), "{frame}");
+        assert!(app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        assert_eq!(holds(&frame_of(&mut app, 100, 40)), 8);
     }
 
     /// What was sent during a reply stands over the rule until it is read, and gives way
