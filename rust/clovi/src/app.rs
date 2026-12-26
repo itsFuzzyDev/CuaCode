@@ -148,6 +148,8 @@ pub struct App {
     went: Option<(usize, usize, usize)>,
     pub rail: Rail,
     pub strips: icons::Strips,
+    /// The pill has a box of its own where there is room, and not the edge of the message's.
+    pub boxed: bool,
     pub pictures: Pictures,
     /// How big a cell is in pixels, where the terminal says so.
     pub cell: Option<(u16, u16)>,
@@ -255,6 +257,7 @@ impl App {
             went: None,
             rail: Rail::default(),
             strips: icons::Strips::default(),
+            boxed: false,
             pictures: Pictures::default(),
             cell: None,
             flash: None,
@@ -308,6 +311,8 @@ impl App {
         let root = cuacode::state_root();
         let mut app = App::new(Some(sess));
         app.host = host;
+        // On trial: `CLOVI_PILL=box` has the pill the way it was.
+        app.boxed = std::env::var("CLOVI_PILL").is_ok_and(|v| v == "box");
         app.hosts = hosts::load(&root);
         app.home = home.map(Path::to_path_buf);
         app.opening = opening;

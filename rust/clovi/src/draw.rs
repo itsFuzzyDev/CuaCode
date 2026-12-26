@@ -45,8 +45,10 @@ struct Fit {
     across: Rect,
     /// Too narrow for the rail and the margin.
     narrow: bool,
-    /// Too small for a box around the pill, which is then in the top edge of the message's.
+    /// Too small for more than one row of what is waiting, or for a box around the pill.
     flat: bool,
+    /// The pill is in the top edge of the message's box, and not in one of its own.
+    edge: bool,
     /// Tall enough for air: around the edges, and inside the message box.
     tall: bool,
     header: bool,
@@ -55,7 +57,7 @@ struct Fit {
 }
 
 impl Fit {
-    fn of(area: Rect) -> Fit {
+    fn of(area: Rect, boxed: bool) -> Fit {
         let (w, h) = (area.width, area.height);
         let narrow = w < 60;
         let width = if narrow { w } else { (w - 4).min(WIDEST) };
@@ -63,6 +65,7 @@ impl Fit {
             across: Rect { x: area.x + (w - width) / 2, width, ..area },
             narrow,
             flat: narrow || h < 24,
+            edge: !boxed || narrow || h < 24,
             tall: h >= 28,
             header: h >= 14,
             text: if h < 14 { 1 } else { (h as usize / 3).clamp(1, 10) },
@@ -72,7 +75,7 @@ impl Fit {
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
-    let fit = Fit::of(area);
+    let fit = Fit::of(area, app.boxed);
     // Where the pointer was on the frame before, which is what it is on until this one is up.
     app.over = app.hover.and_then(|at| app.hit(at));
     app.hits.clear();
@@ -107,7 +110,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         Rect { y: *below, height, ..across }
     };
     let message = take(&mut below, shown as u16 + 3);
-    let pill_at = (!fit.flat && app.pill().is_some()).then(|| take(&mut below, 3));
+    let pill_at = (!fit.edge && app.pill().is_some()).then(|| take(&mut below, 3));
     let top = if fit.header { 2 + air } else { 0 };
     let waiting = steps::waiting(&app.log);
     let waiting_at = (!waiting.is_empty()).then(|| {
@@ -184,7 +187,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         waiting_rows(buf, at, fit, app, &waiting);
     }
     let caret = composer(buf, message, fit, app, &rows, shown);
-    if let Some(at) = pill_at.or((fit.flat && message.height >= 4).then_some(message)) {
+    if let Some(at) = pill_at.or((fit.edge && message.height >= 4).then_some(message)) {
         pill_row(buf, at, fit, app);
     }
     caret
@@ -955,7 +958,7 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
     let tick = (app.born.elapsed().as_millis() / SPIN_EVERY.as_millis()) as usize;
     // In the message's edge the words start where the message's do, with the mark before them.
     let edge = if state.marked() { PAD + 1 } else { PAD + 3 };
-    let around = if fit.flat { edge + PAD + 1 } else { 2 * PAD };
+    let around = if fit.edge { edge + PAD + 1 } else { 2 * PAD };
     let face = pill::face(&state, &doing, tick, cost, (at.width as usize).saturating_sub(around as usize));
     if face.text.is_empty() {
         return;
@@ -972,8 +975,8 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
     };
     let time = since.unwrap_or(app.born.elapsed());
     let wide = columns(&face.text) as u16;
-    let around = if fit.flat { at } else { Rect { width: wide + 2 * PAD, ..at } };
-    if fit.flat {
+    let around = if fit.edge { at } else { Rect { width: wide + 2 * PAD, ..at } };
+    if fit.edge {
         edged(buf, around, face.border);
     } else {
         boxed(buf, around, face.border);
@@ -981,8 +984,8 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
     if let Some(light) = light {
         orbit(buf, around, light, time);
     }
-    let (x, y) = if fit.flat { (at.x + edge, at.y) } else { (at.x + PAD, at.y + 1) };
-    if fit.flat {
+    let (x, y) = if fit.edge { (at.x + edge, at.y) } else { (at.x + PAD, at.y + 1) };
+    if fit.edge {
         buf.set_string(x - 1, y, " ".repeat(wide as usize + 2), Style::new());
     }
     put_runs(buf, x, y, &runs);
@@ -1167,6 +1170,7 @@ mod tests {
     #[test]
     fn a_running_turn_says_what_it_is_doing_in_the_pill_and_not_in_the_chat() {
         let mut app = working();
+        app.boxed = true;
         seen(&mut app, 100, 30);
         token(&mut app, "thinking", json!("Okay, let me now run the next tools"));
         app.pump();
@@ -1591,7 +1595,24 @@ mod tests {
         feed(&mut app, "token", json!({ "state": "error", "status": "error", "token": whole, "short": "No API key" }));
         let rows = seen(&mut app, 100, 40);
         assert_eq!(rows.iter().filter(|r| r.contains("HOST_KEY")).count(), 1, "{rows:#?}");
-        assert!(rows.iter().any(|r| r.trim_matches([' ', '│']) == "No API key"), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("╭") && r.contains(" No API key ")), "{rows:#?}");
+    }
+
+    /// In the message's edge it takes no room from the chat, and in a box it takes its three rows.
+    #[test]
+    fn the_pill_is_in_the_edge_of_the_message_or_in_a_box() {
+        for (boxed, w, h, rows) in [(false, 100, 40, 0), (true, 100, 40, 3), (true, 100, 22, 0), (true, 50, 40, 0)] {
+            let mut app = working();
+            app.boxed = boxed;
+            let with = seen(&mut app, w, h);
+            let chat = app.area.height;
+            assert_eq!(with.iter().filter(|r| r.contains("3 tools")).count(), 1, "{with:#?}");
+            assert_eq!(with.iter().any(|r| r.contains("╭") && r.contains("3 tools")), rows == 0, "{with:#?}");
+            // The same window with no pill in it.
+            let mut idle = App::new(None);
+            seen(&mut idle, w, h);
+            assert_eq!(idle.area.height - chat, rows, "{w}x{h} {boxed}");
+        }
     }
 
     /// Lists of settings show both keys, and the settings page marks what is for this chat only.
