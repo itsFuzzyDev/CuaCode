@@ -45,6 +45,7 @@ final class Worker {
         Front.shared.working = name
         switch op {
         case "open":
+            Front.shared.did(); defer { Front.shared.did() }
             try Apps.begin(name, c["open"] as? String, fresh: c["fresh"] as? Bool ?? false)
             // Its window can be a moment behind the app, and what is in it a moment behind that.
             let t = try Apps.target(name, window: nil, patience: 10)
@@ -140,6 +141,7 @@ final class Worker {
         for (i, s) in steps.enumerated() {
             if stopped { wrong = "Stopped by the person."; break }
             let there = front()
+            Front.shared.did(); defer { Front.shared.did() }
             do { done.append(try step(s, t, hands, had)) } catch let e as Failure { wrong = stopped ? "Stopped by the person." : "Step \(i + 1) did not work: \(e.say)"; break }
             Live.shared.nudge()
             last = ["click", "type", "key", "menu", "drag"].contains { s[$0] != nil } && !there && !front()

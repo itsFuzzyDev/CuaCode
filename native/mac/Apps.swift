@@ -10,26 +10,53 @@ final class Front {
     var working: String? { get { lock.lock(); defer { lock.unlock() }; return name } set { lock.lock(); name = newValue; back = 0; lock.unlock() } }
     private let lock = NSLock()
     private var name: String?, back = 0
-    private var last: NSRunningApplication?, pressed = Date.distantPast
+    private var last: NSRunningApplication?
+    /// When the person last did what changes apps for sure, and what can but mostly does not, such
+    /// as a click on a link in the app they are in.
+    private var sure = Date.distantPast, maybe = Date.distantPast, acted = Date.distantPast
+
+    /// The agent has just done something in its app, which can bring that forward.
+    func did() { lock.lock(); acted = Date(); lock.unlock() }
+
+    /// Whether the person went to this app, or it came by itself.
+    static func theirs(sure: Double, maybe: Double, acted: Double) -> Bool { sure < 0.8 || (maybe < 0.8 && acted > 2) }
+    private func theirs() -> Bool {
+        lock.lock(); let a = acted; lock.unlock()
+        let now = Date()
+        return Front.theirs(sure: now.timeIntervalSince(sure), maybe: now.timeIntervalSince(maybe), acted: now.timeIntervalSince(a))
+    }
+    /// A click in a window of the app in front stays there. One on another window, the Dock or the
+    /// menu bar is how a person goes somewhere.
+    private func clicked() {
+        guard working != nil else { return }
+        let at = NSEvent.mouseLocation, p = CGPoint(x: at.x, y: CGDisplayBounds(CGMainDisplayID()).height - at.y)
+        // Asked of macOS and not read off the list of windows: some apps have one over the whole
+        // screen that nobody sees and no click lands on.
+        var hit: AXUIElement?, owner: pid_t = 0
+        let all = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(all, 0.3)
+        if AXUIElementCopyElementAtPosition(all, Float(p.x), Float(p.y), &hit) == .success, let hit { AXUIElementGetPid(hit, &owner) }
+        // Where it cannot say, most clicks are in the app somebody is in.
+        if owner == 0 || owner == last?.processIdentifier { maybe = Date() } else { sure = Date() }
+    }
 
     /// On the main thread, once.
     func watch() {
         last = NSWorkspace.shared.frontmostApplication
-        // How a person changes apps: a click, a key with command, or a swipe to another desktop.
-        // Typing is none of those, and somebody who is typing did not ask for another app.
-        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .flagsChanged, .keyDown]) { [weak self] e in
-            if e.type == .leftMouseDown || e.type == .leftMouseUp || e.modifierFlags.contains(.command) { self?.pressed = Date() }
-            else if e.type == .flagsChanged, [54, 55].contains(e.keyCode) { self?.pressed = Date() }
-            else if e.type == .keyDown, [36, 76].contains(e.keyCode) { self?.pressed = Date() }      // return, in a launcher
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .flagsChanged, .keyDown]) { [weak self] e in
+            guard let self else { return }
+            if e.type == .leftMouseDown { self.clicked() }
+            else if e.modifierFlags.contains(.command) || (e.type == .flagsChanged && [54, 55].contains(e.keyCode)) { self.sure = Date() }
+            else if e.type == .keyDown, [36, 76].contains(e.keyCode) { self.maybe = Date() }        // return, in a launcher
         }
         let c = NSWorkspace.shared.notificationCenter
-        c.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.pressed = Date() }
+        c.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.sure = Date() }
         c.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { n in
             if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { Awake.lost(app.processIdentifier) }
         }
         c.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             guard let self, let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            if let want = self.working, Date().timeIntervalSince(self.pressed) > 0.8, let last = self.last, !last.isTerminated,
+            if let want = self.working, !self.theirs(), let last = self.last, !last.isTerminated,
                last.processIdentifier != app.processIdentifier, Apps.running(want)?.processIdentifier == app.processIdentifier {
                 self.lock.lock(); self.back += 1; let often = self.back > 3; self.lock.unlock()
                 if !often {
