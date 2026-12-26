@@ -456,6 +456,7 @@ fn cache_pill(buf: &mut Buffer, chat: Rect, end: u16, app: &mut App) {
     let size = whole(app.snap().context_used);
     let said = match cache {
         Cache::Gone => "Probable cache miss".to_string(),
+        Cache::Stale(_) => "Stale session".to_string(),
         Cache::Ends(mins) => format!("Cache likely ends in {mins}m"),
     };
     let x = chat.x + PAD;
@@ -463,7 +464,7 @@ fn cache_pill(buf: &mut Buffer, chat: Rect, end: u16, app: &mut App) {
     let Some(words) = [format!(" {size} context{JOIN}{said} "), format!(" {size}{JOIN}{said} ")].into_iter().find(fits) else { return };
     let on = Rect { x, y: chat.bottom(), width: columns(&words) as u16, height: 1 };
     let pointed = app.over == Some(Hit::Cache) && app.select.is_none();
-    let tone = if cache == Cache::Gone { theme::amber() } else { theme::gray() };
+    let tone = if cache.is_missed() { theme::amber() } else { theme::gray() };
     Clear.render(on, buf);
     buf.set_style(on, Style::new().bg(if pointed { theme::marked() } else { theme::band() }));
     put_runs(buf, x, on.y, &[(words, Style::new().fg(if pointed { theme::bright() } else { tone }))]);
@@ -476,12 +477,14 @@ fn cache_pill(buf: &mut Buffer, chat: Rect, end: u16, app: &mut App) {
     }
     let (about, press) = match cache {
         Cache::Gone => (format!("Your next message will reprocess all {size} tokens."), "This is expensive, click to /compact first."),
+        Cache::Stale(hours) => (format!("This is a large session, last used {}.\nYour next message will reprocess all {size} tokens.", cuacode::cache::ago(hours)), "This is expensive, click to /compact first."),
         Cache::Ends(_) => (format!("After that, a message will reprocess all {size} tokens."), "Click to /compact."),
     };
-    let width = (columns(&about) as u16 + 4).min(chat.width.saturating_sub(PAD));
+    let wide = about.lines().map(columns).max().unwrap_or(0);
+    let width = (wide as u16 + 4).min(chat.width.saturating_sub(PAD));
     let inner = (width as usize).saturating_sub(4);
     let said = |text: &str, colour| wrap_text(text, inner).into_iter().map(move |line| Line::styled(line, Style::new().fg(colour)));
-    let lines: Vec<Line> = said(&about, theme::text()).chain(said(press, theme::amber())).collect();
+    let lines: Vec<Line> = about.lines().flat_map(|line| said(line, theme::text())).chain(said(press, theme::amber())).collect();
     let height = lines.len() as u16 + 2;
     if inner < 12 || height > chat.height {
         return;
@@ -1694,6 +1697,13 @@ mod tests {
         assert!(has(&mut app, 120, "Your next message will reprocess all 123k tokens.") && has(&mut app, 120, "This is expensive, click to /compact first."));
         click(&mut app, 14, y);
         assert_eq!(app.draft.plain().as_deref(), Some("/compact"));
+        // One that is opened again days later, also with a provider nobody knows about.
+        (app.still.cache_ends, app.still.replied) = (0, crate::when::now() - 75 * 3600);
+        assert!(has(&mut app, 120, " 123k context · Stale session"));
+        mouse(&mut app, MouseEventKind::Moved, 14, y);
+        seen(&mut app, 120, 40);
+        assert!(has(&mut app, 120, "large session, last used 3 days ago.") && has(&mut app, 120, "reprocess all 123k tokens."));
+        app.still.replied = 0;
         // Deleted or sent, what was being written is back.
         app.draft.set("");
         app.pump();

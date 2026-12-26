@@ -65,6 +65,8 @@ pub struct Snapshot {
     pub context_used: i64,
     /// When the provider probably lets go of the prompt of a long chat, or 0. See [`crate::cache`].
     pub cache_ends: i64,
+    /// When the last reply of a long chat was, or 0.
+    pub replied: i64,
     pub context_max: i64,
 
     /// The round that is generating, or the last one that did. Live figures are
@@ -333,6 +335,9 @@ impl Session {
         }
         if let Some(n) = p.cache_ends {
             self.snap.cache_ends = n;
+        }
+        if let Some(n) = p.replied {
+            self.snap.replied = n;
         }
         if let Some(s) = &p.phase {
             self.snap.phase = s.clone();

@@ -75,6 +75,7 @@ There are four groups:
   `cache_ends`, beside the settings, after every turn and as `{"state":"cache"}`, is when the
   provider has probably let go of this chat's prompt, in seconds since 1970. It is 0 for a
   chat under 100k tokens and where there is nothing to go by. See `handler/cachelife.py`.
+  `replied`, with it, is when the last reply of such a chat was, for one that is opened again.
 - **the menus** — `command.list`, `skill.list`, `fs.list`, `fs.find`, `dir.list`,
   `provider.list`, `session.list`, `tool.detail`, `context.report`,
   `usage.report`. These are `direct`: the loop is inside a turn for its whole

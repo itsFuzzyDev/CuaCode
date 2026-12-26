@@ -280,12 +280,14 @@ class Worker:
         return cachelife.standing(self.sess.records(), name, model, urlsplit(base).hostname or "")
 
     def cache_fields(self) -> dict:
-        """The same for the frontend, as a time so that it can count down by itself. 0 is that
-        there is nothing to say."""
-        try: return {"cache_ends": self.cache_now().get("ends", 0)}
+        """The same for the frontend, as times so that it can count by itself. 0 is that there is
+        nothing to say."""
+        try:
+            now = self.cache_now()
+            return {"cache_ends": now.get("ends", 0), "replied": now.get("replied", 0)}
         except Exception as e:
             faults.note("working out how long the cache lasts", e, "the hint about it is left out")
-            return {"cache_ends": 0}
+            return {"cache_ends": 0, "replied": 0}
 
     def announce_title(self, env=None):
         """Tell the frontend what this conversation is called, if that changed.
@@ -569,7 +571,7 @@ class Worker:
         return {"state": "compacting", "stage": ev.get("stage", ""), "folded": ev.get("folded", 0),
                 "freed": ev.get("freed", 0), "step": ev.get("done", 0), "steps": ev.get("of", 0),
                 # What was cached was the longer chat.
-                **({"cache_ends": 0} if ev.get("stage") == "done" else {})}
+                **({"cache_ends": 0, "replied": 0} if ev.get("stage") == "done" else {})}
 
     # ---- sessions ----
 

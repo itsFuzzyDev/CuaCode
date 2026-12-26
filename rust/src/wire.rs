@@ -132,6 +132,9 @@ pub struct Payload {
     /// When the provider probably lets go of this chat's prompt, in seconds since 1970.
     #[serde(default)]
     pub cache_ends: Option<i64>,
+    /// When the last reply of a long chat was.
+    #[serde(default)]
+    pub replied: Option<i64>,
     #[serde(default)]
     pub phase: Option<String>,
     #[serde(rename = "out_tokens", default)]

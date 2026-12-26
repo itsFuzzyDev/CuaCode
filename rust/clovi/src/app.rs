@@ -474,7 +474,9 @@ impl App {
         }
         let cached = self.cache().0;
         if cached != self.cached {
-            if cached == Some(Cache::Gone) {
+            // Not for another hour of the same.
+            let same = matches!((cached, self.cached), (Some(Cache::Stale(_)), Some(Cache::Stale(_))));
+            if cached.is_some_and(Cache::is_missed) && !same {
                 self.lit = Some(now);
             }
             self.cached = cached;
@@ -696,7 +698,7 @@ impl App {
     /// Whether the provider still has this chat, and the seconds until that changes. A reply
     /// that is running is using it.
     pub fn cache(&self) -> (Option<Cache>, Option<i64>) {
-        if self.running() { (None, None) } else { cuacode::cache::at(self.snap().cache_ends, when::now()) }
+        if self.running() { (None, None) } else { cuacode::cache::at(self.snap().cache_ends, self.snap().replied, when::now()) }
     }
 
     /// Whether something was asked for and is on its way.
@@ -735,7 +737,7 @@ impl App {
 
     /// Somebody did something.
     fn back_here(&mut self) {
-        if self.here.elapsed() >= AWAY && self.cached == Some(Cache::Gone) {
+        if self.here.elapsed() >= AWAY && self.cached.is_some_and(Cache::is_missed) {
             self.lit = Some(Instant::now());
         }
         self.here = Instant::now();

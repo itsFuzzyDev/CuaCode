@@ -49,11 +49,13 @@ def test_when_it_is_usually_gone():
 def test_what_is_said_of_a_chat():
     store.write_json(cache._path(), {"read": True, "seen": {"p m": [[60 + n, 1.0] for n in range(30)] + [[300 + n, 0.0] for n in range(30)]}})
     now = cache.standing([reply(0, 200_000)], "p", "m")
-    assert now == {"ends": round(START.timestamp()) + 300, "used": 200_010, "learned": True}
+    at = round(START.timestamp())
+    assert now == {"replied": at, "ends": at + 300, "used": 200_010, "learned": True}
     assert "probably lasts another 4 minutes" in cache.said(now, now["ends"] - 240)
     assert "ran out 2 hours ago" in cache.said(now, now["ends"] + 7200) and "all 200k tokens again" in cache.said(now, now["ends"] + 60)
     assert cache.standing([reply(0, 50_000)], "p", "m") == {}, "a small one"
-    assert cache.standing([reply(0, 200_000)], "p", "n") == {}, "the model was changed"
+    other = cache.standing([reply(0, 200_000)], "q", "n")
+    assert (other["replied"], other["ends"], cache.said(other)) == (at, 0, ""), "the model was changed"
     assert cache.standing([reply(0, 200_000), {"t": "compact"}], "p", "m") == {}
     assert cache.life("p", "new") == (300, True), "as the others there"
     assert cache.life("q", "x", "api.anthropic.com") == (300, False) and cache.life("q", "x", "host") is None

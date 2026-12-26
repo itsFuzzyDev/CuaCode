@@ -127,21 +127,22 @@ def life(provider: str, model: str, host: str = ""):
 
 
 def standing(records: list, provider: str, model: str, host: str = "") -> dict:
-    """When the prompt of the last reply is let go of: `{ends, used, learned}`, or nothing when it is
-    small, was another model's, or nobody can say."""
+    """When the last reply was and when its prompt is let go of: `{replied, ends, used, learned}`, or
+    nothing for a small one. `ends` is 0 when nobody can say, or when it was another model's."""
     for r in reversed(records):
         if r.get("t") == "compact": return {}
         if not (name := _of(r)): continue
         used = r["u"]["in"] + (r["u"].get("out") or 0)
-        if name != f"{provider} {model}" or used < HIGH or not (known := life(provider, model, host)): return {}
-        return {"ends": round(_at(r) + known[0]), "used": used, "learned": known[1]}
+        if used < HIGH or not (at := _at(r)): return {}
+        secs, learned = (name == f"{provider} {model}" and life(provider, model, host)) or (0, False)
+        return {"replied": round(at), "ends": round(at + secs) if secs else 0, "used": used, "learned": learned}
     return {}
 
 
 def said(now: dict, at: float = None) -> str:
     """The same as a sentence, for /context."""
     from handler.usage import amount
-    if not now: return ""
+    if not now.get("ends"): return ""
     left = now["ends"] - (at or time.time())
     mins = max(round(abs(left) / 60), 1)
     span = f"{mins} minute{'' if mins == 1 else 's'}" if mins < 120 else f"{round(mins / 60)} hours"

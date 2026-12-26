@@ -2809,7 +2809,7 @@ fn switch_refusal(snap: Option<&Snapshot>) -> Option<&'static str> {
 /// Whether the provider still has a long chat, where there is something to say about it.
 fn cache_now(snap: &Snapshot) -> Option<Cache> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
-    cuacode::cache::at(snap.cache_ends, now.as_secs() as i64).0
+    cuacode::cache::at(snap.cache_ends, snap.replied, now.as_secs() as i64).0
 }
 
 /// The window the conversation has filled, as `12k of 200k`, in the wire's own
@@ -2880,6 +2880,7 @@ fn status_line(snap: &Snapshot, width: usize, ms: u128, step: Option<String>) ->
     if !snap.state.busy() {
         let said = match cache_now(snap) {
             Some(Cache::Gone) => "probable cache miss, good time to /compact".to_string(),
+            Some(Cache::Stale(_)) => "stale session, good time to /compact".to_string(),
             Some(Cache::Ends(mins)) => format!("cache likely ends in {mins}m"),
             None => String::new(),
         };
