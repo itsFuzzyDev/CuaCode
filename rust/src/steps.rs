@@ -668,6 +668,24 @@ fn capital(text: &str) -> String {
     }
 }
 
+/// What is waiting to be read, oldest first: its words on one line, and when that is.
+pub fn waiting(log: &Transcript) -> Vec<(String, &'static str)> {
+    let running = log.running().is_some();
+    let line = |w: &crate::transcript::Waiting| {
+        let mut said = w.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !w.images.is_empty() && !said.contains("[image ") {
+            said = format!("{said} [{}]", w.images.join("] [")).trim().to_string();
+        }
+        let when = match (running, w.command) {
+            (false, _) => "next",
+            (true, true) => "runs after this reply",
+            (true, false) => "sends after this step",
+        };
+        (said, when)
+    };
+    log.waiting().iter().map(line).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -910,6 +928,49 @@ mod tests {
         c.0.sent_as("msg-2");
         c.read("b").text("content", "Both.").end("done");
         assert_eq!(c.lines(), [["> go", "Read a", "> and the tests", "Read b", "Both."]]);
+    }
+
+    #[test]
+    fn what_is_sent_during_a_turn_waits_until_it_is_read() {
+        let mut c = Chat::new();
+        let send = |c: &mut Chat, text: &str, id: &str, command: bool| {
+            c.0.send(text, Vec::new());
+            c.0.sent_as(id);
+            c.send("status", id, json!({"type": "chat_queued", "command": command}));
+        };
+        c.say("go").read("a");
+        send(&mut c, "/compact", "m2", true);
+        send(&mut c, "and\nthe tests", "m3", false);
+        send(&mut c, "never mind", "m4", false);
+        assert_eq!(c.lines(), [["> go", "Read a"]], "nothing in the chat that was not read");
+        let when = |c: &Chat| waiting(&c.0);
+        assert_eq!(when(&c)[..2], [("/compact".into(), "runs after this reply"), ("and the tests".into(), "sends after this step")]);
+        // The newest can be had back, by its own words.
+        assert_eq!(c.0.recallable().unwrap().id, "m4");
+        let back = wire::parse(r#"{"type":"status","id":"m4","data":{"type":"chat_recalled"}}"#).unwrap();
+        assert_eq!(c.0.recalled(&back).as_deref(), Some("never mind"));
+        c.send("status", "m3", json!({"type": "chat_read"}));
+        c.read("b").text("content", "Both.").end("done");
+        assert_eq!(c.lines(), [["> go", "Read a", "> and\nthe tests", "Read b", "Both."]]);
+        assert_eq!(when(&c), [("/compact".to_string(), "next")]);
+        // The command is a turn of its own once it runs, and nothing is left waiting.
+        c.send("status", "m2", json!({"type": "chat_read"}));
+        assert!(c.0.running().is_some() && when(&c).is_empty());
+        c.send("status", "m2", json!({"status": "idle"}));
+        assert_eq!(c.lines()[1], ["> /compact"]);
+    }
+
+    #[test]
+    fn an_older_worker_or_one_that_is_gone_leaves_nothing_waiting() {
+        for (id, data) in [("m2", json!({"type": "chat_queued"})), ("worker-exit", json!({"state": "error", "error": "gone"}))] {
+            let mut c = Chat::new();
+            c.say("go").read("a");
+            c.0.send("more", Vec::new());
+            c.0.sent_as("m2");
+            c.send("status", id, data);
+            assert!(c.0.waiting().is_empty());
+            assert!(c.lines()[0].contains(&"> more".to_string()), "{:?}", c.lines());
+        }
     }
 
     #[test]

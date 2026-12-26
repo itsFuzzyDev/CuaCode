@@ -205,16 +205,32 @@ pub struct Transcript {
     /// Messages typed into a running turn, by the id they went out under. One the
     /// turn never read comes back as a turn of its own, answered under that id.
     typed: Vec<(usize, String)>,
+    /// What was sent while a turn ran and nobody has read yet, oldest first. No row until
+    /// it is read: a line in the chat says the model saw it there.
+    waiting: Vec<Waiting>,
     /// Where the newest round's calls start and how many there are. Two rounds with
     /// no words between them sit side by side in `rows` and are still two rounds.
     batch: (usize, usize),
 }
 
+/// A message or a command that was sent and has not been read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Waiting {
+    pub text: String,
+    /// The names of what is attached.
+    pub images: Vec<String>,
+    /// The id it went out under, empty until it has.
+    pub id: String,
+    /// Whether it waits for the turn to end rather than for the next step.
+    pub command: bool,
+}
+
 impl Transcript {
     /// Fold one event in. Returns whether it drew anything.
     pub fn apply(&mut self, ev: &Event) -> bool {
+        let moved = self.keep_waiting(ev);
         self.keep_time(ev);
-        let drew = self.fold(ev);
+        let drew = self.fold(ev) || moved;
         match (ev.env.kind.as_str(), ev.state(), ev.status()) {
             ("token", "done", _) => self.close(How::Done),
             ("token", "cancelled", _) => self.close(How::Stopped),
@@ -459,8 +475,77 @@ impl Transcript {
         self.rows.push(Row::User { text: text.to_string(), images });
     }
 
-    /// The id the last `say` went to the worker under.
+    /// Draw what was just sent: a line of the chat, or something waiting when a turn is
+    /// still running and has yet to read it.
+    pub fn send(&mut self, text: &str, images: Vec<String>) {
+        if self.running().is_some() || !self.waiting.is_empty() {
+            self.waiting.push(Waiting { text: text.to_string(), images, id: String::new(), command: false });
+        } else {
+            self.say(text, images);
+        }
+    }
+
+    pub fn waiting(&self) -> &[Waiting] {
+        &self.waiting
+    }
+
+    /// The newest thing waiting, when it can be taken back into the message. One with an
+    /// image cannot: only the image's name is kept here.
+    pub fn recallable(&self) -> Option<&Waiting> {
+        self.waiting.last().filter(|w| w.images.is_empty() && !w.id.is_empty())
+    }
+
+    /// The words of a message the worker says it has given back, which stops it waiting.
+    pub fn recalled(&mut self, ev: &Event) -> Option<String> {
+        if ev.env.data.get("type").and_then(Value::as_str) != Some("chat_recalled") {
+            return None;
+        }
+        let at = self.waiting.iter().position(|w| w.id == ev.env.id)?;
+        Some(self.waiting.remove(at).text)
+    }
+
+    /// The last `send` did not go out.
+    pub fn unsent(&mut self) {
+        self.waiting.retain(|w| !w.id.is_empty());
+    }
+
+    /// What the worker says about the messages that are waiting. Returns whether one moved.
+    fn keep_waiting(&mut self, ev: &Event) -> bool {
+        if ev.env.id == "worker-exit" {
+            // Nobody is left to read them, and the words should not go with it.
+            let any = !self.waiting.is_empty();
+            while !self.waiting.is_empty() {
+                self.arrive(0);
+            }
+            return any;
+        }
+        let Some(at) = self.waiting.iter().position(|w| !w.id.is_empty() && w.id == ev.env.id) else { return false };
+        match ev.env.data.get("type").and_then(Value::as_str) {
+            Some("chat_queued") => match ev.env.data.get("command").and_then(Value::as_bool) {
+                Some(command) => self.waiting[at].command = command,
+                // An older worker on another computer, which never says when it reads one.
+                None => self.arrive(at),
+            },
+            Some("chat_read") => self.arrive(at),
+            _ if matches!(ev.status(), "running" | "tooling") => self.arrive(at),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Put a waiting message in the chat, where it was read.
+    fn arrive(&mut self, at: usize) {
+        let Waiting { text, images, id, .. } = self.waiting.remove(at);
+        self.say(&text, images);
+        self.sent_as(&id);
+    }
+
+    /// The id the last `send` or `say` went to the worker under.
     pub fn sent_as(&mut self, id: &str) {
+        if let Some(last) = self.waiting.last_mut() && last.id.is_empty() {
+            last.id = id.to_string();
+            return;
+        }
         let last = self.rows.len().checked_sub(1);
         if let Some((row, slot)) = self.typed.last_mut() && Some(*row) == last {
             *slot = id.to_string();

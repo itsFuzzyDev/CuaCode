@@ -159,6 +159,18 @@ All three carry `result`:
 `result.text` and `result.stop` has the whole answer; a client that draws a
 transcript reads the tokens and ignores it.
 
+### A `chat` sent while a turn is running
+
+It waits, and each step of that is a `status` event on its own id:
+
+- `{"type":"chat_queued","command":false}` - it is waiting. Words are read by the model at
+  its next round. With `"command":true` it opens with a `/command`, which runs once the turn
+  is over.
+- `{"type":"chat_read"}` - it was read, or its own turn is starting. Words the turn never
+  got to become the next turn, under the same id.
+- `{"type":"chat_recalled"}` - it was taken back by `{"action":"chat.recall","id":"<the
+  chat's id>"}`. One that has already been read gets no answer.
+
 ## The policy: what a program says about a run
 
 Every field is optional, and all of them are additive — a client that sends

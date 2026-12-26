@@ -70,6 +70,8 @@ pub enum Hit {
     /// A mark of the rail, by its place in it.
     Rail(usize),
     Newest,
+    /// The newest message that has not been read, which comes back to be changed.
+    Recall,
     /// One of the chats the empty screen offers.
     Resume(usize),
     Row(usize),
@@ -124,8 +126,6 @@ pub struct App {
     pub speed: Speed,
     pub thought: String,
     thought_at: Instant,
-    /// Commands typed while a turn ran. The worker reads no commands inside one.
-    held: Vec<String>,
 
     pub place: Place,
     /// Where the chat was being read when every step was closed.
@@ -236,7 +236,6 @@ impl App {
             speed: Speed::default(),
             thought: String::new(),
             thought_at: now,
-            held: Vec::new(),
             place: Place::End,
             was_at: None,
             seen: 0,
@@ -515,6 +514,18 @@ impl App {
         } else if ev.env.kind == "token" {
             self.retry = None;
         }
+        if let Some(text) = self.log.recalled(&ev) {
+            // Before what has been typed since, which is kept.
+            let since = self.draft.save();
+            if self.draft.is_empty() {
+                self.draft.set(&text);
+            } else {
+                let mut units = since["units"].as_array().cloned().unwrap_or_default();
+                units.insert(0, json!(format!("{text}\n")));
+                self.draft.restore(&json!({ "units": units }));
+            }
+            return;
+        }
         let was = self.running();
         self.log.apply(&ev);
         // A chat that is opened again has its names with the thoughts they were given for.
@@ -561,10 +572,6 @@ impl App {
             }
             _ => None,
         };
-        if !self.held.is_empty() {
-            let next = self.held.remove(0);
-            self.send_text(&next);
-        }
     }
 
     /// Take a question down without an answer: what asked it is gone.
@@ -586,7 +593,6 @@ impl App {
         self.after = None;
         self.stopping = false;
         self.retry = None;
-        self.held.clear();
         self.follow();
         (self.railed, self.went) = (None, None);
         self.select = None;
@@ -674,11 +680,12 @@ impl App {
         self.menu = None;
         self.after = None;
         self.chips.extend(sent.chips);
-        self.log.say(&sent.text, sent.images.iter().map(|i| i.name.clone()).collect());
+        self.log.send(&sent.text, sent.images.iter().map(|i| i.name.clone()).collect());
         self.follow();
         let Some(sess) = &mut self.sess else { return };
         if let Err(e) = sess.chat(&sent.text, &sent.images) {
             self.draft.take_back();
+            self.log.unsent();
             self.say(e);
             return;
         }
@@ -690,8 +697,22 @@ impl App {
     fn send_text(&mut self, text: &str) {
         self.after = None;
         self.follow();
-        self.log.say(text, Vec::new());
-        if let Some(Err(e)) = self.sess.as_mut().map(|s| s.chat(text, &[])) {
+        self.log.send(text, Vec::new());
+        let Some(sess) = &mut self.sess else { return };
+        if let Err(e) = sess.chat(text, &[]) {
+            self.log.unsent();
+            self.say(e);
+            return;
+        }
+        let id = sess.last_chat.clone();
+        self.log.sent_as(&id);
+    }
+
+    /// Ask for the newest message that is still waiting, to change it or to drop it. It
+    /// comes back as an event, or it was read first and does not.
+    fn recall(&mut self) {
+        let id = self.log.recallable().map(|w| w.id.clone());
+        if let (Some(id), Some(sess)) = (id, &mut self.sess) && let Err(e) = sess.recall(&id) {
             self.say(e);
         }
     }
@@ -719,10 +740,6 @@ impl App {
                 let line = format!("/{name} {arg}").trim().to_string();
                 if self.sess.is_none() {
                     self.say("No chat is open here. Press ctrl+g to choose a computer.");
-                } else if self.running() {
-                    // The model would be handed it as words.
-                    self.say(format!("{line} will run when this reply is done"));
-                    self.held.push(line);
                 } else {
                     self.send_text(&line);
                 }
@@ -1262,6 +1279,7 @@ impl App {
             Action::AskDown => self.ask_step(1),
             Action::PageUp => self.scroll(-page),
             Action::PageDown => self.scroll(page),
+            Action::Up if draft.is_empty() && self.log.recallable().is_some() => self.recall(),
             Action::Up => {
                 if !draft.step(-1, width) {
                     draft.recall(-1);
@@ -1517,6 +1535,7 @@ impl App {
 
     fn click(&mut self, hit: Hit, at: Position) {
         match hit {
+            Hit::Recall => self.recall(),
             Hit::Copy(which) => {
                 let page = |open: &Opened| open.lines.iter().map(Line::to_string).collect::<Vec<_>>().join("\n");
                 let text = match which {
@@ -1761,7 +1780,7 @@ impl App {
     /// Whether restarting now would interrupt nobody.
     fn at_rest(&self) -> bool {
         let busy = self.host.is_none() && (self.running() || self.snap().compacting == "start");
-        !busy && self.prompt.is_none() && self.pending.is_none() && self.held.is_empty() && self.since_key.elapsed() >= Duration::from_secs(1)
+        !busy && self.prompt.is_none() && self.pending.is_none() && self.log.waiting().is_empty() && self.since_key.elapsed() >= Duration::from_secs(1)
     }
 
     /// Put a version that is ready in place, and leave for it.

@@ -104,6 +104,11 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     let message = take(&mut below, shown as u16 + 3);
     let pill_at = (!fit.flat && app.pill().is_some()).then(|| take(&mut below, 3));
     let top = if fit.header { 2 + air } else { 0 };
+    let waiting = steps::waiting(&app.log);
+    let waiting_at = (!waiting.is_empty()).then(|| {
+        let rows = waiting.len().min(if fit.flat { 1 } else { WAITING });
+        take(&mut below, rows as u16)
+    });
     // Whatever opens leaves the chat a few rows, so that what it is about can be seen.
     let room = (below.saturating_sub(top) as usize).saturating_sub(if fit.header { 3 } else { 0 });
     let panel = if let Some(ask) = &mut app.prompt {
@@ -158,11 +163,43 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     if let (Some((at, extra)), Some(menu)) = (list, &app.menu) {
         menu_rows(buf, at, menu, extra, area.width < 60, app.born.elapsed(), &mut app.hits);
     }
+    if let Some(at) = waiting_at {
+        waiting_rows(buf, at, fit, app, &waiting);
+    }
     let caret = composer(buf, message, fit, app, &rows, shown);
     if let Some(at) = pill_at.or((fit.flat && message.height >= 4).then_some(message)) {
         pill_row(buf, at, fit, app);
     }
     caret
+}
+
+/// The most rows that say what is waiting.
+const WAITING: usize = 3;
+
+/// What was sent and has not been read, the next to go first. The newest is the one a press
+/// brings back.
+fn waiting_rows(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, all: &[(String, &'static str)]) {
+    let margin = if fit.narrow { 0 } else { PAD };
+    let back = app.log.recallable().is_some();
+    let hidden = all.len().saturating_sub(at.height as usize);
+    for (n, ((said, when), y)) in all[hidden..].iter().zip(at.y..).enumerate() {
+        let on = Rect { y, height: 1, ..at };
+        let mut note = when.to_string();
+        if n == 0 && hidden > 0 {
+            note = if fit.narrow { format!("+{hidden} more") } else { format!("{note}  ·  +{hidden} more") };
+        }
+        let last = hidden + n + 1 == all.len();
+        if last && back && !fit.narrow {
+            note.push_str("  ·  ↑ to edit");
+        }
+        let lit = last && back && app.hover.is_some_and(|p| on.contains(p));
+        let room = (at.width as usize).saturating_sub(2 * margin as usize + 2 + 3 + columns(&note));
+        let end = put_runs(buf, at.x + margin, y, &[("> ".into(), Style::new().fg(theme::faint())), (dots(said, room), Style::new().fg(if lit { theme::bright() } else { theme::text() }))]);
+        put(buf, end + 3, y, &note, theme::gray());
+        if last && back {
+            app.hits.push((on, Hit::Recall));
+        }
+    }
 }
 
 fn boxed(buf: &mut Buffer, at: Rect, colour: Color) {
@@ -1402,6 +1439,23 @@ mod tests {
         let mut rows = seen(app, 100, h);
         rows.truncate(app.area.bottom() as usize);
         rows.iter().map(|r| r.chars().take(app.area.right() as usize).collect::<String>().trim_end().to_string()).collect()
+    }
+
+    #[test]
+    fn what_is_waiting_is_listed_over_the_message_and_not_in_the_chat() {
+        let mut app = working();
+        for n in 0..5 {
+            app.log.send(&format!("message {n}"), Vec::new());
+            app.log.sent_as(&format!("m{n}"));
+        }
+        for (w, h, shown) in [(100, 40, 3), (100, 20, 1), (50, 30, 1)] {
+            let rows = seen(&mut app, w, h);
+            let on: Vec<usize> = (0..rows.len()).filter(|&y| rows[y].contains("> message")).collect();
+            assert_eq!(on.len(), shown, "{rows:#?}");
+            assert!(rows[on[shown - 1]].contains("message 4"), "the newest is the last: {rows:#?}");
+            assert!(on[0] >= app.area.bottom() as usize, "{rows:#?}");
+            assert!(app.hits.iter().any(|(at, hit)| *hit == Hit::Recall && at.y as usize == on[shown - 1]));
+        }
     }
 
     #[test]

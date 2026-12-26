@@ -69,8 +69,9 @@ Wrapping, markdown, key parsing and the permission panel's text are in `rust/ter
 - **Enter on a command runs it.** The tree says a menu writes text. Here enter fills in
   the line and sends it, and the worker still parses it. In the middle of a sentence it
   only completes the name.
-- **A command typed during a turn is held** and sent when the turn ends, because the
-  worker does not look for commands in a running turn.
+- **What is sent during a turn waits above the message**, and goes into the chat when the
+  worker says it was read. The worker does the holding, commands included, so nothing
+  is kept back here. Up with nothing typed, or a press on it, takes the newest one back.
 - **The keys file is `~/.cuacode/clovi-keys.json`**, not quik's.
 
 ## The updater

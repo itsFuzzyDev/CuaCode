@@ -240,6 +240,9 @@ def _terminal(w, env):
 
 def _chat(w, env):
     data = env.data or {}
+    # One that waited for the last turn to end is told it is being answered now, which is
+    # when a frontend moves it from what is waiting into the chat.
+    w.ipc.reply(env, "status", {"type": "chat_read"})
     # A peer message that took this door reads as one from the moment the turn is
     # built, not after: it has no user record, so the peer record is the only thing
     # the model's turn is filed under.

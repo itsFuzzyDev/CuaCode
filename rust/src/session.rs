@@ -466,6 +466,12 @@ impl Session {
         self.worker.send(&Envelope::cmd(id, "background", json!({})))
     }
 
+    /// Ask for a message back that is still waiting to be read.
+    pub fn recall(&mut self, chat: &str) -> Result<(), String> {
+        let id = self.next_id("recall");
+        self.worker.send(&Envelope::cmd(id, "chat.recall", json!({ "id": chat })))
+    }
+
     /// Any other worker command: `session.list`, `session.load`, `session.new`,
     /// `provider.use`, `context.report`, `usage.report`.
     pub fn command(&mut self, action: &str, fields: Value) -> Result<(), String> {

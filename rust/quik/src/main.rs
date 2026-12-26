@@ -73,6 +73,7 @@ use cuacode_term::Opened;
 use cuacode_term::ask::{ASK_AFTER, Ask, Press, answered, needs_you};
 use cuacode_term::input::{altgr, paths_as_images};
 use cuacode_term::markdown::formatted;
+use cuacode_term::text::clip;
 use cuacode_term::launch::{Start, flag, frame_size, opening_message, print_colours, print_frame_text, probe_keys, start_of};
 #[cfg(target_os = "windows")]
 use cuacode_term::winpaste;
@@ -705,6 +706,13 @@ impl App {
             self.input = text;
             self.caret = self.input.chars().count();
             self.send();
+        }
+        if let Some(text) = self.log.recalled(&ev) {
+            // Before what has been typed since, which is kept.
+            let since = if self.input.is_empty() { String::new() } else { format!("\n{}", self.input) };
+            self.input = text + &since;
+            self.caret = self.chars();
+            return;
         }
         if self.log.apply(&ev) {
             if ev.state() == "peer" {
@@ -1600,13 +1608,19 @@ impl App {
         // Drawn here and not sent to the worker: a live turn is never echoed
         // back, so this is the only chance to show what was asked. The row says
         // the pictures by name, the way a replayed one does.
-        self.log.say(&text, images.iter().map(|i| i.name.clone()).collect());
+        // One sent while a reply is being written waits above the field until it is read.
+        self.log.send(&text, images.iter().map(|i| i.name.clone()).collect());
         match &mut self.sess {
-            Some(sess) => {
-                if let Err(e) = sess.chat(&text, &images) {
+            Some(sess) => match sess.chat(&text, &images) {
+                Ok(()) => {
+                    let id = sess.last_chat.clone();
+                    self.log.sent_as(&id);
+                }
+                Err(e) => {
+                    self.log.unsent();
                     self.say(e);
                 }
-            }
+            },
             // A replay has no worker. Saying so beats a field that looks live.
             None => self.say("This is a recording, so messages cannot be sent".into()),
         }
@@ -2072,6 +2086,13 @@ impl App {
             }
             // Up and down are the message's lines while there is more than one
             // of them, and the conversation's when there is not.
+            // With nothing typed, the newest message that has not been read comes back.
+            Action::Up if self.input.is_empty() && self.shots.is_empty() && self.log.recallable().is_some() => {
+                let id = self.log.recallable().map(|w| w.id.clone()).unwrap_or_default();
+                if let Some(Err(e)) = self.sess.as_mut().map(|s| s.recall(&id)) {
+                    self.say(e);
+                }
+            }
             Action::Up => {
                 if self.multiline() {
                     self.up_line();
@@ -3037,6 +3058,35 @@ fn run(mut app: App) -> io::Result<()> {
 /// the question off the top of its own box.
 const ANSWER_ROWS: usize = 4;
 
+/// The most rows that say what is waiting.
+const WAITING_ROWS: usize = 3;
+
+/// What was sent and has not been read, one row each and the next to go first.
+fn waiting_lines(log: &Transcript, width: usize) -> Vec<Line<'static>> {
+    let all = steps::waiting(log);
+    let hidden = all.len().saturating_sub(WAITING_ROWS);
+    let shown = all.len() - hidden;
+    all.into_iter()
+        .skip(hidden)
+        .enumerate()
+        .map(|(n, (said, when))| {
+            let mut note = when.to_string();
+            if n == 0 && hidden > 0 {
+                note = format!("{note}  \u{b7}  +{hidden} more");
+            }
+            if n + 1 == shown && log.recallable().is_some() {
+                note.push_str("  \u{b7}  \u{2191} to edit");
+            }
+            let room = width.saturating_sub(note.chars().count() + 5).max(1);
+            Line::from(vec![
+                Span::styled("\u{276f} ", Style::new().fg(ink::faint())),
+                Span::styled(clip(&said, room), Style::new().fg(ink::dim())),
+                Span::styled(format!("   {note}"), Style::new().fg(ink::quiet())),
+            ])
+        })
+        .collect()
+}
+
 /// The hint under a typed answer. Here rather than inline in `ask_panel` because the
 /// panel is sized to its content, and this is content: a hint wrapped to three rows
 /// in a box drawn for a two-word question is the box being the wrong size.
@@ -3429,8 +3479,15 @@ fn draw(f: &mut Frame, app: &mut App) {
     let prompt = app.prompt.as_ref().map(|asked| prompt_band(asked, body));
     let band = prompt.as_ref().map_or(0, |(_, _, height)| *height);
     let air = if band > 0 { 2 } else { 1 };
+    // What has been sent and not read, on the last rows over the rule, with a blank row
+    // between it and the conversation. A pane with no room for it goes without.
+    let mut waiting = waiting_lines(&app.log, body.width as usize);
+    if usize::from(body.height) < waiting.len() + usize::from(band) + 5 {
+        waiting.clear();
+    }
+    let below = if waiting.is_empty() { 0 } else { waiting.len() as u16 + 1 };
     let text = Rect {
-        height: body.height.saturating_sub(air + band).max(1),
+        height: body.height.saturating_sub(air + band + below).max(1),
         ..body
     };
     let pieces = view::pieces(
@@ -3465,6 +3522,11 @@ fn draw(f: &mut Frame, app: &mut App) {
     // has to be after the draw, because the column a label starts at is not known
     // until the line has been wrapped and scrolled into the pane.
     view::hyperlinks(f.buffer_mut(), text, app.scroll as usize, &links);
+
+    if !waiting.is_empty() {
+        let height = waiting.len() as u16;
+        f.render_widget(Paragraph::new(waiting), Rect { y: body.bottom() - height - 1, height, ..body });
+    }
 
     // The composer: one rule over it, the message on its own rows, and the row the
     // band stands on. One rule is the whole of the screen's furniture, and the rail
@@ -4068,6 +4130,22 @@ mod tests {
         let screen = frame_of(&mut app, 100, 30);
         assert!(screen.contains("new chat here"), "{screen}");
         assert!(screen.contains("/home/me/deep"), "{screen}");
+    }
+
+    /// What was sent during a reply stands over the rule until it is read, and gives way
+    /// to the conversation on a pane with no room for both.
+    #[test]
+    fn what_is_waiting_stands_over_the_rule() {
+        let mut app = App::new(None);
+        app.log.say("go", Vec::new());
+        app.log.send("/compact", Vec::new());
+        app.log.sent_as("m2");
+        let shown = frame_of(&mut app, 90, 20);
+        let rows: Vec<&str> = shown.lines().collect();
+        let on = rows.iter().position(|r| r.contains("/compact")).unwrap_or_else(|| panic!("{shown}"));
+        assert!(rows[on].contains("to edit"), "{shown}");
+        assert!(rows[on + 1].trim().is_empty() && rows[on + 2].contains("\u{2500}\u{2500}"), "{shown}");
+        assert!(!frame_of(&mut app, 90, 8).contains("/compact"));
     }
 
     /// Letting go of a box is not ending its work, and on this machine it is nothing at

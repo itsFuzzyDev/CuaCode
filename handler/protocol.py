@@ -46,6 +46,13 @@ class Envelope:
         return cls(type=type_, id=id_, data=data)
 
 
+def _is_command(env: Envelope) -> bool:
+    """Whether a chat message opens with one of the /commands the worker runs itself."""
+    from handler.agent import inline
+    said = inline.parse(str((env.data or {}).get("text") or ""))
+    return bool(said.blocking or said.parallel)
+
+
 class IPC:
     def __init__(self):
         self.inbox: queue.Queue[Envelope] = queue.Queue()
@@ -104,10 +111,20 @@ class IPC:
                 # A message typed mid-turn, not queued for the main loop, which would
                 # answer it as a second turn; the loop drains it between calls.
                 elif action == "chat" and self._running.is_set():
-                    with self._steer_lock: self._steer.append(env)
+                    # `command` says which wait it is in for: a command runs once the turn
+                    # is over, and words are read at the next round.
                     # Shaped like chat_received: an acknowledgement, not a state, since a
                     # `state` field would be folded into the snapshot and move a frontend.
-                    self.send("status", {"type": "chat_queued"}, id_=env.id)
+                    # Sent before it can be drained, so `chat_read` never overtakes it.
+                    with self._steer_lock:
+                        self.send("status", {"type": "chat_queued", "command": _is_command(env)}, id_=env.id)
+                        self._steer.append(env)
+                    continue
+                # Taken back by whoever typed it, which only works until it is read. No
+                # answer means it was too late, and `chat_read` is what says so.
+                elif action == "chat.recall":
+                    if self._recall(str((env.data or {}).get("id") or "")):
+                        self.send("status", {"type": "chat_recalled"}, id_=env.data["id"])
                     continue
 
                 # Answered here, not queued, since the point of these is to work mid-run.
@@ -161,14 +178,26 @@ class IPC:
         with self._steer_lock: left, self._steer = self._steer, []
         for env in left: self.inbox.put(env)
 
+    def _recall(self, id_: str) -> bool:
+        """Drop a waiting message, and say whether it was still there."""
+        with self._steer_lock:
+            kept = [e for e in self._steer if e.id != id_]
+            gone = len(kept) < len(self._steer)
+            self._steer = kept
+        return gone
+
     def take_steer(self) -> list[dict]:
-        """Everything typed since the last drain, oldest first, and clear.
+        """Every message typed since the last drain, oldest first. Commands stay: the model
+        would be handed one as words, so it waits for `end_run` and is run like any other.
 
         Handed to generate() as a callable so the loop asks at the one place a user message is legal for every provider,
         straight after a round's tool results. Messages, not strings: one with nothing but an attachment is still a message."""
-        with self._steer_lock: got, self._steer = self._steer, []
+        with self._steer_lock:
+            got = [e for e in self._steer if not _is_command(e)]
+            self._steer = [e for e in self._steer if _is_command(e)]
         out = []
         for e in got:
+            self.send("status", {"type": "chat_read"}, id_=e.id)
             d = e.data or {}
             text = d.get("text") or ""
             images = [a for a in (d.get("images") or []) if isinstance(a, dict) and a.get("b64")]
