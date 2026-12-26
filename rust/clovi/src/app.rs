@@ -594,8 +594,8 @@ impl App {
                 (!cost.is_empty()).then_some(After { pill: Pill::Done, cost, since: Instant::now(), until })
             }
             How::Failed => {
-                let said = self.log.rows.iter().rev().find_map(|r| if let Row::Error(e) = r { Some(e.as_str()) } else { None });
-                let why = said.and_then(|e| e.lines().next()).unwrap_or("The reply failed").to_string();
+                // The chat has the whole of it.
+                let why = if self.log.trouble.is_empty() { "Reply failed" } else { &self.log.trouble }.to_string();
                 Some(After { pill: Pill::Failed(why), cost: Vec::new(), since: Instant::now(), until: None })
             }
             _ => None,

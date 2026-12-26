@@ -116,6 +116,26 @@ def _overflow(e) -> bool:
     return any(w in text for w in _OVERFLOW_WORDS)
 
 
+# What went wrong in a word or two, by the code a provider refused with.
+_SHORT = {401: "API key refused", 402: "Out of credit", 403: "Access refused", 404: "Model not found",
+          408: "Timed out", 429: "Rate limited", 504: "Timed out", 529: "Provider overloaded"}
+
+
+def failure(e) -> tuple:
+    """(short, full) for a request that failed: one for a status line, one for the chat."""
+    full = (str(e).strip() or type(e).__name__)
+    text, code = full.lower(), _status_of(e)
+    if "no api key" in text: short = "No API key"
+    elif _overflow(e): short = "Chat too long"
+    elif code in _SHORT: short = _SHORT[code]
+    elif code >= 500: short = "Provider error"
+    elif code: short = "Request refused"
+    elif isinstance(e, TimeoutError) or "timed out" in text or "timeout" in text: short = "Timed out"
+    elif _transient(e): short = "No connection"
+    else: short = "Reply failed"
+    return short, full[0].upper() + full[1:]
+
+
 def _transient(e) -> bool:
     """Whether the network is at fault rather than the request. A request never
     delivered costs nothing to send again; one the provider read and refused will

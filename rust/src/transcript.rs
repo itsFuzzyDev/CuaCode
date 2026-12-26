@@ -204,6 +204,8 @@ pub struct Transcript {
     /// result never ran: esc or a dropped link landed while it was being written,
     /// and the worker threw it away without a word.
     settled: usize,
+    /// Why the last turn that failed did, in a word or two, or empty when nobody said.
+    pub trouble: String,
     /// Notes beside the rows rather than fields on them, because the frontends
     /// destructure a row exhaustively and most of them want none of this.
     facts: HashMap<usize, Fact>,
@@ -384,6 +386,7 @@ impl Transcript {
                 // Only a turn's own failure ends it. A side command that failed says
                 // so with no `status`, while the call in flight still owes a result.
                 if ev.env.kind == "token" && ev.status() == "error" {
+                    self.trouble = ev.payload.short.clone().unwrap_or_default();
                     self.settled = self.rows.len();
                 }
                 true

@@ -18,7 +18,7 @@ from functools import partial
 
 from handler import config, context, environment, faults, gate, peers, usage, version
 from handler.agent import compact, inline, stepname
-from handler.agent.main import generate, compacting
+from handler.agent.main import compacting, failure, generate
 from tools.loader import registry
 from handler.agent import providers
 from handler.session import store
@@ -681,7 +681,7 @@ class Worker:
                 # In `result.text` as well as in the event: a program reads the
                 # result, and an empty one beside a reason it never saw is the exact
                 # shape of a bug report that says "it returned nothing".
-                yield "token", {"state": "error", "status": "error", "token": said,
+                yield "token", {"state": "error", "status": "error", "token": said, "short": "Tools not installed",
                                 "result": {**outcome("error"), "text": said}}
                 return
         # A model that cannot see is told, not sent an image it will 400 on, and the
@@ -886,10 +886,9 @@ class Worker:
                     self.sess.commit()
                     self.pending_note = chunk.get("note", "")
                     stopped = "error"
-                    yield "token", {"state": "error", "token": "This reply was cut off partway. What had arrived was kept, "
-                                             "so send another message to continue. "
-                                             f"The error was: {chunk.get('error', '')}",
-                                    "status": "error", "kept": True,
+                    _, full = failure(chunk.get("error") or "The connection was lost")
+                    yield "token", {"state": "error", "short": "Reply cut off", "status": "error", "kept": True,
+                                    "token": f"{full}\nWhat had arrived was kept. Send another message to continue.",
                                     "msg_count": len(self.messages),
                                     "result": outcome("error")}
                 elif typ == "compacting":
@@ -1006,9 +1005,9 @@ class Worker:
             # alone is a sentence with no subject. The round was rewound, so the
             # note also says the conversation is intact.
             faults.note("the turn", e, "the round was rewound and the conversation is whole")
-            yield "token", {"state": "error",
-                            "token": "This reply stopped because of an error, and its last step was not kept. "
-                                     f"Send another message to continue. The error was: {e}",
+            short, full = failure(e)
+            yield "token", {"state": "error", "short": short,
+                            "token": f"{full}\nThe last step was not kept. Send another message to continue.",
                             "status": "error", "result": outcome("error")}
         finally:
             # Closed rather than dropped: a round budget stops in the middle of the

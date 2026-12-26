@@ -110,6 +110,9 @@ pub struct Payload {
     pub token: Option<Value>,
     #[serde(default)]
     pub error: Option<String>,
+    /// What went wrong with a turn in a word or two. The whole of it is the `token`.
+    #[serde(default)]
+    pub short: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
     #[serde(default)]

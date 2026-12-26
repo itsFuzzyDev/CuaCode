@@ -166,7 +166,8 @@ Send `chat`. What comes back, in this order:
 4. Exactly one terminator:
    - `{"state":"done"}` — the model finished. `msg_count` is the history length.
    - `{"state":"cancelled"}` — the turn was stopped (`cancel`, or a budget).
-   - `{"state":"error"}` — the request failed or the turn raised.
+   - `{"state":"error"}` — the request failed or the turn raised. `token` is all of it and
+     `short` a word or two, such as `Rate limited`.
 
 All three carry `result`:
 

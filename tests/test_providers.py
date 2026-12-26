@@ -216,7 +216,7 @@ try:
     next(iter(keyless.stream("m", [keyless.user_message("hi")], [], params={"max_tokens": 1})), None)
     check("a 401 with no key explains itself", False, "no exception raised")
 except RuntimeError as e:
-    check("a 401 with no key explains itself", "no API key was sent" in str(e), str(e))
+    check("a 401 with no key explains itself", "no API key" in str(e) and "NOT_SET_ANYWHERE" in str(e), str(e))
 except Exception as e:
     check("a 401 with no key explains itself", False, f"{type(e).__name__}: {e}")
 

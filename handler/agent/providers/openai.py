@@ -73,8 +73,8 @@ class OpenAI:
             # key to have an opinion about, and every provider words that as plain "Unauthorized".
             if getattr(e, "status_code", 0) in (401, 403) and not self._key:
                 raise RuntimeError(
-                    f"no API key was sent for {self.base_url or 'this endpoint'}: set one in the "
-                    "provider's settings") from e
+                    f"There is no API key for {self.base_url or 'this provider'}. Set {self.key_env}, or add "
+                    "the key to this provider in ~/.cuacode/config.json") from e
             if "stream_options" not in str(e): raise
             kw.pop("stream_options", None)
             stream = self._client().chat.completions.create(**kw)

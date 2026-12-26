@@ -392,7 +392,7 @@ impl Session {
         }
         // The error text of a failed turn arrives as the token on the events
         // that carry one, and as `error` on the ones that do not.
-        if let Some(e) = &p.error {
+        if let Some(e) = p.short.as_ref().or(p.error.as_ref()) {
             self.snap.error = e.clone();
         } else if ev.state() == "error" && !self.snap.last_token.is_empty() {
             self.snap.error = self.snap.last_token.clone();
