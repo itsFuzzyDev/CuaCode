@@ -426,13 +426,21 @@ pub fn kind_now(log: &Transcript) -> Option<Kind> {
     Some(read_call(name, call).0)
 }
 
-/// What is running, for the pill: `Reading hello.sh (2 of 3)`.
+/// What is running, for the pill: `Reading hello.sh (2 of 3)`. A command goes by what the
+/// step is called, once that is known.
 pub fn now(log: &Transcript) -> Option<String> {
     let (row, n, of) = log.calling()?;
     let Row::Tool { name, call, .. } = &log.rows[row] else { return None };
     let (kind, target) = read_call(name, call);
-    let said = phrase(words(kind).0, &object(kind, &target, false));
+    let title = step_name(log, row).filter(|_| kind == Kind::Run);
+    let said = title.unwrap_or_else(|| phrase(words(kind).0, &object(kind, &target, false)));
     Some(if of > 1 { format!("{said} ({n} of {of})") } else { said })
+}
+
+/// What the worker called the step this call is in. The name is on the thought before it.
+fn step_name(log: &Transcript, row: usize) -> Option<String> {
+    let before = log.rows[..row].iter().rev().find(|row| !matches!(row, Row::Tool { .. }))?;
+    if let Row::Thinking { name, .. } = before { name.clone() } else { None }
 }
 
 /// The one line a stretch of work is. Kinds come in the order they were first used,

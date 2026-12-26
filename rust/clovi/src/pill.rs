@@ -113,6 +113,26 @@ pub fn face(pill: &Pill, doing: &str, tick: usize, cost: Vec<String>, room: usiz
     }
 }
 
+/// The same in the edge of the message: what is being done, and the figures for the other
+/// end of the line. The time is last there and what comes and goes is first, so that none
+/// of them moves another. At least two columns of the edge show between the two.
+pub fn split(pill: &Pill, doing: &str, tick: usize, mut cost: Vec<String>, room: usize) -> (Face, String) {
+    if matches!(pill, Pill::Failed(_)) {
+        cost.clear();
+    }
+    let short = |c: &String| c.replace(" tokens", " tok").replace(" tok/s", "/s");
+    let whole = face(pill, doing, tick, Vec::new(), usize::MAX);
+    loop {
+        let figures = cost.iter().rev().map(short).collect::<Vec<_>>().join(JOIN);
+        let taken = if figures.is_empty() || whole.text.is_empty() { columns(&figures) } else { columns(&figures) + 4 };
+        let left = room.saturating_sub(taken);
+        if cost.is_empty() || taken <= room && left >= columns(&whole.text).min(DOING_MIN + 2) {
+            return (face(pill, doing, tick, Vec::new(), left), figures);
+        }
+        cost.pop();
+    }
+}
+
 /// Cut with three dots, which is how this screen says something was cut.
 pub fn dots(text: &str, room: usize) -> String {
     if columns(text) <= room {
@@ -214,6 +234,28 @@ mod tests {
         for room in 5..90 {
             assert!(columns(&text(long, room)) <= room, "{room}");
         }
+    }
+
+    #[test]
+    fn in_the_edge_the_figures_keep_their_places() {
+        let at = |doing: &str, speed: bool, room: usize| {
+            let mut cost = vec!["5m 02s".to_string(), "12 tools".into(), "~5.3k tokens".into()];
+            cost.extend(speed.then(|| "~45 tok/s".to_string()));
+            let (face, figures) = split(&Pill::Working, doing, 2, cost, room);
+            assert!(columns(&face.text) + columns(&figures) <= room, "{room}");
+            (face.text, figures)
+        };
+        assert_eq!(at("Thinking", true, 80), ("⠹ Thinking".into(), "~45/s · ~5.3k tok · 12 tools · 5m 02s".into()));
+        assert_eq!(at("Thinking", false, 80).1, "~5.3k tok · 12 tools · 5m 02s");
+        let long = "Running a very long command indeed";
+        assert_eq!(at(long, true, 80).0, "⠹ Running a very long command indeed");
+        assert_eq!(at(long, true, 57), ("⠹ Running a very long...".into(), "~5.3k tok · 12 tools · 5m 02s".into()));
+        assert_eq!(at(long, true, 24), ("⠹ Running a very long...".into(), String::new()));
+        for room in 5..90 {
+            at(long, true, room);
+        }
+        assert_eq!(split(&Pill::Failed("No API key".into()), "", 0, vec!["1s".into()], 60).1, "");
+        assert_eq!(split(&Pill::Done, "", 0, vec!["32s".into(), "1 tool".into()], 60).1, "1 tool · 32s");
     }
 
     #[test]

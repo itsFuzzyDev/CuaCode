@@ -12,7 +12,8 @@ The mockups are written out in `docs/clovi-plan.md`.
 1. **The chat is the past and the pill is the present.** Anything still going on is
    said in the pill and nowhere else. When it is over it is a line in the chat.
    It is in the top edge of the message's box, so it takes no rows and nothing moves when
-   work starts or ends. That is on trial. `CLOVI_PILL=box` gives it a box of its own again,
+   work starts or ends. What is being done is on the left. The figures are on the right,
+   the time last, so that none of them moves another. That is on trial. `CLOVI_PILL=box` gives it a box of its own again,
    where the window has room for one.
 2. **Work is one line, called what it was for.** `Reading the news articles   10
    commands, thought for 7s`. The name is from the worker's small model and comes a moment

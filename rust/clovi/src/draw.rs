@@ -956,14 +956,20 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
     };
     let doing = pill::doing(&app.log, Some(app.snap()), app.retry.as_deref());
     let tick = (app.born.elapsed().as_millis() / SPIN_EVERY.as_millis()) as usize;
-    // In the message's edge the words start where the message's do, with the mark before them.
+    // In the message's edge the words start where the message's do, with the mark before them,
+    // and the figures end over its button.
     let edge = if state.marked() { PAD + 1 } else { PAD + 3 };
     let around = if fit.edge { edge + PAD + 1 } else { 2 * PAD };
-    let face = pill::face(&state, &doing, tick, cost, (at.width as usize).saturating_sub(around as usize));
-    if face.text.is_empty() {
+    let room = (at.width as usize).saturating_sub(around as usize);
+    let (face, figures) = if fit.edge { pill::split(&state, &doing, tick, cost, room) } else { (pill::face(&state, &doing, tick, cost, room), String::new()) };
+    if face.text.is_empty() && figures.is_empty() {
         return;
     }
-    let runs = face.runs();
+    let mut runs = face.runs();
+    if fit.edge && state == Pill::Working {
+        // Under the brightness of what is typed below it. The light says that it is alive.
+        runs[0].1 = runs[0].1.fg(theme::soft());
+    }
     // What is going on has the colour of that work, and a light over it for as long as it
     // goes on. An ending gets one, once.
     let since = app.after.as_ref().map(|a| a.since.elapsed()).filter(|_| state == Pill::Done);
@@ -985,13 +991,19 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
         orbit(buf, around, light, time);
     }
     let (x, y) = if fit.edge { (at.x + edge, at.y) } else { (at.x + PAD, at.y + 1) };
+    let end = at.right().saturating_sub(PAD + 1 + columns(&figures) as u16);
     if fit.edge {
-        buf.set_string(x - 1, y, " ".repeat(wide as usize + 2), Style::new());
+        for (from, wide) in [(x, wide), (end, columns(&figures) as u16)] {
+            if wide > 0 {
+                buf.set_string(from - 1, y, " ".repeat(wide as usize + 2), Style::new());
+            }
+        }
+        put_runs(buf, end, y, &crate::chat::dotted(&figures, theme::gray()));
     }
     put_runs(buf, x, y, &runs);
     if let Some(light) = light {
         let said = if state == Pill::Done { wide } else { columns(&face.text[..face.said]) as u16 };
-        let words = Rect { x, y, width: said, height: 1 };
+        let words = if state == Pill::Done && fit.edge { Rect { x: end, y, width: columns(&figures) as u16, height: 1 } } else { Rect { x, y, width: said, height: 1 } };
         if state == Pill::Working {
             // The spinner is all in the colour, the words are lit by it.
             buf.set_style(Rect { width: 1.min(said), ..words }, Style::new().fg(light));
@@ -1209,7 +1221,7 @@ mod tests {
             assert!(rows[edge].ends_with("─╮"), "{rows:#?}");
             assert!(h < 14 || rows[edge - 1].trim_matches(['━', ' ']).is_empty(), "{rows:#?}");
             feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
-            assert_eq!(row(&seen(&mut app, w, h), "╭─── 1s"), edge);
+            assert_eq!(row(&seen(&mut app, w, h), " 1s ─╮"), edge);
             app.after.as_mut().unwrap().pill = Pill::Failed("The provider did not answer in time".into());
             assert_eq!(row(&seen(&mut app, w, h), "╭─── The"), edge);
             app.after = None;
@@ -1596,6 +1608,23 @@ mod tests {
         let rows = seen(&mut app, 100, 40);
         assert_eq!(rows.iter().filter(|r| r.contains("HOST_KEY")).count(), 1, "{rows:#?}");
         assert!(rows.iter().any(|r| r.contains("╭") && r.contains(" No API key ")), "{rows:#?}");
+    }
+
+    /// A command goes by the name of its step, and the figures are at the far end, where they
+    /// stay when the turn is over.
+    #[test]
+    fn the_edge_has_the_step_on_the_left_and_the_figures_on_the_right() {
+        let mut app = working();
+        token(&mut app, "thinking", json!("I should make the folder first."));
+        call(&mut app, json!({ "command": "mkdir -p /a/very/long/path/to/a/session/folder" }), None);
+        let edge = |app: &mut App| seen(app, 100, 40).into_iter().find(|r| r.contains("╭")).unwrap();
+        assert!(edge(&mut app).contains("Running mkdir -p"), "{}", edge(&mut app));
+        feed(&mut app, "token", json!({ "state": "step_name", "token": "Creating the session folder", "of": "I should make the folder first." }));
+        let working = edge(&mut app);
+        assert!(working.contains(" Creating the session folder ──") && working.ends_with(" 3 tools · 1s ─╮"), "{working}");
+        feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+        let done = edge(&mut app);
+        assert!(done.contains("╭──") && done.ends_with(" tools · 1s ─╮"), "{done}");
     }
 
     /// In the message's edge it takes no room from the chat, and in a box it takes its three rows.
