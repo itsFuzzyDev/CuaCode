@@ -1048,23 +1048,27 @@ mod tests {
         token(&mut app, "thinking", json!("Okay, let me now run the next tools"));
         app.pump();
         let rows = seen(&mut app, 100, 30);
-        assert!(rows.iter().any(|r| r.contains("⠋ Thinking | 1s | 3 tools")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("⠋ Thinking · 1s · 3 tools")), "{rows:#?}");
         assert!(rows.iter().any(|r| r.contains("  Okay, let me now run the next tools")));
         assert!(rows.iter().any(|r| r.contains("esc to stop")));
         call(&mut app, json!({ "action": "read", "path": "src/main.rs" }), None);
         app.pump();
         let rows = seen(&mut app, 100, 30);
-        assert!(rows.iter().any(|r| r.contains("Reading main.rs | ")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("Reading main.rs · ")), "{rows:#?}");
         assert!(!rows.iter().any(|r| r.contains("Okay, let me now")), "a thought that ended is a step");
         for (w, h) in [(160, 50), (80, 24), (50, 20), (30, 10), (20, 6), (5, 2)] {
             seen(&mut app, w, h);
         }
         feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
         let rows = seen(&mut app, 100, 30);
-        assert!(rows.iter().any(|r| r.contains("│ 1s | 3 tools")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("│ 1s · 3 tools")), "{rows:#?}");
         assert!(!rows.iter().any(|r| r.contains("Done in")), "the pill has it for now");
         app.after = None;
-        assert!(seen(&mut app, 100, 30).iter().any(|r| r.contains("Done in 1s | 3 tools")));
+        let ended = |rows: Vec<String>| rows.iter().find(|r| r.contains("Done in 1s")).unwrap().trim().to_string();
+        let (time, line) = (crate::when::clock(app.log.spans()[0].end.unwrap().at.unwrap()).unwrap(), ended(seen(&mut app, 100, 30)));
+        assert_eq!(line, format!("Done in 1s · 3 tools · {time}"));
+        // The time stays where the figures have no room.
+        assert_eq!(ended(seen(&mut app, 24, 30)), format!("Done in 1s · {time}"));
     }
 
     /// Nothing to assert: a reply with one of everything in it, to be looked at.

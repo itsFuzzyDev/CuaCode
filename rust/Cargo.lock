@@ -220,6 +220,7 @@ dependencies = [
  "crossterm",
  "cuacode-rs",
  "cuacode-term",
+ "libc",
  "ratatui",
  "serde_json",
  "unicode-width",

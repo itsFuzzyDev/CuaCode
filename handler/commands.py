@@ -120,9 +120,10 @@ def replay(w, env):
         conversations from before that record existed have the figures and no word."""
         nonlocal turn
         if turn and turn["rounds"]:
-            took = store.seconds_between(turn["from"], turn["to"])
+            took, ended = store.seconds_between(turn["from"], turn["to"]), store.unix(turn["to"])
             w.ipc.reply(env, "token", {"state": "turn_end", "how": turn["how"],
                                        **({"secs": took} if took is not None else {}),
+                                       **({"at": ended} if ended is not None else {}),
                                        **({"tokens": turn["out"]} if turn["out"] else {})})
         turn = None
 

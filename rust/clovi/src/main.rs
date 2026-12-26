@@ -14,6 +14,7 @@ mod prose;
 mod rail;
 mod theme;
 mod update;
+mod when;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

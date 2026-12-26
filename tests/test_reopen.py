@@ -24,6 +24,9 @@ import _diff
 def at(n): return f"2026-01-01T00:00:{n:02d}+00:00"
 
 
+DAY = 1767225600  # at(0), in seconds since 1970
+
+
 def replayed(records):
     sess = Session("s", {"provider": "ollama"}, records)
     out = []
@@ -39,7 +42,7 @@ TURN = [{"t": "user", "ts": at(0), "text": "hi"},
 
 def test_a_turn_ends_with_what_it_cost():
     got = replayed(TURN + [{"t": "end", "ts": at(10), "how": "stopped"}])
-    assert got[-1] == {"state": "turn_end", "how": "stopped", "secs": 10.0, "tokens": 42}, got[-1]
+    assert got[-1] == {"state": "turn_end", "how": "stopped", "secs": 10.0, "at": DAY + 10, "tokens": 42}, got[-1]
     assert [d["secs"] for d in got if d["state"] == "thinking"] == [1.5]
     assert sum(d["state"] == "turn_end" for d in got) == 1
 
@@ -60,10 +63,10 @@ def test_a_step_keeps_its_name():
 def test_a_chat_from_before_endings_were_written():
     got = replayed(TURN + [{"t": "user", "ts": at(20), "text": "more"}])
     ends = [d for d in got if d["state"] == "turn_end"]
-    assert ends == [{"state": "turn_end", "how": "", "secs": 9.0, "tokens": 42}], ends
+    assert ends == [{"state": "turn_end", "how": "", "secs": 9.0, "at": DAY + 9, "tokens": 42}], ends
     assert got[-1]["state"] == "user", "a turn with no answer was given an ending"
     old = [{k: v for k, v in r.items() if k != "ts"} for r in TURN]
-    assert "secs" not in replayed(old)[-1], "a time was made up for records without one"
+    assert not {"secs", "at"} & set(replayed(old)[-1]), "a time was made up for records without one"
 
 
 def test_what_was_typed_mid_turn_is_the_readers():
@@ -104,7 +107,7 @@ def test_a_compacted_history_claims_nothing_for_the_turn_whose_records_are_gone(
     ]
     got = replayed(records)
     ends = [d for d in got if d["state"] == "turn_end"]
-    assert ends == [{"state": "turn_end", "how": "done", "secs": 5.0, "tokens": 12}], ends
+    assert ends == [{"state": "turn_end", "how": "done", "secs": 5.0, "at": DAY + 25, "tokens": 12}], ends
     assert {"state": "notice", "token": "Earlier messages were compacted"} in got
 
 

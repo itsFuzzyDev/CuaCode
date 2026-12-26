@@ -29,6 +29,11 @@ def seconds_between(a: str, b: str):
     try: return (datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds()
     except (TypeError, ValueError): return None
 
+def unix(iso: str):
+    """A `now_iso` as whole seconds since 1970, or None when it is not one."""
+    try: return int(datetime.fromisoformat(iso).timestamp())
+    except (TypeError, ValueError): return None
+
 def new_id() -> str:
     """Timestamp-prefixed, so a sorted listing is already chronological and
     list_sessions() never opens a meta.json just to order results."""

@@ -559,6 +559,9 @@ fn bare(step: &Step, it: &str) -> String {
     }
 }
 
+/// What stands between two figures of a turn.
+pub const JOIN: &str = " · ";
+
 /// The last line of a turn, or nothing when nothing is known about it.
 pub fn end_line(turn: &Turn) -> Option<String> {
     let end = turn.end?;
@@ -572,13 +575,13 @@ pub fn end_line(turn: &Turn) -> Option<String> {
     let mut parts = cost(end.secs, turn.tools, end.tokens);
     if word.is_empty() {
         // With no clock and no bill there is only a count of what is already above.
-        return (end.secs.is_some() || end.tokens.is_some()).then(|| parts.join(" | "));
+        return (end.secs.is_some() || end.tokens.is_some()).then(|| parts.join(JOIN));
     }
     match end.secs {
         Some(_) => parts[0] = format!("{word} {joint} {}", parts[0]),
         None => parts.insert(0, word.into()),
     }
-    Some(parts.join(" | "))
+    Some(parts.join(JOIN))
 }
 
 /// Time, tools and tokens, each only when there is one.
@@ -901,7 +904,7 @@ mod tests {
         assert_eq!(c.0.running().unwrap().tokens(), Some((5300, false)));
         // The last event repeats the last round's bill. Added again it would double it.
         c.send("token", "m", json!({"state": "done", "token": "done", "status": "done", "out_tokens": 300}));
-        assert_eq!(end_line(&turns(&c.0)[0]).unwrap(), "Done in 1s | 1 tool | 5.3k tokens");
+        assert_eq!(end_line(&turns(&c.0)[0]).unwrap(), "Done in 1s · 1 tool · 5.3k tokens");
         for (state, word) in [("cancelled", "Stopped after 1s"), ("error", "Failed after 1s")] {
             let mut c = Chat::new();
             c.say("go").end(state);
@@ -935,7 +938,7 @@ mod tests {
         assert_eq!(turns.iter().filter(|t| t.user.is_some()).count(), 11);
         for turn in turns.iter().filter(|t| t.user.is_some()) {
             let end = turn.end.unwrap();
-            assert!(end.how == How::Unknown && end.secs.is_some() && end.tokens.is_some());
+            assert!(end.how == How::Unknown && end.secs.is_some() && end.tokens.is_some() && end.at.is_none());
             assert!(end_line(turn).unwrap().starts_with(|c: char| c.is_ascii_digit()));
         }
         let steps = || turns.iter().flat_map(|t| &t.blocks).filter_map(|b| match b {
@@ -957,12 +960,13 @@ mod tests {
         c.send("token", "l", json!({"state": "thinking", "token": "hm", "secs": 4.0}));
         c.send("token", "l", json!({"state": "user", "token": "left", "mid": true}));
         c.send("token", "l", json!({"state": "content", "token": "Fine."}));
-        c.send("token", "l", json!({"state": "turn_end", "how": "cancelled", "secs": 9.0, "tokens": 42}));
+        c.send("token", "l", json!({"state": "turn_end", "how": "cancelled", "secs": 9.0, "tokens": 42, "at": 1767225600}));
         c.send("token", "l", json!({"state": "user", "token": "again"}));
         c.send("token", "l", json!({"state": "turn_end", "how": "error"}));
         assert_eq!(c.lines(), [vec!["> go", "Thought for 4s", "> left", "Fine."], vec!["> again"]]);
         let ends: Vec<_> = turns(&c.0).iter().map(end_line).collect();
-        assert_eq!(ends, [Some("Stopped after 9s | 42 tokens".into()), Some("Failed".into())]);
+        assert_eq!(turns(&c.0).iter().map(|t| t.end.unwrap().at).collect::<Vec<_>>(), [Some(1_767_225_600), None]);
+        assert_eq!(ends, [Some("Stopped after 9s · 42 tokens".into()), Some("Failed".into())]);
     }
 
     #[test]

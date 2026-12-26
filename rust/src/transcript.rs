@@ -142,6 +142,8 @@ pub struct End {
     pub secs: Option<f64>,
     /// Billed output tokens, and whether any part of the figure is an estimate.
     pub tokens: Option<(i64, bool)>,
+    /// When that was, in seconds since 1970, when it was seen or written down.
+    pub at: Option<i64>,
 }
 
 /// One turn's stretch of rows.
@@ -309,7 +311,8 @@ impl Transcript {
                 let tokens = ev.env.data.get("tokens").and_then(Value::as_i64).map(|n| (n, false));
                 let until = self.rows.len();
                 if let Some(span) = self.spans.last_mut().filter(|s| s.end.is_none()) {
-                    span.end = Some(End { how, secs, tokens });
+                    let at = ev.env.data.get("at").and_then(Value::as_i64);
+                    span.end = Some(End { how, secs, tokens, at });
                     span.until = Some(until);
                     self.settled = until;
                 }
@@ -502,7 +505,8 @@ impl Transcript {
         let until = self.rows.len();
         let Some(span) = self.spans.last_mut().filter(|s| s.end.is_none()) else { return };
         let how = if span.live { how } else { How::Unknown };
-        span.end = Some(End { how, secs: span.secs(), tokens: span.tokens() });
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
+        span.end = Some(End { how, secs: span.secs(), tokens: span.tokens(), at: span.live.then(now).flatten() });
         span.until = Some(until);
         self.settled = until;
     }

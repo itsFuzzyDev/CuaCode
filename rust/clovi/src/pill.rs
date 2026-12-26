@@ -5,13 +5,13 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use cuacode::session::Snapshot;
-use cuacode::steps::{self, Kind, cost};
+use cuacode::steps::{self, JOIN, Kind, cost};
 use cuacode::transcript::{Row, Transcript};
 use cuacode_term::text::{clip, columns};
 use cuacode_term::text::Run;
 use ratatui::style::{Color, Style};
 
-use crate::chat::barred;
+use crate::chat::dotted;
 use crate::theme;
 
 const SPIN: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -62,7 +62,7 @@ impl Face {
         let (said, cost) = self.text.split_at(self.said);
         let first = if self.tone == theme::gray() { theme::text() } else { self.tone };
         let mut out = vec![(said.to_string(), Style::new().fg(first))];
-        out.extend(barred(cost, self.tone));
+        out.extend(dotted(cost, self.tone));
         out
     }
 }
@@ -101,8 +101,8 @@ pub fn face(pill: &Pill, doing: &str, tick: usize, cost: Vec<String>, room: usiz
     let mark = if mark.is_empty() { mark } else { format!("{mark} ") };
     let mut cost = if matches!(pill, Pill::Failed(_)) { Vec::new() } else { cost };
     loop {
-        let tail: String = cost.iter().map(|c| format!(" | {c}")).collect();
-        let tail = if said.is_empty() { tail.trim_start_matches(" | ").to_string() } else { tail };
+        let tail: String = cost.iter().map(|c| format!("{JOIN}{c}")).collect();
+        let tail = if said.is_empty() { tail.trim_start_matches(JOIN).to_string() } else { tail };
         let left = room.saturating_sub(columns(&mark) + columns(&tail));
         let fits = left >= columns(&said).min(DOING_MIN);
         if fits || cost.is_empty() {
@@ -205,10 +205,10 @@ mod tests {
     #[test]
     fn the_doing_shrinks_first_and_then_the_figures_go_from_the_right() {
         let long = "Running a very long command indeed";
-        assert_eq!(text(long, 80), "⠹ Running a very long command indeed | 5m 02s | 12 tools | ~5.3k tokens");
-        assert_eq!(text(long, 60), "⠹ Running a very long... | 5m 02s | 12 tools | ~5.3k tokens");
-        assert_eq!(text(long, 45), "⠹ Running a very long... | 5m 02s | 12 tools");
-        assert_eq!(text(long, 33), "⠹ Running a very long... | 5m 02s");
+        assert_eq!(text(long, 80), "⠹ Running a very long command indeed · 5m 02s · 12 tools · ~5.3k tokens");
+        assert_eq!(text(long, 60), "⠹ Running a very long... · 5m 02s · 12 tools · ~5.3k tokens");
+        assert_eq!(text(long, 45), "⠹ Running a very long... · 5m 02s · 12 tools");
+        assert_eq!(text(long, 33), "⠹ Running a very long... · 5m 02s");
         assert_eq!(text(long, 24), "⠹ Running a very long...");
         assert_eq!(text("Thinking", 11), "⠹ Thinking");
         for room in 5..90 {
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn a_finished_turn_is_only_its_figures_and_a_failed_one_only_its_reason() {
         let cost = || vec!["32s".to_string(), "12 tools".to_string()];
-        assert_eq!(face(&Pill::Done, "Writing", 0, cost(), 60).text, "32s | 12 tools");
+        assert_eq!(face(&Pill::Done, "Writing", 0, cost(), 60).text, "32s · 12 tools");
         assert_eq!(face(&Pill::Failed("no key".into()), "Writing", 0, cost(), 60).text, "no key");
     }
 }

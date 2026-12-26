@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use cuacode::steps::{self, Block, Kind, Step, Tone, Turn};
+use cuacode::steps::{self, Block, JOIN, Kind, Step, Tone, Turn};
 use cuacode::transcript::{Outcome, Row, Transcript};
 use cuacode_term::markdown::formatted;
 use cuacode_term::text::{Link, Run, clip_runs, columns, runs_width, wrap_runs};
@@ -16,7 +16,7 @@ use ratatui::text::{Line, Span};
 use crate::blocks::{self, Piece};
 use crate::icons;
 use crate::prose::{self, Refs};
-use crate::theme;
+use crate::{theme, when};
 
 /// What pressing a line does.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -209,7 +209,14 @@ impl Chat {
             self.gap();
             // Under the last row it had, so a place in the chat is still counted in order.
             let row = self.lines.last().map_or(0, |l| l.row);
-            self.one(row, None, barred(&said, theme::gray()), width);
+            // When that was. The figures make room for it, from the right.
+            let time = turn.end.and_then(|end| end.at).and_then(when::clock);
+            let mut parts: Vec<&str> = said.split(JOIN).collect();
+            let whole = |parts: &[&str]| parts.iter().copied().chain(time.as_deref()).collect::<Vec<_>>().join(JOIN);
+            while parts.len() > 1 && columns(&whole(&parts)) + self.margin > width {
+                parts.pop();
+            }
+            self.one(row, None, dotted(&whole(&parts), theme::gray()), width);
         }
     }
 
@@ -610,11 +617,11 @@ fn lead(margin: usize, mark: Mark) -> Run {
     (format!("{}{mark} ", " ".repeat(margin.saturating_sub(2))), fg(colour))
 }
 
-/// Figures with bars between them, the bars quieter than the figures.
-pub fn barred(text: &str, colour: Color) -> Vec<Run> {
-    text.split_inclusive(" | ")
-        .flat_map(|part| match part.strip_suffix(" | ") {
-            Some(said) => vec![(said.to_string(), fg(colour)), (" | ".to_string(), fg(theme::line()))],
+/// Figures with dots between them, the dots quieter than the figures.
+pub fn dotted(text: &str, colour: Color) -> Vec<Run> {
+    text.split_inclusive(JOIN)
+        .flat_map(|part| match part.strip_suffix(JOIN) {
+            Some(said) => vec![(said.to_string(), fg(colour)), (JOIN.to_string(), fg(theme::faint()))],
             None => vec![(part.to_string(), fg(colour))],
         })
         .collect()
