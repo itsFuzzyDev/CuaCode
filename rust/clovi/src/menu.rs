@@ -387,7 +387,6 @@ fn scattered(label: &[char], typed: &[char], from: usize) -> Option<(usize, Vec<
 
 /// What was chosen lately, how times are written, whether voice is on and when there is a
 /// notification, kept in `~/.cuacode/clovi.json` between runs.
-#[derive(Default)]
 pub struct Recent {
     path: Option<PathBuf>,
     lists: serde_json::Map<String, Value>,
@@ -396,6 +395,14 @@ pub struct Recent {
     date: String,
     pub voice: bool,
     pub notify: notify::Settings,
+    /// Whether letting go of a selection copies it.
+    pub copy: bool,
+}
+
+impl Default for Recent {
+    fn default() -> Recent {
+        Recent { path: None, lists: Default::default(), hours: String::new(), date: String::new(), voice: false, notify: Default::default(), copy: true }
+    }
 }
 
 const REMEMBERED: usize = 50;
@@ -407,7 +414,7 @@ impl Recent {
         let lists = file.get("recent").and_then(Value::as_object).cloned().unwrap_or_default();
         let (hours, date) = (text(&file, "time").to_string(), text(&file, "date").to_string());
         let voice = file["voice"].as_bool().unwrap_or(false);
-        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, notify: notify::Settings::read(&file) }
+        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, notify: notify::Settings::read(&file), copy: file[COPY].as_bool().unwrap_or(true) }
     }
 
     fn read(path: &Path) -> serde_json::Map<String, Value> {
@@ -445,6 +452,12 @@ impl Recent {
     pub fn talk(&mut self, on: bool) -> std::io::Result<()> {
         self.voice = on;
         self.save("voice", json!(on))
+    }
+
+    /// Have a selection copied when it is let go, or only at a key.
+    pub fn copies(&mut self, on: bool) -> std::io::Result<()> {
+        self.copy = on;
+        self.save(COPY, json!(on))
     }
 
     /// The ways to write the time and a date, as this moment would be.
@@ -707,7 +720,11 @@ pub struct About {
     pub does: &'static str,
     pub style: Style,
     pub notify: notify::Settings,
+    pub copy: bool,
 }
+
+/// The setting for what a selection does, in the file and on its row.
+pub const COPY: &str = "copy_select";
 
 pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, apps: &Value, about: &About) -> Vec<Item> {
     let mut out = settings(snap, folder);
@@ -734,6 +751,7 @@ pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, apps: &Value, abou
     let (time, date) = about.style.sample();
     out.push(Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock"));
     out.push(Item::new(Kind::Notify.title(), about.notify.said(), "notify"));
+    out.push(Item::new("Copy what I select", if about.copy { "on" } else { "off, ctrl+c copies it" }, COPY));
     let used = snap.context_used.max(0);
     if snap.context_max > 0 {
         let said = format!("{} of {} used", steps::amount(used), steps::amount(snap.context_max));

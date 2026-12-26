@@ -966,7 +966,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                    # reopened conversation can draw them as theirs.
                    "said": [{"text": m.get("text") or "",
                              "images": [a.get("name") or "image" for a in (m.get("images") or [])],
-                             **({"voice": True} if m.get("voice") else {})}
+                             **({"voice": m["voice"]} if m.get("voice") else {})}
                             for m in typed],
                    "show": "\n\n".join(n for n in (skill_blocks, runtime, told) if n),
                    "from_user": bool(said),

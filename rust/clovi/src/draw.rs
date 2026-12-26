@@ -398,7 +398,7 @@ fn recents(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
 fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
     app.area = area;
     // Held as it was while text is being selected: it must not move under the pointer.
-    if app.select.is_none() {
+    if !app.selecting() {
         let hold_end = app.after.as_ref().is_some_and(|a| a.pill == Pill::Done);
         let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), hold_end, tight: fit.narrow, now: crate::when::now(), style: app.recent.style(), pictures: Some(&app.pictures) };
         app.chat.update(&app.log, &look, area.width as usize);
@@ -406,6 +406,11 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
         // Everything in view is the end of it, wherever it was scrolled to.
         if app.top + area.height as usize >= app.chat.lines.len() {
             app.place = Place::End;
+        }
+        // Once other words are in their place nothing is marked. The key still copies the ones
+        // that were: it was offered, and otherwise that same key would quit.
+        if app.held.is_some() && app.select.map(|s| s.text(&app.chat.lines)) != app.held {
+            app.select = None;
         }
     }
     let shown = app.chat.lines.iter().enumerate().skip(app.top).take(area.height as usize);
@@ -434,7 +439,7 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
         if let Some(press) = drawn.press {
             app.hits.push((rect, Hit::Line(press)));
             // The line a press would open says so by being a step brighter.
-            if app.select.is_none() && app.hover.is_some_and(|p| rect.contains(p)) {
+            if !app.selecting() && app.hover.is_some_and(|p| rect.contains(p)) {
                 for x in area.x..area.right() {
                     if let Some(cell) = buf.cell_mut((x, y)) && cell.fg == theme::gray() {
                         cell.set_fg(theme::text());
@@ -486,7 +491,7 @@ fn cache_pill(buf: &mut Buffer, chat: Rect, end: u16, app: &mut App) {
     let fits = |words: &String| x as usize + columns(words) < end as usize;
     let Some(words) = [format!(" {size} context{JOIN}{said} "), format!(" {size}{JOIN}{said} ")].into_iter().find(fits) else { return };
     let on = Rect { x, y: chat.bottom(), width: columns(&words) as u16, height: 1 };
-    let pointed = app.over == Some(Hit::Cache) && app.select.is_none();
+    let pointed = app.over == Some(Hit::Cache) && !app.selecting();
     let tone = if cache.is_missed() { theme::amber() } else { theme::gray() };
     Clear.render(on, buf);
     buf.set_style(on, Style::new().bg(if pointed { theme::marked() } else { theme::band() }));
@@ -545,7 +550,7 @@ fn rail_marks(buf: &mut Buffer, chat: Rect, right: u16, app: &mut App) {
     let view = rail::in_view(&starts, app.chat.lines.len(), app.top, height);
     let cell = app.cell.filter(|_| icons::on());
     let over = match app.over {
-        Some(Hit::Rail(n)) if app.select.is_none() => Some(n),
+        Some(Hit::Rail(n)) if !app.selecting() => Some(n),
         _ => None,
     };
     app.rail.step(starts.len(), height, cell.is_some(), now, view, over, Instant::now());
@@ -2830,6 +2835,38 @@ a \| b | long<br>one | 1
         mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 6, 4);
         mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 12, 4);
         assert_eq!(app.select.unwrap().text(&app.chat.lines), "Can you");
+    }
+
+    #[test]
+    fn a_selection_that_does_not_copy_stays_until_a_key() {
+        let mut app = working();
+        setting(&mut app, "copy what");
+        assert!(!app.recent.copy && app.menu.is_some(), "the settings stay open");
+        app.key(KeyCode::Esc.into());
+        seen(&mut app, 100, 30);
+        let mut marked = |app: &mut App| {
+            mouse(app, MouseEventKind::Down(MouseButton::Left), 6, 4);
+            mouse(app, MouseEventKind::Drag(MouseButton::Left), 12, 4);
+            assert!(app.selecting());
+            mouse(app, MouseEventKind::Up(MouseButton::Left), 12, 4);
+            assert_eq!((app.held.as_deref(), app.selecting()), (Some("Can you"), false));
+        };
+        // It is still there when more is written under it, and what is typed is not lost.
+        marked(&mut app);
+        feed(&mut app, "token", json!({ "state": "content", "token": "More of it." }));
+        assert!(seen(&mut app, 100, 30).iter().any(|r| r.contains("More of it.")));
+        assert!(app.select.is_some());
+        app.key(KeyCode::Char('c').into());
+        assert_eq!((app.draft.plain().as_deref(), app.select, app.held.is_none()), (Some("c"), None, true));
+        // A press somewhere lets go of it too, and so does the text going from under it.
+        marked(&mut app);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 1, 1);
+        assert!(app.select.is_none() && app.held.is_none());
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 1, 1);
+        marked(&mut app);
+        app.held = Some("other words".into());
+        seen(&mut app, 100, 30);
+        assert_eq!((app.select, app.held.as_deref()), (None, Some("other words")), "the key still has them");
     }
 
     /// The target is 8 ms a frame in a release build, which this is not.

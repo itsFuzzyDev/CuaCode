@@ -3,6 +3,7 @@ Tools dir, builds all tools automatically, attches into provider. _parser folder
 tools:
 - macOS, where an app is used behind the person's windows (`_mac.py`, `native/mac`):
   - [x] look (app, zoom) - a picture of one window and a numbered list of what is in it
+  - [x] show (app, marks) - circles, arrows, lines and notes drawn over a window for the person, and a wait for their click
   - [x] act (app, steps) - clicks, typing, keys, menus, scrolling, dragging and waiting, several in one call, and a fresh look after
 - Windows and Linux, where it uses the pointer:
   - [x] screenshot (grid_size)

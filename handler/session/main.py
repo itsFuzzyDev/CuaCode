@@ -114,7 +114,7 @@ class Session:
         if said: rec["said"], rec["show"] = said, show or ""
         # What the model was told the time was, so that a reopened chat sends the same words.
         if clock: rec["clock"] = clock
-        if voice: rec["voice"] = True
+        if voice: rec["voice"] = voice
         # Attachments ([{"name": "shot.png", "b64": "..."}]) ride the turn they arrived
         # with, part of what the user said; base64 becomes a blob ref on the way to disk.
         if images: rec["images"] = list(images)

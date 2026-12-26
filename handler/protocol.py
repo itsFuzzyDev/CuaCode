@@ -53,6 +53,13 @@ def _is_command(env: Envelope) -> bool:
     return bool(said.blocking or said.parallel)
 
 
+def _said_from():
+    """Which app somebody was in when they spoke, or True where that is not known."""
+    if sys.platform != "darwin": return True
+    from tools import _mac
+    return _mac.place() or True
+
+
 class IPC:
     def __init__(self):
         self.inbox: queue.Queue[Envelope] = queue.Queue()
@@ -104,6 +111,8 @@ class IPC:
                 # Flagged on the reader thread: the main loop is blocked inside generate()
                 # for the whole run, and the envelope is still queued below for it.
                 action = (env.data or {}).get("action") if env.type == "cmd" else None
+                # Where they were when they said it, and not when it is read: that can be later.
+                if action == "chat" and env.data.get("voice"): env.data["voice"] = _said_from()
                 if action == "cancel": self._cancel.set()
                 # Same reason: anything meant to reach a call already in flight
                 # has to be flagged from the reader thread.
@@ -178,6 +187,10 @@ class IPC:
         with self._steer_lock: left, self._steer = self._steer, []
         for env in left: self.inbox.put(env)
 
+    def message_waits(self) -> bool:
+        """Whether something was said that the turn has not read yet."""
+        with self._steer_lock: return any(not _is_command(e) for e in self._steer)
+
     def _recall(self, id_: str) -> bool:
         """Drop a waiting message, and say whether it was still there."""
         with self._steer_lock:
@@ -201,7 +214,7 @@ class IPC:
             d = e.data or {}
             text = d.get("text") or ""
             images = [a for a in (d.get("images") or []) if isinstance(a, dict) and a.get("b64")]
-            if text.strip() or images: out.append({"text": text, "images": images, **({"voice": True} if d.get("voice") else {})})
+            if text.strip() or images: out.append({"text": text, "images": images, **({"voice": d["voice"]} if d.get("voice") else {})})
         return out
 
     def stop(self):

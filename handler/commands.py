@@ -259,7 +259,7 @@ def _chat(w, env):
                                 peer_tag=data.get("peer") or None,
                                 attached=data.get("images") or [],
                                 policy=data.get("policy") or None,
-                                voice=bool(data.get("voice"))):
+                                voice=data.get("voice") or False):
         w.ipc.reply(env, kind, payload)
 
 
@@ -547,7 +547,14 @@ def _session_cwd(w, env):
                                "tone": "good" if notice.startswith("Now working") else "warn"})
 
 
+def _wipe():
+    """What this chat drew on the screen goes with it. Not imported for it: nothing was drawn then."""
+    mac = sys.modules.get("tools._mac")
+    if mac: mac.clear()
+
+
 def _session_new(w, env):
+    _wipe()
     w.new_session()
     w.ipc.reply(env, "status", _session_fields(w))
     # Saying the empty name is the point: the frontend is showing the one that just went.
@@ -555,6 +562,7 @@ def _session_new(w, env):
 
 
 def _session_load(w, env):
+    _wipe()
     w.load_session(env.data.get("id", ""))
     # Status first, so a frontend can clear what it was showing before the replayed
     # conversation starts arriving.

@@ -29,12 +29,16 @@ for line in sys.stdin:
     op, n = c["op"], c.get("id")
     if op == "status": say({"event": "using", "app": "pill: " + c["text"], "window": "", "w": 1, "h": 1}); continue
     if op == "halt": say({"event": "stop"}); continue
+    if op == "where": say({"event": "where", "drawings": [] if own == "clear" else ["circle on Save"]}); continue
+    if op == "clear": own = "clear"; continue
     if op == "whose": say({"id": n, "ok": {"theirs": not own or c.get("window") == "Mail to Sam", "app": c["app"], "window": "Mail to Sam", "pid": 7, "wid": 70, **({"choices": [{"wid": 70, "title": "Home"}, {"wid": 71, "title": "Work: Calendar"}], "copies": 2 if c["app"] == "Twins" else 1} if c["app"] in ("Many", "Twins") and not c.get("window") else {}), "id": {"Passwords": "com.apple.Passwords"}.get(c["app"], "org.test." + c["app"].lower()), "own": own, "tabs": c["app"] == "Firefox", "elsewhere": c["app"] == "Far"}}); continue
     if op == "use": own = True; say({"event": "using", "app": "picked " + str(c["wid"]), "window": "", "w": 1, "h": 1}); say({"id": n, "ok": {}}); continue
     if op == "give back": own = False; say({"id": n, "ok": {}}); continue
     if op == "release": halted = True; say({"event": "using", "app": "late", "window": "", "w": 1, "h": 1}); continue
     if c.get("app") == "Broken": say({"id": n, "error": "Broken has no window."}); continue
     if c.get("app") == "Slow": say({"event": "using", "app": "Slow"}); line = sys.stdin.readline(); say({"id": n, "ok": {"halted": json.loads(line)["op"]}}); continue
+    if op == "show" and c.get("wait"): line = sys.stdin.readline(); say({"id": n, "ok": {"stopped": json.loads(line)["op"]}}); continue
+    if op == "show" and not c.get("app"): say({"id": n, "ok": {"showing": c["marks"]}}); continue
     own = True
     say({"event": "using", "app": c["app"], "window": "w", "w": 10, "h": 5})
     say({"id": n, "ok": {"app": c["app"], "op": op, "fresh": c.get("fresh", False), "image": "aGk=", "sent": sorted(c)}})
@@ -272,8 +276,8 @@ def test_a_cancel_reaches_the_helper_and_its_stop_reaches_the_turn():
 def test_each_system_gets_its_own_tools_and_prompt():
     real = platform.system
     try:
-        for name, has, lacks in (("Darwin", {"look", "act"}, {"click", "screenshot", "scroll", "key", "type_text", "mouse_move", "wait"}),
-                                 ("Linux", {"click", "screenshot", "scroll", "key", "type_text", "mouse_move", "wait"}, {"look", "act"})):
+        for name, has, lacks in (("Darwin", {"look", "act", "show"}, {"click", "screenshot", "scroll", "key", "type_text", "mouse_move", "wait"}),
+                                 ("Linux", {"click", "screenshot", "scroll", "key", "type_text", "mouse_move", "wait"}, {"look", "act", "show"})):
             platform.system = lambda name=name: name
             tools = set(loader.load_tools(ROOT / "tools"))
             assert has <= tools and not lacks & tools, (name, tools)
@@ -356,6 +360,59 @@ def test_a_step_is_understood_however_it_is_written():
     run = loader.load_tools(ROOT / "tools")["act"].handler
     got = run({"app": "Firefox", "steps": [{"click": 1}, {"type": "text", "into": 2}]}, c)
     assert got["error"].startswith("Step 2 is not clear") and "what to type" in got["error"], got
+
+
+
+def test_nothing_is_drawn_on_a_window_they_want_left_alone():
+    helper()
+    c, asked, _ = ctx(_mac.NO)
+    try: _mac.ask(c, "show", app="Firefox", marks=[{"circle": 1}])
+    except RuntimeError as e: assert "left alone" in str(e)
+    else: raise AssertionError("it was drawn")
+    assert len(asked) == 1
+    # Not the same as a no, and nobody was asked.
+    c, asked, _ = ctx(_mac.YES)
+    try: _mac.ask(c, "show", app="Far", marks=[{"circle": 1}])
+    except RuntimeError as e: assert "another desktop" in str(e) and not asked, e
+    else: raise AssertionError("it was drawn")
+    c, asked, _ = ctx(_mac.NO)
+    assert _mac.ask(c, "show", marks=[{"note": "hi"}])["showing"] and not asked, "a card is on no window of theirs"
+
+
+def test_a_wait_for_a_click_ends_when_they_say_something():
+    helper()
+    c, _, _ = ctx(_mac.YES, message_waits=lambda: True)
+    assert _mac.ask(c, "show", app="Firefox", marks=[], wait=30)["stopped"] == "hurry"
+
+
+def test_a_turn_is_told_what_is_still_drawn():
+    helper()
+    assert _mac.drawings() == "", "with no helper there is nothing, and none is started to ask"
+    c, _, _ = ctx(_mac.YES)
+    _mac.ask(c, "look", app="Firefox")
+    _mac.release()
+    assert "circle on Save" in _mac.drawings()
+    _mac.clear()
+    assert _mac.drawings() == ""
+
+
+def test_a_mark_is_understood_however_it_is_written():
+    from tools.show.main import _mark
+    for said, want in (({"circle": "12", "note": "**Save** it"}, {"circle": 12, "note": "Save it"}),
+                       ({"type": "circle", "at": [3, 4]}, {"circle": [3, 4]}),
+                       ({"circle": 5, "at": 6}, {"circle": 5}),
+                       ({"note": "Here", "at": "7"}, {"note": "Here", "at": 7}),
+                       ({"arrow": ["[1, 2]", "9"]}, {"arrow": [[1, 2], 9]})):
+        assert _mark(said) == want, (said, _mark(said))
+    for bad in ({}, {"circle": 1, "line": [[1, 2], [3, 4]]}, {"note": "x" * 300}, {"type": "star"}):
+        try: got = _mark(bad)
+        except ValueError: continue
+        raise AssertionError((bad, got))
+
+
+def test_a_spoken_message_says_where_it_was_said():
+    assert store.spoken("hi", True) == "[voice] hi" and store.spoken("hi", "in Safari") == "[voice, in Safari] hi"
+    assert store.spoken("hi", False) == store.spoken("hi", None) == "hi" and store.spoken("", "in Safari") == ""
 
 
 if __name__ == "__main__":

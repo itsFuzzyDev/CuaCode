@@ -180,7 +180,7 @@ final class Cursor {
             lock.lock(); if window == id { origin = here }; lock.unlock()
             draw()
         }
-        if place(panel.windowNumber) != at - 1 { panel.order(.above, relativeTo: Int(id)) }
+        if !Marks.over(all, at, panel.windowNumber) { panel.order(.above, relativeTo: Int(id)) }
     }
 
     private func run() {

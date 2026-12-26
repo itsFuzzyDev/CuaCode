@@ -322,6 +322,13 @@ class Worker:
         mac = sys.modules.get("tools._mac")
         if text and mac: mac.status(text)
 
+    @staticmethod
+    def _on_screen() -> str:
+        """What the agent drew on the screen in the turns before and is still there."""
+        mac = sys.modules.get("tools._mac")
+        up = mac.drawings() if mac else ""
+        return "\n" + up if up else ""
+
     def ask_user(self, question: str, options: list, detail: str = "", n: int = 1, of: int = 1, typed: bool = True) -> dict:
         """Put a question to the user and wait, without ending the turn.
 
@@ -743,7 +750,7 @@ class Worker:
         # the attachments, so replay rebuilds the same line.
         providers.append_user_text(turn, providers.attachment_note(attached))
         # Another agent's message says when it was sent.
-        clock = "" if peer_tag else environment.clock()
+        clock = "" if peer_tag else environment.clock() + self._on_screen()
         providers.append_user_text(turn, clock)
         self.messages.append(turn)
         # A peer's words are the peer's record and are not drawn as the person's line;
@@ -832,6 +839,8 @@ class Worker:
         self.ctx["ask_user"] = self.ask_user
         # For a tool that asks something of its own: in bypass nobody wants to be asked.
         self.ctx["permissions"] = self.mode
+        # For a call that waits for the person: something they say comes before that.
+        self.ctx["message_waits"] = getattr(self.ipc, "message_waits", None)
         # Which window the agent has its hands in, for a frontend that shows it, and what the
         # Stop on the desktop does. See `tools/_mac.py`.
         self.ctx["screen_event"] = lambda fields: self.ipc.send("status", fields)

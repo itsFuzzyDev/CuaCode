@@ -201,6 +201,8 @@ pub struct App {
     pub over: Option<Hit>,
     pressed: Option<Position>,
     pub select: Option<Select>,
+    /// The words of a selection that stays, for a key to copy, where letting go does not.
+    pub held: Option<String>,
     quit_asked: Option<Instant>,
     pub quit: bool,
 
@@ -337,6 +339,7 @@ impl App {
             over: None,
             pressed: None,
             select: None,
+            held: None,
             quit_asked: None,
             quit: false,
             chat: Chat::default(),
@@ -804,7 +807,7 @@ impl App {
         self.retry = None;
         self.follow();
         (self.railed, self.went) = (None, None);
-        self.select = None;
+        (self.select, self.held) = (None, None);
         self.files = None;
         if let Some(sess) = &mut self.sess {
             session::rehomed(&mut sess.snap);
@@ -1250,7 +1253,7 @@ impl App {
             _ => String::new(),
         };
         let does = if matches!(self.update, Some(Step::Offered(_))) { "update" } else { "doctor" };
-        menu::config(self.snap(), &self.place_name(), &self.helpers, &self.apps, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify })
+        menu::config(self.snap(), &self.place_name(), &self.helpers, &self.apps, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy })
     }
 
     /// Choose who does one of the side jobs: a provider, then one of its models.
@@ -1446,6 +1449,12 @@ impl App {
             self.act("app.forget", json!({ "id": value }));
             return;
         }
+        if kind == Kind::Config && value == menu::COPY {
+            if let Err(why) = self.recent.copies(!self.recent.copy) {
+                self.say(format!("This is not kept for the next time: {why}."));
+            }
+            return self.relist();
+        }
         if matches!(kind, Kind::Clock | Kind::Notify) {
             // The list stays, for the other things in it.
             if value == menu::TEST {
@@ -1638,6 +1647,13 @@ impl App {
         self.voice.iter_mut().for_each(Voice::key);
         let gr = altgr(k);
         let action = if gr { None } else { self.keys.action(k.code, k.modifiers) };
+        // What is marked goes before leaving, as it does wherever ctrl+c copies.
+        let copies = k.code == KeyCode::Char('c') && k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
+        if let Some(text) = self.held.take().filter(|_| copies && !gr) {
+            self.select = None;
+            self.mark.extend(copy::copy(&text));
+            return self.flash("Copied");
+        }
         if action == Some(Action::Quit) {
             return self.leave_or_clear();
         }
@@ -1954,7 +1970,7 @@ impl App {
     /// The rail mark the pointer has rested on.
     pub fn railing(&self) -> Option<usize> {
         match self.hover.and_then(|at| self.hit(at)) {
-            Some(Hit::Rail(n)) if self.select.is_none() => Some(n),
+            Some(Hit::Rail(n)) if !self.selecting() => Some(n),
             _ => None,
         }
     }
@@ -1977,15 +1993,23 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.since_key = Instant::now();
                 self.pressed = Some(at);
+                if self.held.take().is_some() {
+                    self.select = None;
+                }
             }
             MouseEventKind::Drag(MouseButton::Left) => self.drag(at),
             MouseEventKind::Up(MouseButton::Left) => {
                 let pressed = self.pressed.take();
                 if let Some(select) = self.select.take() {
                     let text = select.text(&self.chat.lines);
-                    if !text.is_empty() {
+                    if text.is_empty() {
+                        // Nothing but air.
+                    } else if self.recent.copy {
                         self.mark.extend(copy::copy(&text));
                         self.flash("Copied");
+                    } else {
+                        (self.select, self.held) = (Some(select), Some(text));
+                        self.flash("ctrl+c copies it");
                     }
                 } else if pressed == Some(at) && self.pictures.press(at, &self.log, &self.attached()) {
                     // It has been dealt with.
@@ -2023,6 +2047,11 @@ impl App {
         } else {
             self.scroll(by.into());
         }
+    }
+
+    /// Whether text is being selected right now, and not only marked.
+    pub fn selecting(&self) -> bool {
+        self.select.is_some() && self.held.is_none()
     }
 
     /// Text being selected. The chat stays as it was drawn until the button comes up, so

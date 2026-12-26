@@ -33,6 +33,8 @@ pub enum Kind {
     Look,
     /// Working in an app's window.
     Use,
+    /// Drawing over an app's window, for the person.
+    Show,
     Ask,
     /// A tool with no wording of its own. Its name is the step's target.
     Other,
@@ -228,6 +230,7 @@ pub fn read_call(name: &str, call: &Value) -> (Kind, String) {
         "agent" | "workflow" => (Kind::Agent, String::new()),
         "look" => (Kind::Look, arg("app")),
         "act" => (Kind::Use, arg("app")),
+        "show" => (Kind::Show, arg("app")),
         "screenshot" | "describe_image" => (Kind::Look, String::new()),
         "ask_user" => (Kind::Ask, String::new()),
         _ => (Kind::Other, name.into()),
@@ -309,6 +312,7 @@ fn words(kind: Kind) -> (&'static str, &'static str, &'static str) {
         Kind::Agent => ("Running an agent", "ran an agent", "run an agent"),
         Kind::Look => ("Looking at", "looked at", "look at"),
         Kind::Use => ("Using", "used", "use"),
+        Kind::Show => ("Showing you something", "showed you something", "show you something"),
         Kind::Ask => ("Asking you a question", "asked you a question", "ask you a question"),
         Kind::Other => ("Using", "used", "use"),
     }
@@ -347,6 +351,8 @@ fn object(kind: Kind, target: &str, parent: bool) -> String {
         Kind::Glob | Kind::Agent | Kind::Ask | Kind::Think => String::new(),
         Kind::Look if target.is_empty() => "the screen".into(),
         Kind::Use if target.is_empty() => "an app".into(),
+        Kind::Show if target.is_empty() => "on the screen".into(),
+        Kind::Show => format!("in {}", cut(target)),
         Kind::List => format!("{}/", file_name(target, parent).trim_end_matches('/')),
         Kind::Run | Kind::Fetch | Kind::Look | Kind::Use | Kind::Other => cut(target),
         _ => file_name(target, parent),
@@ -413,6 +419,7 @@ pub fn tally(steps: &[Step]) -> String {
             Kind::Look if step.target.is_empty() => ("look at the screen", "looks at the screen"),
             Kind::Look => ("look at an app", "looks at an app"),
             Kind::Use => ("action in an app", "actions in an app"),
+            Kind::Show => ("drawing on the screen", "drawings on the screen"),
             Kind::Ask => ("question", "questions"),
             _ => (step.target.as_str(), step.target.as_str()),
         };
@@ -475,7 +482,7 @@ pub fn summary(steps: &[Step]) -> String {
 
 /// Whether a line counts it by what it was done with, and not together with the rest of its kind.
 fn named_alone(kind: Kind) -> bool {
-    matches!(kind, Kind::Look | Kind::Use | Kind::Other)
+    matches!(kind, Kind::Look | Kind::Use | Kind::Show | Kind::Other)
 }
 
 fn group(group: &[&Step], all: &[Step]) -> String {
@@ -821,10 +828,11 @@ mod tests {
         c.calls(&[("act", json!({"app": "Safari", "steps": [{"click": "Go"}, {"wait": 1}]}))]);
         assert_eq!((now(&c.0), kind_now(&c.0)), (Some(using("Safari")), Some(Kind::Use)));
         c.back("act", ok()).did("screenshot", json!({}), ok());
+        c.did("show", json!({"app": "Safari", "marks": [{"circle": 3}]}), ok());
         c.did("act", json!({"app": "Safari", "steps": []}), json!({"error": "no such window"})).end("done");
         assert_eq!(
             c.lines(),
-            [["> go", "Looked at Safari 2 times, looked at Notes, used Safari, looked at the screen", "Could not use Safari: no such window"]]
+            [["> go", "Looked at Safari 2 times, looked at Notes, used Safari, looked at the screen, showed you something in Safari", "Could not use Safari: no such window"]]
         );
     }
 

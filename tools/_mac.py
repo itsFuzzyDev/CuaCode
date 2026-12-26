@@ -9,7 +9,7 @@ What it does is seen in two places. The pill on the desktop is its own. The fron
 `screen` events, sent through ctx because a tool cannot import the worker it runs inside, and
 shows the picture the helper keeps writing to one file in the session's directory.
 """
-import json, queue, re, subprocess, threading, time
+import json, os, queue, re, subprocess, threading, time
 from pathlib import Path
 
 from handler import apps, faults
@@ -45,6 +45,7 @@ class Helper:
         self._shown = None
         self._over = None                   # set when that turn has ended
         self._writing = threading.Lock()    # a call and the end of a turn can write at once
+        self._where: queue.Queue = queue.Queue()
 
     def _start(self):
         built = subprocess.run([str(ROOT / "build.sh")], stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -67,6 +68,7 @@ class Helper:
                            "file": self._file, "w": m.get("w", 0), "h": m.get("h", 0)})
             elif event == "stop":
                 if self._stop: self._stop()
+            elif event == "where": self._where.put(m)
             else: answers.put(m)
         answers.put(None)                   # it is gone, and whoever waits is told
 
@@ -85,7 +87,7 @@ class Helper:
     def ask(self, ctx, op: str, **args) -> dict:
         """One request and its answer. Raises RuntimeError with words a model can act on."""
         look = ctx.get if hasattr(ctx, "get") else lambda k: None
-        cancel, over = look("cancel"), look("turn_over")
+        cancel, over, spoke = look("cancel"), look("turn_over"), look("message_waits")
         with self._lock:
             # A job in the background can outlive the turn that started it. With the turn went the
             # person's Stop and the pill, so it does not go on with their apps.
@@ -99,14 +101,18 @@ class Helper:
             if self._file: Path(self._file).parent.mkdir(parents=True, exist_ok=True)
             try: self._write({"id": self._n, "op": op, "file": self._file, **{k: v for k, v in args.items() if v is not None}})
             except OSError as e: raise RuntimeError(f"the macOS helper stopped ({e}). The next call starts it again") from e
-            patience = PATIENCE + _waits(args.get("steps"))
-            deadline, halted = time.monotonic() + patience, False
+            patience = PATIENCE + _waits(args.get("steps")) + min(120.0, float(args.get("wait") or 0))
+            deadline, halted, hurried = time.monotonic() + patience, False, False
             while True:
                 try: m = self._answers.get(timeout=0.05)
                 except queue.Empty:
                     if cancel is not None and cancel.cancelled() and not halted:
                         halted = True
                         self._write({"op": "halt", "id": self._n})
+                    # While it waits for a click, what they say comes first.
+                    if args.get("wait") and spoke and not hurried and spoke():
+                        hurried = True
+                        self._write({"op": "hurry", "id": self._n})
                     if time.monotonic() > deadline:
                         self._proc.kill()
                         raise RuntimeError(f"{args.get('app') or 'the app'} did not answer for {int(patience)} seconds. "
@@ -123,6 +129,23 @@ class Helper:
         proc = self._proc
         if not text or proc is None or proc.poll() is not None or not (self._shown and self._shown.get("on")): return
         try: self._write({"op": "status", "text": text[:80]})
+        except OSError: pass
+
+    def drawings(self) -> list:
+        """What was drawn for the person and is still up. Read apart from the requests, so that it
+        never waits for one."""
+        proc = self._proc
+        if proc is None or proc.poll() is not None: return []
+        while not self._where.empty(): self._where.get_nowait()
+        try:
+            self._write({"op": "where"})
+            return self._where.get(timeout=0.5).get("drawings") or []
+        except (OSError, queue.Empty): return []
+
+    def clear(self):
+        proc = self._proc
+        if proc is None or proc.poll() is not None: return
+        try: self._write({"op": "clear"})
         except OSError: pass
 
     def release(self):
@@ -152,7 +175,7 @@ _lent = {}          # the same -> the app's identifier, where it is used because
 
 def ask(ctx, op: str, **args) -> dict:
     """One thing done in one app, in a window that the person is fine with."""
-    if op not in ("open", "look", "act"): return HELPER.ask(ctx, op, **args)
+    if op not in ("open", "look", "act", "show") or not args.get("app"): return HELPER.ask(ctx, op, **args)
     found = HELPER.ask(ctx, "whose", app=args.get("app"), window=args.get("window"))
     lent = _lent.get(_key(ctx, found))
     if lent and not apps.allowed(lent):
@@ -171,6 +194,10 @@ def ask(ctx, op: str, **args) -> dict:
     if found.get("own") and args.get("window"):
         raise RuntimeError(f"\"{found.get('window')}\" is the person's own window and they want it left alone. "
                            "Leave out `window` to go on in yours")
+    if op == "show":
+        why = ("Its window is on another desktop or fills a screen of its own, and can only be drawn on while the person is there" if found.get("elsewhere")
+               else "That is the person's own window and they want it left alone" if ctx.get("ask_user") else "That is the person's own window, and there is nobody to ask about it")
+        raise RuntimeError(why + ". Nothing was drawn. Tell them in words")
     new = {k: v for k, v in args.items() if k in ("app", "open", "picture", "zoom", "read", "keep")}
     if args.get("window"): new["near"] = args["window"]     # in the copy of the app that one is of
     got = HELPER.ask(ctx, "open", **new, fresh=True)
@@ -262,6 +289,47 @@ def release(): HELPER.release()
 
 
 def status(text: str): HELPER.status(text)
+
+
+def clear(): HELPER.clear()
+
+
+def drawings() -> str:
+    """For the start of a turn: what is still drawn on the screen from the ones before."""
+    up = HELPER.drawings()
+    return f"<drawings>Still on the person's screen from before: {'; '.join(up)}</drawings>" if up else ""
+
+
+_host = None        # the program this chat is in, once it is known
+
+
+def _above() -> set:
+    """Every process this one was started by, or none where no app is among them."""
+    listed = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=2).stdout
+    parent = dict(line.split() for line in listed.splitlines() if len(line.split()) == 2)
+    at, out = str(os.getpid()), set()
+    while at in parent and at not in out and at not in ("0", "1"):
+        out.add(at)
+        at = parent[at]
+    known = any(subprocess.run(["lsappinfo", "find", f"pid={p}"], capture_output=True, text=True, timeout=1).stdout.strip() for p in out)
+    return out if known else set()
+
+
+def place() -> str:
+    """Which app the person is in, in words that follow `[voice, `. Empty where it cannot be told.
+    Asked of macOS by a tool that needs no permission, so it works before any app was used."""
+    global _host
+    try:
+        run = lambda *a: subprocess.run(["lsappinfo", *a], capture_output=True, text=True, timeout=1).stdout
+        said = run("info", "-only", "name,pid", run("front").strip())
+        name, pid = re.search(r'"([^"\n]+)"', said), re.search(r"\bpid\s*=\s*(\d+)", said)
+        if not name or not pid: return ""
+        if _host is None: _host = _above()
+        # A chat with no app above it, such as one in tmux, cannot tell the terminal from the rest.
+        if not _host: return ""
+        if pid[1] in _host: return "at this chat"
+        return "in " + re.sub(r"[\[\]<>]", "", name[1])[:40].strip()
+    except (OSError, subprocess.SubprocessError, ValueError): return ""
 
 
 def sees(ctx) -> bool:

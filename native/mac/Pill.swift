@@ -15,7 +15,7 @@ final class Pill: NSObject {
     private var shape = CGSize(width: 900, height: 620), moved = false
 
     private let excuse = NSTextField(wrappingLabelWithString: "")
-    private var more = NSTextField(labelWithString: ""), greeting = false, ending = 0, hidden = Date.distantPast, edge: NSPanel?, using = "", doing = "", widest: CGFloat = 0, goal = NSRect.zero
+    private var more = NSTextField(labelWithString: ""), greeting = false, ending = 0, resting = false, drawn = false, hidden = Date.distantPast, edge: NSPanel?, using = "", doing = "", widest: CGFloat = 0, goal = NSRect.zero
 
     private let high: CGFloat = 38, wide: CGFloat = 440
 
@@ -63,6 +63,7 @@ final class Pill: NSObject {
     func show(_ app: NSRunningApplication, shape s: CGSize) {
         let p = panel ?? build(), first = panel == nil || !p.isVisible || ending != 0
         panel = p; ending = 0
+        if resting { resting = false; name(stop, "Stop", .systemRed, .semibold) }
         icon.image = app.icon; using = app.localizedName ?? "an app"
         if s.width > 0, s.height > 0 { shape = s }
         // A small pill turning up says nothing to somebody who is looking elsewhere. So it says
@@ -128,18 +129,32 @@ final class Pill: NSObject {
         lay(animated: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [self] in
             guard ending == mine else { return }
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; p.animator().alphaValue = 0 }, completionHandler: { [self] in
-                guard ending == mine else { return }
-                p.orderOut(nil); ending = 0; picture.contents = nil
-                name(watch, "Watch", NSColor(white: 1, alpha: 0.75), .medium)
-            })
+            // What was drawn outlasts the turn, and this is where it is taken away.
+            if drawn { resting = true; name(stop, "Clear", NSColor(white: 1, alpha: 0.75), .medium); lay(animated: true) } else { fade() }
         }
+    }
+    private func fade() {
+        guard let p = panel else { return }
+        let mine = ending
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; p.animator().alphaValue = 0 }, completionHandler: { [self] in
+            guard ending == mine else { return }
+            p.orderOut(nil); ending = 0; picture.contents = nil; resting = false
+            name(watch, "Watch", NSColor(white: 1, alpha: 0.75), .medium); name(stop, "Stop", .systemRed, .semibold)
+        })
+    }
+
+    /// Whether there are drawings on some window.
+    func drawings(_ any: Bool) { drawn = any; if resting, !any { fade() } }
+    /// The middle of its lower edge, or where that would be.
+    func foot(_ screen: NSScreen) -> NSPoint {
+        if let panel, panel.isVisible { return NSPoint(x: goal.midX, y: goal.minY) }
+        return NSPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.maxY)
     }
 
     private func lay(animated: Bool, first: Bool = false) {
         guard let p = panel, let screen = p.screen ?? NSScreen.main else { return }
         let over = ending != 0, large = greeting && !watching
-        words.stringValue = over ? "CuaCode is done" : large ? "CuaCode is using your computer" : doing.isEmpty ? "CuaCode is using \(using)" : doing
+        words.stringValue = resting ? "Drawings are still up" : over ? "CuaCode is done" : large ? "CuaCode is using your computer" : doing.isEmpty ? "CuaCode is using \(using)" : doing
         words.font = .systemFont(ofSize: large ? 17 : 13, weight: large ? .semibold : .medium)
         more.stringValue = "Working in \(using) in the background"
         words.sizeToFit(); more.sizeToFit()
@@ -150,7 +165,7 @@ final class Pill: NSObject {
             words.setFrameSize(NSSize(width: widest, height: words.frame.height))
         }
         let bar: CGFloat = large ? 66 : high, left: CGFloat = large ? 66 : 38
-        let small = over ? left + words.frame.width + 18
+        let small = resting ? left + words.frame.width + 18 + stop.frame.width + 18 : over ? left + words.frame.width + 18
             : left + max(words.frame.width, large ? more.frame.width : 0) + 18 + watch.frame.width + 14 + stop.frame.width + 18
         let w = (watching ? max(wide, small) : small).rounded(.up)
         let tall = min((max(wide, small) - 16) * shape.height / shape.width, screen.visibleFrame.height * 0.5).rounded()
@@ -161,7 +176,7 @@ final class Pill: NSObject {
         moved = moved || !first
         var f = NSRect(x: (mid - w / 2).rounded(), y: top - h, width: w, height: h)
         f.origin.x = max(v.minX + 4, min(f.origin.x, v.maxX - f.width - 4)); f.origin.y = max(v.minY + 4, f.origin.y)
-        more.isHidden = !large; watch.isHidden = over; stop.isHidden = over
+        more.isHidden = !large; watch.isHidden = over; stop.isHidden = over && !resting
         if !animated { p.setFrame(f, display: false) }
         goal = f
         // Everything goes to its place at once, held to the top and to its own side, and then only
@@ -220,6 +235,6 @@ final class Pill: NSObject {
         CATransaction.begin(); CATransaction.setDisableActions(true); cursor(Cursor.shared.pose()); CATransaction.commit()
         Live.shared.nudge()
     }
-    @objc private func halt() { greeting = false; words.stringValue = "Stopping"; onStop() }
+    @objc private func halt() { if resting { return Marks.shared.clear() }; greeting = false; words.stringValue = "Stopping"; onStop() }
     @objc private func open() { onChat() }
 }

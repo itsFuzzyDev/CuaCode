@@ -36,6 +36,11 @@ final class Front {
         let all = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(all, 0.3)
         if AXUIElementCopyElementAtPosition(all, Float(p.x), Float(p.y), &hit) == .success, let hit { AXUIElementGetPid(hit, &owner) }
+        // A panel of ours that clicks go through can be the answer, and it is what is under it.
+        if owner == getpid() {
+            owner = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+                .first { ($0[kCGWindowOwnerPID as String] as? pid_t) != getpid() && ($0[kCGWindowLayer as String] as? Int) == 0 && bounds($0).contains(p) }?[kCGWindowOwnerPID as String] as? pid_t ?? 0
+        }
         // Where it cannot say, most clicks are in the app somebody is in.
         if owner == 0 || owner == last?.processIdentifier { maybe = Date() } else { sure = Date() }
     }
@@ -45,7 +50,10 @@ final class Front {
         last = NSWorkspace.shared.frontmostApplication
         NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .flagsChanged, .keyDown]) { [weak self] e in
             guard let self else { return }
-            if e.type == .leftMouseDown { self.clicked() }
+            if e.type == .leftMouseDown {
+                self.clicked()
+                Marks.shared.clicked(CGPoint(x: NSEvent.mouseLocation.x, y: CGDisplayBounds(CGMainDisplayID()).height - NSEvent.mouseLocation.y))
+            }
             else if e.modifierFlags.contains(.command) || (e.type == .flagsChanged && [54, 55].contains(e.keyCode)) { self.sure = Date() }
             else if e.type == .keyDown, [36, 76].contains(e.keyCode) { self.maybe = Date() }        // return, in a launcher
         }
@@ -56,6 +64,8 @@ final class Front {
         }
         c.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             guard let self, let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            // What the card says is in the chat too.
+            if app.processIdentifier == Apps.host { Card.shared.hide() }
             if let want = self.working, !self.theirs(), let last = self.last, !last.isTerminated,
                last.processIdentifier != app.processIdentifier, Apps.copies(want).contains(where: { $0.processIdentifier == app.processIdentifier }) {
                 self.lock.lock(); self.back += 1; let often = self.back > 3; self.lock.unlock()
@@ -110,6 +120,13 @@ enum Apps {
         }
         return 0
     }()
+
+    /// Whether the person has the chat in front, and not some app. Nothing where that is not known.
+    static var atChat: Bool? { host == 0 ? nil : Private.frontPid() == host }
+    /// Where the person is, for the agent to know whether they see what it says in the chat.
+    static var person: String? {
+        atChat.map { $0 ? "at this chat" : "in \(NSRunningApplication(processIdentifier: Private.frontPid())?.localizedName ?? "another app"), and does not see this chat" }
+    }
 
     private static func location(_ name: String) -> URL? {
         if name.contains("/") { let u = URL(fileURLWithPath: (name as NSString).expandingTildeInPath); return u.pathExtension == "app" ? u : nil }

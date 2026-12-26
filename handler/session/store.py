@@ -32,8 +32,10 @@ def now_iso() -> str: return datetime.now(timezone.utc).isoformat(timespec="seco
 
 def spoken(text: str, voice) -> str:
     """The person's words as the model gets them, which is told when they were said out loud: a
-    word that does not fit was then misheard and not mistyped."""
-    return f"[voice] {text}" if voice and text else text
+    word that does not fit was then misheard and not mistyped. `voice` is True, or where they
+    were when they said it: `in Safari`, `at this chat`."""
+    if not voice or not text: return text
+    return f"[voice, {voice}] {text}" if isinstance(voice, str) else f"[voice] {text}"
 
 def seconds_between(a: str, b: str):
     """How long from one `now_iso` to another, or None when either is not one."""
