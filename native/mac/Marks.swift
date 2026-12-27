@@ -339,12 +339,13 @@ private final class Sheet {
     func make(_ id: Int, _ m: Mark, of: String, card: CGRect) {
         let p = panel ?? build(), v = Upright(frame: NSRect(x: Sheet.room, y: Sheet.room, width: 4000, height: 4000))
         v.wantsLayer = true; v.alphaValue = 0
+        let deep = Arrow.deep
         for path in Sheet.paths(m) {
-            // White under the blue, so that it shows on any colour.
-            for (color, wide) in [(CGColor(gray: 1, alpha: 0.85), 6.5), (Arrow.deep, 3.5)] as [(CGColor, CGFloat)] {
+            // White under the colour, so that it shows on any colour.
+            for (color, wide) in [(CGColor(gray: 1, alpha: 0.85), 6.5), (deep, 3.5)] as [(CGColor, CGFloat)] {
                 let l = CAShapeLayer()
                 l.path = path; l.fillColor = nil; l.strokeColor = color; l.lineWidth = wide; l.lineCap = .round; l.lineJoin = .round
-                if color !== Arrow.deep { l.shadowColor = .black; l.shadowOpacity = 0.3; l.shadowRadius = 4; l.shadowOffset = CGSize(width: 0, height: 1) }
+                if color !== deep { l.shadowColor = .black; l.shadowOpacity = 0.3; l.shadowRadius = 4; l.shadowOffset = CGSize(width: 0, height: 1) }
                 v.layer!.addSublayer(l)
             }
         }

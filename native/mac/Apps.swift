@@ -245,10 +245,13 @@ enum Apps {
     }
 
     /// The person's windows of this app are theirs again, and are asked about.
-    static func giveBack(_ name: String) {
-        guard let app = running(name) else { return }
-        let ids = mine.at[app.processIdentifier, default: []].map(\.id).filter { mine.may.contains($0) }
-        mine.at[app.processIdentifier, default: []].removeAll { ids.contains($0.id) }
+    static func giveBack(_ name: String, but keep: [UInt32]) {
+        guard let pid = running(name)?.processIdentifier else { return }
+        // Also one that the agent is not in any more, or that did not answer for a while.
+        let ids = mine.may.filter { id in
+            !keep.contains(id) && (mine.at[pid, default: []].contains { $0.id == id } || info(id)?[kCGWindowOwnerPID as String] as? pid_t == pid)
+        }
+        mine.at[pid, default: []].removeAll { ids.contains($0.id) }
         mine.may.subtract(ids)
     }
 
@@ -346,8 +349,18 @@ enum Apps {
                 try visit(what, in: Target(app: app, root: AXUIElementCreateApplication(pid), window: h.window, id: h.id), tab: true)
                 return
             }
-            _ = try start(name, what); usleep(300_000)
-            if let h = focused(app, here(app)) { hold(h, pid, made: false) }
+            // In a window of its own, or in one they have. Their yes was not for all of those.
+            let had = there(app), stem = what.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? ""
+            let end = Date().addingTimeInterval(Target.isChromium(app.bundleURL, app.bundleIdentifier) ? 1 : 4)
+            _ = try start(name, what)
+            repeat {
+                usleep(80_000)
+                if let h = here(app).first(where: { !had.contains($0.id) }) { return hold(h, pid, made: true) }
+                if !stem.isEmpty, let h = focused(app, here(app)), (attr(h.window, "AXTitle") as? String ?? "").localizedCaseInsensitiveContains(stem) { break }
+            } while Date() < end && !stopping()
+            guard let h = focused(app, here(app)) else { return }
+            guard mine.made.contains(h.id) || mine.may.contains(h.id) else { throw Failure(inTheirs(what ?? name)) }
+            hold(h, pid, made: false)
             return
         }
         let isBrowser = browser(app), had = there(app)
@@ -371,8 +384,12 @@ enum Apps {
         _ = try start(name, what)
         if let h = new(app, not: before, 4) { hold(h, pid, made: true) }
         else if fresh, !Target.isChromium(app.bundleURL, app.bundleIdentifier) {
-            throw Failure("\(what) was opened, but not in a window of its own, so it is in one the person has. Look at that window by its title to go on. They are asked if you can use it.")
+            throw Failure(inTheirs(what))
         }
+    }
+
+    private static func inTheirs(_ what: String) -> String {
+        "\(what) was opened, but not in a window of its own, so it is in one the person has. Look at that window by its title to go on. They are asked if you can use it."
     }
 
     /// Typed into this window. macOS would hand the address to whichever window it likes, and that

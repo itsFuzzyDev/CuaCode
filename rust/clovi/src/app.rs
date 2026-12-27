@@ -398,6 +398,7 @@ impl App {
         app.home = home.map(Path::to_path_buf);
         app.opening = opening;
         app.recent = Recent::load(&root.join("clovi.json"));
+        app.size = app.recent.preview;
         let (map, complaints) = keys::load(&root.join(keys::FILE));
         app.keys = map;
         complaints.into_iter().for_each(|c| app.say(c));
@@ -565,6 +566,7 @@ impl App {
             Some(Kind::Config) => self.settings(),
             Some(Kind::Setup) => menu::setup(self.snap()),
             Some(Kind::Helpers) => menu::helpers(&self.helpers),
+            Some(Kind::Computer) => menu::computer(&self.apps, self.recent.preview),
             Some(Kind::Apps) => menu::apps(&self.apps),
             Some(Kind::Clock) => self.recent.ways(),
             Some(Kind::Notify) => menu::notify(&self.recent.notify, self.test_in()),
@@ -1218,6 +1220,7 @@ impl App {
             Kind::Config => Some(self.settings()),
             Kind::Setup => Some(menu::setup(snap)),
             Kind::Helpers => Some(menu::helpers(&self.helpers)),
+            Kind::Computer => Some(menu::computer(&self.apps, self.recent.preview)),
             Kind::Apps => Some(menu::apps(&self.apps)),
             Kind::Clock => Some(self.recent.ways()),
             Kind::Notify => Some(menu::notify(&self.recent.notify, self.test_in())),
@@ -1230,14 +1233,14 @@ impl App {
             menu.fill(items, &self.recent);
         }
         self.menu = Some(menu);
-        self.back = matches!(kind, Kind::Helpers | Kind::Setup).then_some(Kind::Config);
+        self.back = matches!(kind, Kind::Helpers | Kind::Setup | Kind::Computer).then_some(Kind::Config);
         self.ask_rows();
         if kind == Kind::Config {
             self.act("helper.list", json!({}));
         }
         // Again for the list itself, which can be opened long after the settings were. Not from
         // another computer: nobody is asked about an app there, and each command holds the screen.
-        if matches!(kind, Kind::Config | Kind::Apps) && self.sess.is_some() && self.host.is_none() {
+        if matches!(kind, Kind::Config | Kind::Computer | Kind::Apps) && self.sess.is_some() && self.host.is_none() {
             self.act("app.list", json!({}));
         }
     }
@@ -1280,6 +1283,7 @@ impl App {
                 (_, Kind::Dirs) => "cwd",
                 (_, Kind::Helpers) => "helpers",
                 (_, Kind::Setup) => "setup",
+                (_, Kind::Computer) => "computer",
                 (_, Kind::Apps) => "apps",
                 (_, Kind::Clock) => "clock",
                 (_, Kind::Notify) => "notify",
@@ -1325,7 +1329,7 @@ impl App {
             // The provider being chosen from, or with no name the one in use.
             Kind::Models => ("model.list", if menu.provider.is_empty() { json!({}) } else { json!({ "name": menu.provider }) }),
             Kind::Sessions => ("session.list", json!({})),
-            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Apps | Kind::Clock | Kind::Notify => return,
+            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Computer | Kind::Apps | Kind::Clock | Kind::Notify => return,
         };
         self.act(action, fields);
     }
@@ -1458,6 +1462,18 @@ impl App {
             }
             return self.relist();
         }
+        if kind == Kind::Computer && value != "apps" {
+            // The list stays, and says what is so once the worker has done it.
+            if value != menu::PREVIEW {
+                return self.act("app.look", json!({ "key": value }));
+            }
+            let kept = self.recent.enlarge();
+            self.size = self.recent.preview;
+            if let Err(why) = kept {
+                self.say(format!("This is not kept for the next time: {why}."));
+            }
+            return self.relist();
+        }
         if matches!(kind, Kind::Clock | Kind::Notify) {
             // The list stays, for the other things in it.
             if value == menu::TEST {
@@ -1475,7 +1491,7 @@ impl App {
             return;
         }
         self.recent.used(kind, &value);
-        if matches!(kind, Kind::Helpers | Kind::Setup) {
+        if matches!(kind, Kind::Helpers | Kind::Setup | Kind::Computer) {
             self.menu = None;
         } else if self.back.is_some() {
             self.close_menu();
@@ -1510,6 +1526,11 @@ impl App {
             }
             Kind::Dirs => self.act("session.cwd", json!({ "path": value })),
             Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Apps | Kind::Clock | Kind::Notify => {}
+            Kind::Computer => {
+                self.took = Some(Instant::now());
+                self.pick(Kind::Apps);
+                self.back = Some(Kind::Computer);
+            }
             Kind::Setup => {
                 self.command(&value, "");
                 self.back = self.menu.as_ref().map(|_| Kind::Setup);
@@ -1518,10 +1539,7 @@ impl App {
                 match value.as_str() {
                     "setup" => self.pick(Kind::Setup),
                     "helpers" => self.pick(Kind::Helpers),
-                    "apps" => {
-                        self.took = Some(Instant::now());
-                        self.pick(Kind::Apps);
-                    }
+                    "computer" => self.pick(Kind::Computer),
                     "clock" => self.pick(Kind::Clock),
                     "notify" => self.pick(Kind::Notify),
                     _ => self.command(&value, ""),

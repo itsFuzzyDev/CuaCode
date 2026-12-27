@@ -16,7 +16,7 @@ import os, platform, re, subprocess, sys, threading, time
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
-from handler import account, apps, cachelife, config, context, models, page as pages, peers, usage
+from handler import account, apps, cachelife, config, context, looks, models, page as pages, peers, usage
 from handler.agent import compact, inline, providers
 from handler.agent.background import JOBS
 from tools.loader import registry
@@ -615,12 +615,22 @@ def _session_rename(w, env):
 def _apps(w, env):
     # Only a Mac has them: elsewhere the agent has the pointer and no windows of its own.
     if platform.system() != "Darwin": raise ValueError("Apps are only allowed one by one on a Mac.")
-    w.ipc.reply(env, "status", {"state": "apps", "apps": apps.listed()})
+    w.ipc.reply(env, "status", {"state": "apps", "apps": apps.listed(), "looks": looks.read()})
 
 
 def _app_forget(w, env):
     apps.forget(env.data.get("id") or "")
     _apps(w, env)
+
+
+def _app_look(w, env):
+    if platform.system() != "Darwin": raise ValueError("Apps are only used in the background on a Mac.")
+    key = env.data.get("key") or ""
+    looks.step(key)
+    _apps(w, env)
+    from tools import _mac
+    # A size and a colour are for the eye, so it is shown. Nobody waits for that.
+    threading.Thread(target=_mac.look, args=(key.startswith("cursor"),), daemon=True).start()
 
 
 def _shrink(value, limit: int = 20_000):
@@ -694,6 +704,7 @@ TABLE = {
     "helper.use": Command(_helper_use, "give a side job to a model, or take it back with no name",
                           fields=("role", "roles", "name", "model", "scope")),
     "app.list": Command(_apps, "apps the agent may use for longer than one chat (macOS)", direct=True),
+    "app.look": Command(_app_look, "the next choice for how the agent looks on the screen: cursor_size, cursor_color or announce", direct=True, fields=("key",)),
     "app.forget": Command(_app_forget, "ask about one again", direct=True, fields=("id",)),
     "session.list": Command(_sessions, "every conversation, newest first", direct=True),
     "session.new": Command(_session_new, "start a fresh conversation"),

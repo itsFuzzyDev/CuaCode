@@ -12,7 +12,7 @@ shows the picture the helper keeps writing to one file in the session's director
 import json, os, queue, re, subprocess, threading, time
 from pathlib import Path
 
-from handler import apps, faults
+from handler import apps, faults, looks
 
 ROOT = Path(__file__).resolve().parent.parent / "native" / "mac"
 
@@ -99,7 +99,7 @@ class Helper:
             if self._proc is None or self._proc.poll() is not None: self._start()
             self._n += 1
             if self._file: Path(self._file).parent.mkdir(parents=True, exist_ok=True)
-            try: self._write({"id": self._n, "op": op, "file": self._file, **{k: v for k, v in args.items() if v is not None}})
+            try: self._write({"id": self._n, "op": op, "file": self._file, "looks": looks.read(), **{k: v for k, v in args.items() if v is not None}})
             except OSError as e: raise RuntimeError(f"the macOS helper stopped ({e}). The next call starts it again") from e
             patience = PATIENCE + _waits(args.get("steps")) + min(120.0, float(args.get("wait") or 0))
             deadline, halted, hurried = time.monotonic() + patience, False, False
@@ -129,6 +129,21 @@ class Helper:
         proc = self._proc
         if not text or proc is None or proc.poll() is not None or not (self._shown and self._shown.get("on")): return
         try: self._write({"op": "status", "text": text[:80]})
+        except OSError: pass
+
+    def look(self, show: bool):
+        """How the agent looks from now on, and with `show` the cursor for a moment, so that the
+        person sees what they chose. A helper that is busy does it all the same."""
+        # Started for this alone it can have to be built first, and by then nobody is waiting.
+        if self._proc is None or self._proc.poll() is not None:
+            if not show or not self._lock.acquire(blocking=False): return
+            try:
+                begun = time.monotonic()
+                self._start()
+                show = time.monotonic() - begun < 4
+            except (OSError, RuntimeError) as e: return faults.note("showing the cursor", e, "the setting is kept")
+            finally: self._lock.release()
+        try: self._write({"op": "looks", "looks": looks.read(), "show": show})
         except OSError: pass
 
     def drawings(self) -> list:
@@ -172,17 +187,20 @@ _YES = {"yes", "y", "yeah", "yep", "sure", "ok", "okay", "go ahead", "yes for th
 _NO = {"no", "n", "nope", "no open a new one", "no leave it alone", "leave it alone", "open a new one", "new one", "new window", "open a new window"}
 _answers = {}       # (session, a window, or the process for a no to all) -> may it be used, in this chat
 _lent = {}          # the same -> the app's identifier, where it is used because of a longer answer
+_unasked = set()    # the same, where it is used because the mode was one that does not ask
 
 
 def ask(ctx, op: str, **args) -> dict:
     """One thing done in one app, in a window that the person is fine with."""
     if op not in ("open", "look", "act", "show") or not args.get("app"): return HELPER.ask(ctx, op, **args)
     found = HELPER.ask(ctx, "whose", app=args.get("app"), window=args.get("window"))
-    lent = _lent.get(_key(ctx, found))
-    if lent and not apps.allowed(lent):
-        # It ran out, or was taken back in the settings, and that counts in this chat too.
-        del _lent[_key(ctx, found)]
-        HELPER.ask(ctx, "give back", app=args.get("app"))
+    while _over(ctx, found):
+        # What they said yes to in this chat stays, and every other window of that copy goes back.
+        # Forgotten only once that is done: a stop can come in between.
+        key = _key(ctx, found)
+        keep = [k[2] for k, yes in _answers.items() if yes and len(k) == 3 and k[0] == key[0]]
+        HELPER.ask(ctx, "give back", app=f"pid:{key[1]}", keep=keep)
+        _lent.pop(key, None); _unasked.discard(key)
         found = HELPER.ask(ctx, "whose", app=args.get("app"), window=args.get("window"))
     over = (f"The person has {found.get('app')} full screen in front of them, and what is opened there comes up over it. Nothing was done. "
             "If they asked for it in that very window, look at it and open it there with act. Otherwise use another app for this")
@@ -196,7 +214,11 @@ def ask(ctx, op: str, **args) -> dict:
     alone = op == "open" and what and "://" not in what and not found.get("tabs")
     # One on another desktop cannot be used from here, so asking for it would be for nothing.
     found = {**found, "named": bool(args.get("window")), "ask": args.get("app")}
-    if not alone and not found.get("elsewhere") and _allowed(ctx, found): return HELPER.ask(ctx, op, **args)
+    if not alone and not found.get("elsewhere") and _allowed(ctx, found):
+        # The very window they were asked about: they can have gone to another one meanwhile.
+        if _answers.get((_key(ctx, found)[0], "window", found.get("wid"))):
+            HELPER.ask(ctx, "use", app=args.get("app"), wid=found["wid"])
+        return HELPER.ask(ctx, op, **args)
     if found.get("own") and args.get("window"):
         raise RuntimeError(f"\"{found.get('window')}\" is the person's own window and they want it left alone. "
                            "Leave out `window` to go on in yours")
@@ -223,6 +245,21 @@ def _plain(got: dict) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", said.lower()).split())
 
 
+def _silent(ctx, app: str) -> bool:
+    """Whether the mode is one that lets it into this app without a question. Bypass is for not
+    being asked, but what passwords and System Settings hold is asked about even so, as it does
+    for what cannot be undone."""
+    mode = ctx.get("permissions") if hasattr(ctx, "get") else None
+    return mode == "off" or mode == "bypass" and apps.longer(app)
+
+
+def _over(ctx, found: dict) -> bool:
+    """Whether what let the agent into this app holds no more, which counts in this chat too: the
+    time ran out, it was taken back in the settings, or the mode is one that asks again."""
+    key = _key(ctx, found)
+    return key in _lent and not apps.allowed(_lent[key]) or key in _unasked and not _silent(ctx, found.get("id") or "")
+
+
 def _allowed(ctx, found: dict) -> bool:
     """Whether the person's window can be used. They are asked once in a chat for each app,
     unless they have said yes for longer."""
@@ -235,9 +272,10 @@ def _allowed(ctx, found: dict) -> bool:
     if apps.allowed(app):
         _lent[key] = app
         return True
-    # Bypass is for not being asked. What passwords and System Settings hold is asked about even
-    # so, as bypass does for what cannot be undone. Nothing is remembered: the mode can change.
-    if get("permissions") == "off" or get("permissions") == "bypass" and apps.longer(app): return True
+    # Nothing is remembered as an answer: the mode can change.
+    if _silent(ctx, app):
+        _unasked.add(key)
+        return True
     put = get("ask_user")
     if not callable(put): return False      # with nobody there to ask, theirs is left alone
     # Asked for another copy of the app, a longer yes would be one for that copy too.
@@ -300,6 +338,9 @@ def status(text: str): HELPER.status(text)
 
 
 def clear(): HELPER.clear()
+
+
+def look(show: bool): HELPER.look(show)
 
 
 def drawings() -> str:

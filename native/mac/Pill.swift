@@ -69,7 +69,7 @@ final class Pill: NSObject {
         // A small pill turning up says nothing to somebody who is looking elsewhere. So it says
         // it large first, and again whenever it has been away for a while.
         // Not over a film: with something full screen the small one is enough.
-        if first, Date().timeIntervalSince(hidden) > 120, !Private.fullScreen(on: p.screen ?? NSScreen.main) { greet() }
+        if first, Style.announce, Date().timeIntervalSince(hidden) > 120, !Private.fullScreen(on: p.screen ?? NSScreen.main) { greet() }
         lay(animated: !first, first: first)
         if first {
             p.alphaValue = 0; p.orderFrontRegardless()
@@ -226,8 +226,9 @@ final class Pill: NSObject {
         guard let p, watching, shape.width > 0, shape.height > 0 else { return }
         let b = picture.bounds, k = min(b.width / shape.width, b.height / shape.height), size = CGSize(width: shape.width * k, height: shape.height * k)
         arrow.position = CGPoint(x: (b.width - size.width) / 2 + p.at.x * k, y: b.height - (b.height - size.height) / 2 - p.at.y * k)
-        arrow.take(p); arrow.transform = CATransform3DMakeScale(0.8, 0.8, 1)
+        arrow.take(p); arrow.transform = CATransform3DMakeScale(0.8 * Style.size, 0.8 * Style.size, 1)
     }
+    func restyle() { arrow.restyle() }
 
     @objc private func toggle() {
         watching.toggle()

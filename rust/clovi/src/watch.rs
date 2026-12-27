@@ -28,6 +28,19 @@ impl Size {
         }
     }
 
+    /// What it is called in the settings and in their file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Size::Modest => "small",
+            Size::Large => "large",
+            Size::Hidden => "off",
+        }
+    }
+
+    pub fn of(name: &str) -> Size {
+        [Size::Large, Size::Hidden].into_iter().find(|size| size.name() == name).unwrap_or_default()
+    }
+
     /// The most columns and the rows of the picture, in a screen this wide in a window this
     /// high, or nothing where that is too small to see anything in. From the window alone,
     /// so that what is typed or opened does not change it.

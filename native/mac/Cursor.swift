@@ -5,11 +5,40 @@ import AppKit
 /// What the cursor looks like at one moment. Its place is in the window it works in.
 struct Pose { var at = CGPoint.zero; var tilt: CGFloat = 0; var squeeze: CGFloat = 1; var ripple: CGFloat = 1; var seen: CGFloat = 1 }
 
+/// How the person wants it to look. Set by whoever hears of a change, and read on every thread.
+enum Style {
+    private static let lock = NSLock()
+    private static var _size: CGFloat = 1, _color = "blue", _announce = true
+    private static let sizes: [String: CGFloat] = ["small": 0.75, "medium": 1, "large": 1.45, "extra large": 2]
+    private static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGColor { CGColor(srgbRed: r, green: g, blue: b, alpha: 1) }
+    private static let colors: [String: (light: CGColor, deep: CGColor)] = [
+        "blue": (rgb(0.23, 0.61, 1), rgb(0.08, 0.40, 0.94)), "purple": (rgb(0.70, 0.50, 1), rgb(0.47, 0.24, 0.90)),
+        "pink": (rgb(1, 0.50, 0.75), rgb(0.88, 0.17, 0.50)), "orange": (rgb(1, 0.67, 0.26), rgb(0.91, 0.40, 0.05)),
+        "green": (rgb(0.29, 0.82, 0.51), rgb(0.05, 0.56, 0.31))]
+    static var size: CGFloat { lock.lock(); defer { lock.unlock() }; return _size }
+    static var color: String { lock.lock(); defer { lock.unlock() }; return _color }
+    static var announce: Bool { lock.lock(); defer { lock.unlock() }; return _announce }
+    static func pair(_ name: String) -> (light: CGColor, deep: CGColor) { colors[name]! }
+
+    /// What is not a choice here is left as it is.
+    static func take(_ said: [String: Any]?) {
+        guard let said else { return }
+        let size = sizes[said["cursor_size"] as? String ?? ""], color = (said["cursor_color"] as? String).flatMap { colors[$0] == nil ? nil : $0 }
+        lock.lock()
+        let changed = size != nil && size != _size || color != nil && color != _color
+        _size = size ?? _size; _color = color ?? _color
+        if let a = said["announce"] as? String { _announce = a != "off" }
+        lock.unlock()
+        if changed { DispatchQueue.main.async { Cursor.shared.restyle(); Pill.shared.restyle() } }
+    }
+}
+
 enum Arrow {
     /// A square with room for the shadow and the ripple. The tip is this far in from its left and top.
     static let box: CGFloat = 80, tip: CGFloat = 28
     private static let space = CGColorSpace(name: CGColorSpace.sRGB)!
-    static let light = CGColor(srgbRed: 0.23, green: 0.61, blue: 1, alpha: 1), deep = CGColor(srgbRed: 0.08, green: 0.40, blue: 0.94, alpha: 1)
+    static var light: CGColor { Style.pair(Style.color).light }
+    static var deep: CGColor { Style.pair(Style.color).deep }
 
     /// A kite with every corner rounded, its tip at zero and y growing downward.
     private static let shape: CGPath = {
@@ -23,6 +52,7 @@ enum Arrow {
 
     /// Onto a picture whose y grows upward, as CoreGraphics has it. `k` is pixels to a point.
     static func draw(in c: CGContext, tip: CGPoint, k: CGFloat, _ pose: Pose) {
+        let (light, deep) = Style.pair(Style.color)
         c.saveGState(); defer { c.restoreGState() }
         c.setAlpha(pose.seen); c.translateBy(x: tip.x, y: tip.y); c.scaleBy(x: k, y: -k)
         if pose.ripple < 1 {
@@ -41,12 +71,13 @@ enum Arrow {
         c.addPath(shape); c.setStrokeColor(CGColor(gray: 1, alpha: 0.92)); c.setLineWidth(1.2); c.setLineJoin(.round); c.strokePath()
     }
 
-    static let image: CGImage = {
-        let k: CGFloat = 3, side = Int(box * k)
+    /// Large enough for the largest size on a sharp screen.
+    static func image() -> CGImage {
+        let k: CGFloat = 4, side = Int(box * k)
         let c = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         draw(in: c, tip: CGPoint(x: tip * k, y: (box - tip) * k), k: k, Pose())
         return c.makeImage()!
-    }()
+    }
 }
 
 /// The cursor as layers, turning and shrinking around its tip.
@@ -56,10 +87,13 @@ final class ArrowLayer: CALayer {
         super.init()
         let whole = CGRect(x: 0, y: 0, width: Arrow.box, height: Arrow.box), at = CGPoint(x: Arrow.tip, y: Arrow.box - Arrow.tip)
         bounds = whole; anchorPoint = CGPoint(x: at.x / Arrow.box, y: at.y / Arrow.box)
-        glyph.bounds = whole; glyph.anchorPoint = anchorPoint; glyph.position = at; glyph.contents = Arrow.image; glyph.contentsGravity = .resize
-        ring.position = at; ring.fillColor = nil; ring.strokeColor = Arrow.deep; ring.lineWidth = 2; ring.opacity = 0
+        glyph.bounds = whole; glyph.anchorPoint = anchorPoint; glyph.position = at; glyph.contentsGravity = .resize
+        ring.position = at; ring.fillColor = nil; ring.lineWidth = 2; ring.opacity = 0
         addSublayer(ring); addSublayer(glyph)
+        restyle()
     }
+    /// In the colour of now. How large it is, is up to where it is.
+    func restyle() { glyph.contents = Arrow.image(); ring.strokeColor = Arrow.deep }
     override init(layer: Any) { super.init(layer: layer) }
     required init?(coder: NSCoder) { nil }
 
@@ -79,7 +113,8 @@ final class Cursor {
     private let lock = NSLock()
     private var window: UInt32 = 0, origin = CGPoint.zero
     private var from = CGPoint.zero, to = CGPoint.zero, bend = CGPoint.zero, start = 0.0, lasts = 0.0, shownAt = 0.0, pressedAt = -9.0
-    private var panel: NSPanel?, layer: ArrowLayer?, timer: Timer?, keeper: Timer?
+    private var panel: NSPanel?, layer: ArrowLayer?, timer: Timer?, keeper: Timer?, shown: CGFloat = 0
+    private var trying: (NSPanel, ArrowLayer)?, trial: Timer?
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     /// Comes up in the middle of a window it has not been in, before it has anything to do there.
@@ -146,16 +181,12 @@ final class Cursor {
     /// where the window shows and nowhere else.
     private func appear() {
         let p = panel ?? {
-            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Arrow.box, height: Arrow.box), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.ignoresMouseEvents = true; p.isFloatingPanel = false
-            p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false; p.level = .normal; p.animationBehavior = .none
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
-            let v = NSView(frame: NSRect(x: 0, y: 0, width: Arrow.box, height: Arrow.box)); v.wantsLayer = true
-            let l = ArrowLayer(); l.position = CGPoint(x: Arrow.tip, y: Arrow.box - Arrow.tip)
-            v.layer!.addSublayer(l); p.contentView = v; layer = l
+            let (p, l) = Cursor.glass()
+            p.isFloatingPanel = false; p.level = .normal; layer = l
             return p
         }()
         panel = p
+        fit()
         keep()
         draw()
         run()
@@ -164,6 +195,54 @@ final class Cursor {
         // is where it was. Nobody says when, for a window of another app, so it is looked at.
         let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.keep() }
         RunLoop.main.add(t, forMode: .common); keeper = t
+    }
+
+    /// A window with nothing in it but the cursor.
+    private static func glass() -> (NSPanel, ArrowLayer) {
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Arrow.box, height: Arrow.box), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.ignoresMouseEvents = true
+        p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false; p.animationBehavior = .none
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: Arrow.box, height: Arrow.box)), l = ArrowLayer()
+        v.wantsLayer = true; v.layer!.addSublayer(l); p.contentView = v
+        return (p, l)
+    }
+    /// As large as it is to be now, with the tip where `draw` expects it.
+    private static func size(_ p: NSPanel, _ l: ArrowLayer, _ k: CGFloat) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        p.setContentSize(NSSize(width: Arrow.box * k, height: Arrow.box * k))
+        l.transform = CATransform3DMakeScale(k, k, 1); l.position = CGPoint(x: Arrow.tip * k, y: (Arrow.box - Arrow.tip) * k)
+        CATransaction.commit()
+    }
+    private func fit() {
+        guard let panel, let layer, shown != Style.size else { return }
+        shown = Style.size
+        Cursor.size(panel, layer, shown)
+    }
+    func restyle() { layer?.restyle(); fit(); draw() }
+
+    /// The cursor by itself for a moment, for somebody who is choosing how it looks. In the
+    /// upper half of the screen, since the list they choose from is at the bottom of theirs.
+    func sample() {
+        guard let screen = NSScreen.main else { return }
+        let (p, l) = trying ?? Cursor.glass(), k = Style.size, v = screen.visibleFrame, up = p.isVisible, began = now - (up ? 0.12 : 0)
+        trying = (p, l); trial?.invalidate()
+        p.level = .statusBar; l.restyle(); Cursor.size(p, l, k)
+        p.setFrameOrigin(NSPoint(x: v.midX - Arrow.tip * k, y: v.minY + v.height * 0.62 - (Arrow.box - Arrow.tip) * k))
+        if !up { var unseen = Pose(); unseen.seen = 0; CATransaction.begin(); CATransaction.setDisableActions(true); l.take(unseen); CATransaction.commit() }
+        p.orderFrontRegardless()
+        let t = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] t in
+            guard let self else { return t.invalidate() }
+            // Up, one click, and away again.
+            let x = self.now - began, since = x - 0.5
+            var pose = Pose()
+            pose.seen = CGFloat(max(0, min(1, x / 0.12, (2.4 - x) / 0.3)))
+            if since > 0, since < 0.2 { pose.squeeze = 1 - 0.16 * CGFloat(sin(.pi * since / 0.2)) }
+            if since > 0 { pose.ripple = CGFloat(min(1, since / 0.42)) }
+            CATransaction.begin(); CATransaction.setDisableActions(true); l.take(pose); CATransaction.commit()
+            if x > 2.4 { t.invalidate(); p.orderOut(nil) }
+        }
+        RunLoop.main.add(t, forMode: .common); trial = t
     }
 
     /// Where the window is now, and right over it.
@@ -198,7 +277,7 @@ final class Cursor {
         lock.lock(); let o = origin; lock.unlock()
         CATransaction.begin(); CATransaction.setDisableActions(true)
         layer?.take(pose)
-        panel?.setFrameOrigin(NSPoint(x: o.x + pose.at.x - Arrow.tip, y: CGDisplayBounds(CGMainDisplayID()).height - o.y - pose.at.y - Arrow.box + Arrow.tip))
+        panel?.setFrameOrigin(NSPoint(x: o.x + pose.at.x - Arrow.tip * shown, y: CGDisplayBounds(CGMainDisplayID()).height - o.y - pose.at.y - (Arrow.box - Arrow.tip) * shown))
         Pill.shared.cursor(pose)
         CATransaction.commit()
     }

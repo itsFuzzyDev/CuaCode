@@ -836,7 +836,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
             let choose = match menu.kind {
                 Kind::Apps if menu.len() == 0 => String::new(),
                 Kind::Apps => "enter to take it back, ".into(),
-                Kind::Notify => "enter to change, ".into(),
+                Kind::Notify | Kind::Computer => "enter to change, ".into(),
                 _ if menu.sets() => format!("{KEYS}, "),
                 _ => "enter to choose, ".into(),
             };
@@ -880,7 +880,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     let widest = all().map(|i| columns(&named(i)) + if i.now { 2 } else { 0 }).max().unwrap_or(0);
     // How long an app is still allowed is short, and is what that list is for. So is how
     // each kind of notification is set.
-    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify)) && all().any(|i| !i.hint.is_empty());
+    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify | Kind::Computer)) && all().any(|i| !i.hint.is_empty());
     let most = room.saturating_sub((text - edge) as usize + mark);
     let first = if hints { widest.min(most * 3 / 5) } else { most };
     let hint = text + (mark + first) as u16 + 3;
@@ -919,6 +919,9 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
                 let from = hint + columns(&item.hint) as u16 + if item.hint.is_empty() { 0 } else { 3 };
                 let default = menu.models.all.iter().any(|m| m.default && m.id == item.value);
                 abilities(buf, from, y, at.right() - PAD, can.as_deref(), default, tone);
+            }
+            if item.value == crate::menu::COLOR {
+                put(buf, hint + columns(&shown) as u16 + 1, y, "\u{25cf}", theme::cursor(&item.hint));
             }
             if menu.kind == Kind::Setup && item.value == "effort" {
                 meter(buf, hint + columns(&shown) as u16 + 1, y, item.hint.split(',').next().unwrap_or(""));
@@ -1731,8 +1734,11 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         let (firefox, notes) = (("org.mozilla.firefox", "Firefox", "always"), ("com.apple.Notes", "Notes", "5 hours left"));
         let mut app = with_apps(apps(&[firefox, notes]));
         let rows = seen(&mut app, 100, 40);
-        let at = rows.iter().position(|r| r.contains("Apps it can use") && r.contains("2 apps")).unwrap_or_else(|| panic!("{rows:#?}"));
+        let at = rows.iter().position(|r| r.contains("Computer use") && r.contains("2 apps")).unwrap_or_else(|| panic!("{rows:#?}"));
         assert!(rows.iter().any(|r| r.contains("Version")), "all of the settings are seen {rows:#?}");
+        click(&mut app, 20, at as u16);
+        let rows = seen(&mut app, 100, 40);
+        let at = rows.iter().position(|r| r.contains("Apps it can use") && r.contains('2')).unwrap_or_else(|| panic!("{rows:#?}"));
         click(&mut app, 20, at as u16);
         let rows = seen(&mut app, 100, 40);
         for (_, name, left) in [firefox, notes] {
@@ -1786,6 +1792,50 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
     }
 
     #[test]
+    fn computer_use_has_a_list_of_its_own_that_stays_while_it_is_changed() {
+        let said = |size: &str, color: &str| {
+            let looks = json!({ "cursor_size": size, "cursor_color": color, "announce": "on" });
+            json!({ "state": "apps", "apps": [], "looks": looks })
+        };
+        let mut app = with_apps(said("medium", "blue"));
+        app.menu.as_mut().unwrap().select("computer");
+        app.key(KeyCode::Enter.into());
+        let row = |app: &mut App, name: &str| {
+            let rows = seen(app, 100, 40);
+            rows.iter().find(|r| r.contains(name)).unwrap_or_else(|| panic!("{name} {rows:#?}")).clone()
+        };
+        assert!(row(&mut app, "Cursor size").contains("medium") && row(&mut app, "Cursor color").contains("blue \u{25cf}"));
+        // It is what the worker says it is, and the row they are on stays theirs.
+        app.menu.as_mut().unwrap().select("cursor_size");
+        app.key(KeyCode::Enter.into());
+        assert!(row(&mut app, "Cursor size").contains("medium"));
+        feed(&mut app, "status", said("large", "blue"));
+        app.relist();
+        assert!(row(&mut app, "> Cursor size").contains("large"));
+        // The preview is this screen's own, and changes at once.
+        app.menu.as_mut().unwrap().select(crate::menu::PREVIEW);
+        for (size, name) in [(Size::Large, "large"), (Size::Hidden, "off"), (Size::Modest, "small")] {
+            app.key(KeyCode::Enter.into());
+            assert_eq!(app.size, size);
+            assert!(row(&mut app, "> Preview").contains(name));
+        }
+        // Back the way they came, one list at a time.
+        app.menu.as_mut().unwrap().select("apps");
+        app.key(KeyCode::Enter.into());
+        assert!(row(&mut app, "No app is allowed").contains("one chat"));
+        app.key(KeyCode::Esc.into());
+        assert!(row(&mut app, "> Apps it can use").contains("none"));
+        app.key(KeyCode::Esc.into());
+        row(&mut app, "> Computer use");
+        // A worker that keeps no such settings has no rows for them.
+        let mut app = with_apps(apps(&[]));
+        app.menu.as_mut().unwrap().select("computer");
+        app.key(KeyCode::Enter.into());
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("Preview")) && !rows.iter().any(|r| r.contains("Cursor")), "{rows:#?}");
+    }
+
+    #[test]
     fn a_list_that_changes_keeps_the_row_somebody_is_on() {
         let (a, b, c) = (("a", "Firefox", "always"), ("b", "Notes", "always"), ("c", "Safari", "always"));
         // The settings, when the answer puts a row in above the one they are on.
@@ -1795,7 +1845,8 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         app.relist();
         assert_eq!(chosen(&app), "clock");
         // The apps, when they have gone on to the next one before the first is gone.
-        app.menu.as_mut().unwrap().select("apps");
+        app.menu.as_mut().unwrap().select("computer");
+        app.key(KeyCode::Enter.into());
         app.key(KeyCode::Enter.into());
         app.took = None;
         app.key(KeyCode::Enter.into());
@@ -1808,7 +1859,7 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
     #[test]
     fn a_worker_without_a_list_of_apps_has_no_row_for_them_and_no_error() {
         let errors = |app: &App| app.log.rows.iter().filter(|r| matches!(r, Row::Error(_))).count();
-        let shown = |app: &mut App| seen(app, 100, 40).iter().any(|r| r.contains("Apps it can use"));
+        let shown = |app: &mut App| seen(app, 100, 40).iter().any(|r| r.contains("Computer use"));
         for said in [
             json!({ "state": "error", "error": "unknown action: 'app.list'" }),
             json!({ "state": "error", "error": "unknown action: 'app.forget'" }),
@@ -1820,7 +1871,8 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         assert!(shown(&mut with_apps(apps(&[]))));
         // One that could not be taken back is still allowed, and that is said.
         let mut app = with_apps(apps(&[("a", "A", "always")]));
-        app.menu.as_mut().unwrap().select("apps");
+        app.menu.as_mut().unwrap().select("computer");
+        app.key(KeyCode::Enter.into());
         app.key(KeyCode::Enter.into());
         app.took = None;
         app.key(KeyCode::Enter.into());
@@ -2849,7 +2901,7 @@ a \| b | long<br>one | 1
         assert!(!app.recent.copy && app.menu.is_some(), "the settings stay open");
         app.key(KeyCode::Esc.into());
         seen(&mut app, 100, 30);
-        let mut marked = |app: &mut App| {
+        let marked = |app: &mut App| {
             mouse(app, MouseEventKind::Down(MouseButton::Left), 6, 4);
             mouse(app, MouseEventKind::Drag(MouseButton::Left), 12, 4);
             assert!(app.selecting());

@@ -14,6 +14,7 @@ use cuacode::steps;
 use serde_json::{Value, json};
 
 use crate::notify;
+use crate::watch::Size;
 use crate::when::{self, Style};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,6 +34,8 @@ pub enum Kind {
     Setup,
     /// Which model does each side job.
     Helpers,
+    /// Using apps: which ones, how the agent looks there, and how it is watched.
+    Computer,
     /// The apps it can use for longer than one chat.
     Apps,
     /// How the time and the date are written.
@@ -65,6 +68,7 @@ impl Kind {
             Kind::Config => "Settings",
             Kind::Setup => "Model & permissions",
             Kind::Helpers => "Helper models",
+            Kind::Computer => "Computer use",
             Kind::Apps => "Apps it can use",
             Kind::Clock => "Date & time",
             Kind::Notify => "Notifications",
@@ -405,11 +409,13 @@ pub struct Recent {
     pub notify: notify::Settings,
     /// Whether letting go of a selection copies it.
     pub copy: bool,
+    /// How large the window it works in is shown, until the key for it is pressed.
+    pub preview: Size,
 }
 
 impl Default for Recent {
     fn default() -> Recent {
-        Recent { path: None, lists: Default::default(), hours: String::new(), date: String::new(), voice: false, notify: Default::default(), copy: true }
+        Recent { path: None, lists: Default::default(), hours: String::new(), date: String::new(), voice: false, notify: Default::default(), copy: true, preview: Size::default() }
     }
 }
 
@@ -422,7 +428,7 @@ impl Recent {
         let lists = file.get("recent").and_then(Value::as_object).cloned().unwrap_or_default();
         let (hours, date) = (text(&file, "time").to_string(), text(&file, "date").to_string());
         let voice = file["voice"].as_bool().unwrap_or(false);
-        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, notify: notify::Settings::read(&file), copy: file[COPY].as_bool().unwrap_or(true) }
+        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, notify: notify::Settings::read(&file), copy: file[COPY].as_bool().unwrap_or(true), preview: Size::of(text(&file, PREVIEW)) }
     }
 
     fn read(path: &Path) -> serde_json::Map<String, Value> {
@@ -466,6 +472,12 @@ impl Recent {
     pub fn copies(&mut self, on: bool) -> std::io::Result<()> {
         self.copy = on;
         self.save(COPY, json!(on))
+    }
+
+    /// Turn the size of the preview on to the next one.
+    pub fn enlarge(&mut self) -> std::io::Result<()> {
+        self.preview = self.preview.next();
+        self.save(PREVIEW, json!(self.preview.name()))
     }
 
     /// The ways to write the time and a date, as this moment would be.
@@ -753,11 +765,11 @@ pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, apps: &Value, abou
     }
     if !apps.is_null() {
         let said = match rows(apps, "apps").count() {
-            0 => "none".to_string(),
-            1 => "1 app".to_string(),
-            n => format!("{n} apps"),
+            0 => "apps, cursor, preview".to_string(),
+            1 => "1 app allowed".to_string(),
+            n => format!("{n} apps allowed"),
         };
-        out.push(Item::new(Kind::Apps.title(), said, "apps"));
+        out.push(Item { also: "apps cursor preview", ..Item::new(Kind::Computer.title(), said, "computer") });
     }
     let (time, date) = about.style.sample();
     out.push(Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock"));
@@ -802,6 +814,27 @@ pub fn notify(now: &notify::Settings, test: Option<u64>) -> Vec<Item> {
         Item::new("Show what it says", if now.words { "on" } else { "off" }, notify::WORDS),
         Item::new("Send a test", &test, TEST),
     ]
+}
+
+/// The setting for how large the window it works in is shown, in the file and on its row.
+pub const PREVIEW: &str = "preview";
+/// The worker's name for the cursor's colour, which has that colour beside it.
+pub const COLOR: &str = "cursor_color";
+
+/// The settings about using apps. How it looks on the screen is the worker's to keep, since the
+/// cursor is not drawn here. A worker that says nothing of one has no row for it.
+pub fn computer(apps: &Value, preview: Size) -> Vec<Item> {
+    let count = rows(apps, "apps").count();
+    let mut out = vec![Item::new(Kind::Apps.title(), if count == 0 { "none".to_string() } else { count.to_string() }, "apps")];
+    for (label, key) in [("Cursor size", "cursor_size"), ("Cursor color", COLOR), ("Announce when it starts", "announce")] {
+        let said = text(&apps["looks"], key);
+        let said = if (key, said) == ("announce", "off") { "off, only the small pill" } else { said };
+        if !said.is_empty() {
+            out.push(Item::new(label, said, key));
+        }
+    }
+    out.push(Item::new("Preview in the chat", preview.name(), PREVIEW));
+    out
 }
 
 /// The apps it can use for longer than one chat, each with how long that still is.

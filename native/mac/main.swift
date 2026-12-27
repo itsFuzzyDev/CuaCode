@@ -25,6 +25,7 @@ final class Worker {
     func run(_ c: [String: Any]) throws -> [String: Any] {
         let op = c["op"] as? String ?? "", id = c["id"] as? Int ?? 0
         flag.lock(); now = id; flag.unlock()
+        Style.take(c["looks"] as? [String: Any])
         if op == "release" { Awake.end(); Front.shared.working = nil; Live.shared.stop(); Cursor.shared.leave(); DispatchQueue.main.async { Pill.shared.hide() }; pages = [:]; Marks.shared.turnOver(); return [:] }
         if !Private.missing.isEmpty { throw Failure("This macOS does not have \(Private.missing.joined(separator: ", ")), which working in the background needs.") }
         if op == "screen" { return ["image": Camera.data(try Camera.screen()).base64EncodedString(), "windows": Apps.windows()] }
@@ -43,7 +44,7 @@ final class Worker {
             if op == "show" { return try card(c) }
             throw Failure("Say which app.")
         }
-        if op == "give back" { Apps.giveBack(name); return [:] }
+        if op == "give back" { Apps.giveBack(name, but: (c["keep"] as? [Int] ?? []).map(UInt32.init)); return [:] }
         if op == "use" { try Apps.use(name, UInt32(c["wid"] as? Int ?? 0)); return [:] }
         if op == "whose" { return try Apps.whose(name, c["window"] as? String) }
         // Until the turn is over: an app can come forward long after what made it, such as when a
@@ -509,6 +510,11 @@ Thread {
         guard let c = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
         // Read here and not in turn: it is for the one that is running.
         if c["op"] as? String == "status" { let text = c["text"] as? String ?? ""; DispatchQueue.main.async { Pill.shared.say(text) }; continue }
+        if c["op"] as? String == "looks" {
+            Style.take(c["looks"] as? [String: Any]); Live.shared.nudge()
+            if c["show"] as? Bool == true { DispatchQueue.main.async { Cursor.shared.sample() } }
+            continue
+        }
         if c["op"] as? String == "hurry" { worker.hurry(c["id"] as? Int); continue }
         if c["op"] as? String == "clear" { Marks.shared.clear(); continue }
         if c["op"] as? String == "where" { DispatchQueue.global().async { say(["event": "where", "drawings": Marks.shared.names]) }; continue }

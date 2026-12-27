@@ -17,7 +17,7 @@ TMP = Path(tempfile.mkdtemp(prefix="mac-helper-check-"))
 os.environ["CUACODE_HOME"] = str(TMP / "home")
 
 from handler.session import store
-from handler import apps
+from handler import apps, looks
 from tools import _mac, loader
 
 FAKE = '''#!%s
@@ -31,8 +31,9 @@ for line in sys.stdin:
     if op == "halt": say({"event": "stop"}); continue
     if op == "where": say({"event": "where", "drawings": [] if own == "clear" else ["circle on Save"]}); continue
     if op == "clear": own = "clear"; continue
+    if op == "looks": say({"event": "using", "app": "looks " + c["looks"]["cursor_size"] + (" shown" if c["show"] else ""), "window": "", "w": 1, "h": 1}); continue
     if op == "whose": say({"id": n, "ok": {"theirs": not own or c.get("window") == "Mail to Sam", "app": c["app"], "window": "Mail to Sam", "pid": 7, "wid": 70, **({"choices": [{"wid": 70, "title": "Home"}, {"wid": 71, "title": "Work: Calendar"}], "copies": 2 if c["app"] == "Twins" else 1} if c["app"] in ("Many", "Twins") and not c.get("window") else {}), "id": {"Passwords": "com.apple.Passwords"}.get(c["app"], "org.test." + c["app"].lower()), "own": own, "tabs": c["app"] == "Firefox", "elsewhere": c["app"] == "Far", "watched": c["app"] == "Film", "away": c["app"] == "Away"}}); continue
-    if op == "use": own = True; say({"event": "using", "app": "picked " + str(c["wid"]), "window": "", "w": 1, "h": 1}); say({"id": n, "ok": {}}); continue
+    if op == "use": own = True; c["wid"] == 70 or say({"event": "using", "app": "picked " + str(c["wid"]), "window": "", "w": 1, "h": 1}); say({"id": n, "ok": {}}); continue
     if op == "give back": own = False; say({"id": n, "ok": {}}); continue
     if op == "release": halted = True; say({"event": "using", "app": "late", "window": "", "w": 1, "h": 1}); continue
     if c.get("app") == "Broken": say({"id": n, "error": "Broken has no window."}); continue
@@ -56,7 +57,7 @@ def helper():
     (root / "build.sh").chmod(0o755)
     _mac.ROOT = root
     _mac.HELPER = _mac.Helper()
-    _mac._answers.clear(); _mac._lent.clear()
+    _mac._answers.clear(); _mac._lent.clear(); _mac._unasked.clear()
     apps._path().unlink(missing_ok=True)
 
 
@@ -312,6 +313,68 @@ def test_bypass_asks_nothing_but_about_passwords():
         got = _mac.ask(c, "look", app=app)
         assert not got["fresh"] and len(asked) == asks, (mode, app, asked)
         assert asks or not _mac._answers, "another mode asks again"
+
+
+def test_asking_again_after_bypass_asks_about_what_it_let_in():
+    for mode in ("bypass", "off"):
+        helper()
+        c, asked, _ = ctx(_mac.YES, permissions=mode)
+        _mac.ask(c, "look", app="Firefox")
+        _mac.ask(c, "look", app="Firefox")
+        assert not asked
+        c["permissions"] = "ask"
+        _mac.ask(c, "look", app="Firefox")
+        assert len(asked) == 1, (mode, asked)
+        _mac.ask(c, "look", app="Firefox")
+        assert len(asked) == 1, "and once is enough"
+
+
+def test_what_was_let_in_without_a_question_goes_back():
+    # Bypass asks about passwords, so what was off let it into those is asked about there.
+    helper()
+    c, asked, _ = ctx(_mac.YES, permissions="off")
+    _mac.ask(c, "look", app="Passwords")
+    c["permissions"] = "bypass"
+    _mac.ask(c, "look", app="Passwords")
+    assert len(asked) == 1, asked
+    # A stop before it was given back leaves it to be given back the next time.
+    helper()
+    c, asked, _ = ctx(_mac.YES, permissions="bypass")
+    _mac.ask(c, "look", app="Firefox")
+    c["permissions"], real, sent = "ask", _mac.HELPER.ask, []
+    def cut(ctx_, op, **args):
+        sent.append((op, args))
+        if op == "give back" and len([s for s in sent if s[0] == op]) == 1: raise RuntimeError("cancelled")
+        return real(ctx_, op, **args)
+    _mac.HELPER.ask = cut
+    try: _mac.ask(c, "look", app="Firefox")
+    except RuntimeError as e: assert str(e) == "cancelled"
+    _mac.ask(c, "look", app="Firefox")
+    assert len(asked) == 1, asked
+    # That very copy of the app, and the window they said yes to is the one it goes to.
+    assert ("give back", {"app": "pid:7", "keep": []}) in sent and ("use", {"app": "Firefox", "wid": 70}) in sent, sent
+
+
+def test_how_it_looks_goes_round_and_reaches_the_helper():
+    helper()
+    looks._path().unlink(missing_ok=True)
+    first = looks.read()
+    for key, all_ in looks.CHOICES.items():
+        seen = [looks.step(key)[key] for _ in all_]
+        assert sorted(seen) == sorted(all_) and looks.read() == first, (key, seen)
+    for broken in ("[]", "{", '{"cursor_size": "huge", "cursor_color": 3, "announce": []}'):
+        looks._path().write_text(broken)
+        assert looks.read() == first, broken
+    try: looks.step("volume")
+    except ValueError: pass
+    else: raise AssertionError("there is no such setting")
+    c, _, told = ctx(_mac.YES)
+    assert "looks" in _mac.ask(c, "look", app="Firefox")["sent"]
+    looks.step("cursor_size"); _mac.look(True)
+    until = time.monotonic() + 3
+    while not any(t.get("app") == "looks large shown" for t in told) and time.monotonic() < until: time.sleep(0.02)
+    assert any(t.get("app") == "looks large shown" for t in told), told
+    looks._path().unlink()
 
 
 def test_with_several_windows_the_person_says_which():

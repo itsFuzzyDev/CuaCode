@@ -53,6 +53,7 @@ final class Live {
         let pose = Cursor.shared.pose()
         var h = Hasher(); h.combine(bytes: UnsafeRawBufferPointer(start: CFDataGetBytePtr(data), count: CFDataGetLength(data)))
         for v in [pose?.at.x, pose?.at.y, pose?.ripple] { h.combine(v) }
+        h.combine(Style.size); h.combine(Style.color)
         let sum = h.finalize()
         guard sum != last else { return }
         last = sum
@@ -60,7 +61,7 @@ final class Live {
                                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
         c.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         // Larger than life: a terminal shows this a few hundred points wide.
-        if let pose { Arrow.draw(in: c, tip: CGPoint(x: pose.at.x * scale, y: CGFloat(image.height) - pose.at.y * scale), k: 1.6, pose) }
+        if let pose { Arrow.draw(in: c, tip: CGPoint(x: pose.at.x * scale, y: CGFloat(image.height) - pose.at.y * scale), k: 1.6 * Style.size, pose) }
         guard let done = c.makeImage() else { return }
         // By rename, so that a reader has the whole of the old one or the whole of the new.
         let part = f.appendingPathExtension("part")

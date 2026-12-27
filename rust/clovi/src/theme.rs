@@ -115,6 +115,18 @@ pub fn mix(from: Color, to: Color, along: f32) -> Color {
     Color::Rgb(part(r, x), part(g, y), part(b, z))
 }
 
+/// The colours the agent's cursor can have on the screen, by the worker's names.
+pub fn cursor(name: &str) -> Color {
+    match name {
+        "blue" => tone((0x3b, 0x9c, 0xff)),
+        "purple" => tone((0xb3, 0x80, 0xff)),
+        "pink" => tone((0xff, 0x80, 0xbf)),
+        "orange" => tone((0xff, 0xab, 0x42)),
+        "green" => tone((0x4a, 0xd1, 0x82)),
+        _ => gray(),
+    }
+}
+
 /// The dot that stands for a provider where its own mark cannot be drawn. One this does
 /// not know is gray rather than a guess.
 pub fn provider(name: &str) -> Color {
