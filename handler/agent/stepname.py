@@ -204,7 +204,7 @@ def _name(send, asked: str, thought: str, ran: str, provider: str, model: str, c
     """One naming. Never raises: a name is a nicety."""
     try:
         from handler.agent.subagent import AgentSpec, run as run_agent
-        r = run_agent(AgentSpec(name="step-namer", tools=[], effort="low", max_rounds=1,
+        r = run_agent(AgentSpec(name="step-namer", tools=[], effort="off", max_rounds=1,
                                 system=SYSTEM, schema=SCHEMA,
                                 provider=provider, model=model or None),
                       prompt(asked, thought, ran, called))
