@@ -127,10 +127,12 @@ final class Hands {
             // Command is let go before the key: an app in the background that sees it on the way
             // up goes on repeating the shortcut.
             let m = down ? mods : mods.subtracting(.command)
-            guard let e = NSEvent.keyEvent(with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: m, timestamp: ProcessInfo.processInfo.systemUptime,
-                                           windowNumber: Int(t.id), context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)?.cgEvent else { continue }
+            // Not by way of NSEvent: one made there has no Carbon event behind it, and an app made
+            // with Catalyst, such as WhatsApp, asks for that and can go down over it.
+            guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { continue }
             e.flags = CGEventFlags(rawValue: UInt64(m.rawValue))
-            if code == 0, mods.isEmpty { let u = Array(text.utf16); e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }
+            for f: UInt32 in [51, 91, 92] { Private.set(e, f, Int64(t.id)) }
+            let u = Array(text.utf16); e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u)
             Private.post(e, to: t.pid, keyboard: true)
             usleep(3_000)
         }
@@ -149,7 +151,9 @@ final class Hands {
             switch c {
             case "\n", "\r", "\r\n": key(36, "\r")
             case "\t": key(48, "\t")
-            default: key(0, String(c))
+            // The key that it is on, where there is one. What is typed comes from the text, and
+            // the key alone says what was let go: a page can listen for that.
+            default: key(Hands.layout[c.lowercased()] ?? 0, String(c))
             }
         }
         // The last characters are still on their way, and a return sent now would overtake them.
