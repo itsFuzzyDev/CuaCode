@@ -5,6 +5,7 @@ The helper is a stand-in, so this runs anywhere and touches no window.
 import os
 import platform
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -499,6 +500,18 @@ def test_a_mark_is_understood_however_it_is_written():
 def test_a_spoken_message_says_where_it_was_said():
     assert store.spoken("hi", True) == "[voice] hi" and store.spoken("hi", "in Safari") == "[voice, in Safari] hi"
     assert store.spoken("hi", False) == store.spoken("hi", None) == "hi" and store.spoken("", "in Safari") == ""
+
+
+def test_each_chat_has_a_helper_of_its_own():
+    d = TMP / "own"; d.mkdir(exist_ok=True)
+    shared = d / "cuacode-mac-abc"; shared.write_text("x"); shared.chmod(0o755)
+    gone = subprocess.Popen([sys.executable, "-c", ""]); gone.wait()
+    (d / f"cuacode-mac-abc-{gone.pid}").write_text("left by a chat that has ended")
+    (d / f"cuacode-mac-old-{os.getppid()}").write_text("of a chat that is open")
+    mine = _mac._own(shared)
+    assert mine != shared and mine.read_text() == "x" and os.access(mine, os.X_OK)
+    assert sorted(p.name for p in d.iterdir()) == sorted([shared.name, mine.name, f"cuacode-mac-old-{os.getppid()}"])
+    assert _mac._own(shared) == mine                     # started again, in the same chat
 
 
 if __name__ == "__main__":

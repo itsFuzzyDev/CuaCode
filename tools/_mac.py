@@ -9,7 +9,7 @@ What it does is seen in two places. The pill on the desktop is its own. The fron
 `screen` events, sent through ctx because a tool cannot import the worker it runs inside, and
 shows the picture the helper keeps writing to one file in the session's directory.
 """
-import json, os, queue, re, subprocess, threading, time
+import json, os, queue, re, shutil, subprocess, threading, time
 from pathlib import Path
 
 from handler import apps, faults, looks
@@ -33,6 +33,32 @@ def _waits(steps) -> float:
     return total
 
 
+def _own(binary: Path) -> Path:
+    """A copy of the helper for this worker alone.
+
+    The part of macOS that gives out pictures tells programs apart by their path. With two chats
+    on one file it takes them for one program, each throws the other out, and neither gets a
+    picture of a window that is on another desktop, which is every window while the person has
+    something full screen.
+    """
+    for old in binary.parent.glob("cuacode-mac-*-*"):
+        pid = old.name.rpartition("-")[2]
+        try:
+            if pid.isdigit(): os.kill(int(pid), 0)
+        except ProcessLookupError: old.unlink(missing_ok=True)
+        except OSError: pass
+    mine = binary.with_name(f"{binary.name}-{os.getpid()}")
+    part = mine.with_name(f"part.{os.getpid()}")
+    try:
+        # In its place by rename: written over, one that still runs would be ended for it.
+        shutil.copy2(binary, part); part.replace(mine)
+    except OSError as e:
+        faults.note("copying the macOS helper", e, "this chat shares one with the others")
+        part.unlink(missing_ok=True)
+        return binary
+    return mine
+
+
 class Helper:
     def __init__(self):
         self._proc = None
@@ -54,7 +80,7 @@ class Helper:
         if built.returncode or not Path(binary).is_file():
             raise RuntimeError("the macOS helper could not be built: " + (built.stderr.strip()[-600:] or "no reason given"))
         self._answers = queue.Queue()
-        self._proc = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self._proc = subprocess.Popen([str(_own(Path(binary)))], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, text=True, bufsize=1)
         threading.Thread(target=self._read, args=(self._proc, self._answers), daemon=True).start()
 

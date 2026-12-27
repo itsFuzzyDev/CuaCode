@@ -1,12 +1,16 @@
 // The picture of the window being used, over and over: for the pill, and as a file for the
 // terminal. Quick while something is being done and slow while nothing is.
 import AppKit
+import os
 
 final class Live {
     static let shared = Live()
     private let queue = DispatchQueue(label: "live"), lock = NSLock()
     private var target: Target?, file: URL?, timer: DispatchSourceTimer?
     private var busyUntil = Date.distantPast, last = 0, taken = Date.distantPast
+    /// Since when there has been no picture, for as long as there is none.
+    private var without: Date?
+    private let log = Logger(subsystem: "cuacode", category: "live")
 
     func use(_ t: Target, file f: String?) {
         lock.lock()
@@ -43,9 +47,17 @@ final class Live {
         let scale = min(1, 1000 / size.width)
         let image: CGImage
         do { image = try Camera.take(t.id, size: size, scale: scale) } catch {
-            DispatchQueue.main.async { Pill.shared.blank(CGPreflightScreenCaptureAccess() ? "No picture of this window right now" : "Allow \(Permission.who) in System Settings > Privacy & Security > Screen & System Audio Recording, then open it again") }
+            if without == nil { log.error("no picture: \((error as? Failure)?.say ?? "\(error)", privacy: .public)") }
+            let since = without ?? taken; without = since
+            // One that is missed is not worth taking the last one away for.
+            let may = Permission.records
+            guard Date().timeIntervalSince(since) > 2.5 || !may else { return }
+            DispatchQueue.main.async { Pill.shared.blank(may ? "No picture of this window right now" : "Allow \(Permission.who) in System Settings > Privacy & Security > Screen & System Audio Recording, then open it again") }
             return
         }
+        let took = Date().timeIntervalSince(taken)
+        if took > 1 { log.notice("a picture took \(took, format: .fixed(precision: 1)) s") }
+        if let since = without { log.notice("pictures again after \(Date().timeIntervalSince(since), format: .fixed(precision: 1)) s"); without = nil }
         guard let data = image.dataProvider?.data else { return }
         DispatchQueue.main.async { Pill.shared.feed(image) }
         guard let f else { return }

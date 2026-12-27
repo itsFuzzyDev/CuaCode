@@ -112,7 +112,7 @@ enum Camera {
 
     /// One window by itself, whatever is over it. `part` is in points from its top left corner.
     static func take(_ id: UInt32, size: CGSize, scale: Double, part: CGRect? = nil) throws -> CGImage {
-        guard CGPreflightScreenCaptureAccess() else { throw Failure(Permission.screen) }
+        guard Permission.records else { throw Failure(Permission.screen) }
         let of = part?.size ?? size, wide = max(1, Int((of.width * scale).rounded())), high = max(1, Int((of.height * scale).rounded()))
         // ScreenCaptureKit has what hangs out of the window too, such as an open menu. It gives
         // nothing for a window on another desktop, and that is every window while the person has
@@ -138,7 +138,7 @@ enum Camera {
 
     /// The whole main display, in points.
     static func screen() throws -> CGImage {
-        guard CGPreflightScreenCaptureAccess() else { throw Failure(Permission.screen) }
+        guard Permission.records else { throw Failure(Permission.screen) }
         return try wait(5) {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let d = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else { throw Failure("There is no display.") }
@@ -156,6 +156,13 @@ enum Camera {
 
 enum Permission {
     static var who: String { NSRunningApplication(processIdentifier: Apps.host)?.localizedName ?? "the terminal" }
+    /// Whether pictures may be taken. Two threads that ask for the first time at once can get a no
+    /// between them where the answer is yes, so a no is asked about again.
+    static var records: Bool {
+        if CGPreflightScreenCaptureAccess() { return true }
+        usleep(60_000)
+        return CGPreflightScreenCaptureAccess()
+    }
     static var screen: String { "macOS does not let \(who) record the screen. The person has to allow it in System Settings > Privacy & Security > Screen & System Audio Recording, then open \(who) again. Tell them; trying again changes nothing." }
     static var control: String { "macOS does not let \(who) control other apps. The person has to allow it in System Settings > Privacy & Security > Accessibility. Tell them; trying again changes nothing." }
 }

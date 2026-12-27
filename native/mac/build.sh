@@ -4,7 +4,8 @@
 #
 # Every version has a file of its own. An open chat keeps the helper it started with, and with a
 # new one put in its place there are two programs with one path. The part of macOS that gives out
-# pictures of the screen then goes round in circles, and no program gets any.
+# pictures of the screen then goes round in circles, and no program gets any. For the same reason
+# each chat runs a copy of its own, which `tools/_mac.py` makes.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p .build
@@ -19,9 +20,10 @@ build() {       # name, then the source
         part="$(mktemp .build/part.XXXXXX)"
         xcrun swiftc -O -suppress-warnings -swift-version 5 -target "$(uname -m)-apple-macos14.0" "$@" -o "$part" || { rm -f "$part"; exit 1; }
         mv -f "$part" "$out"
-        # The ones before it, but for those a chat still has.
+        # The ones before it, but for those a chat still has. The folder can be spelled with
+        # other capitals there.
         for old in .build/"$name"*; do
-            [ "$PWD/$old" = "$out" ] || pgrep -f "$PWD/$old" >/dev/null || rm -f "$old"
+            [ "$PWD/$old" = "$out" ] || pgrep -fi "$PWD/$old" >/dev/null || rm -f "$old"
         done
         # Most of a minute, and nobody has to wait for it.
         [ "$name" != cuacode-read ] || (nohup "$out" --prepare >/dev/null 2>&1 &)
