@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run one frontend straight from source.
-#   ./run.sh            the quik TUI
+#   ./run.sh            the clovi TUI
 #   ./run.sh cuacode    run the GUI, building it if it is stale
 #   ./run.sh fastrs     the older terminal frontend
 #   ./run.sh --list     the frontends in this tree
@@ -46,7 +46,7 @@ rust_bin_dir() {
 # manifests below, so a crate added later is offered without an edit here; the
 # ones named above them get a sentence, and anything else is described by the
 # crate it came from rather than by a guess.
-SAID=$'quik\tchat in the terminal (the default)\nclovi\tthe new terminal chat\ncuacode\tchat in a window\nfastrs\tthe older terminal chat\ndoctor\tshow this version and check for updates\nschedule\trun agents on a schedule or from a webhook\n--usage\tshow how many tokens your chats have used\n--list\tshow this list'
+SAID=$'clovi\tchat in the terminal (the default)\nquik\tthe compact terminal chat\ncuacode\tchat in a window\nfastrs\tthe older terminal chat\ndoctor\tshow this version and check for updates\nschedule\trun agents on a schedule or from a webhook\n--usage\tshow how many tokens your chats have used\n--list\tshow this list'
 
 commands() {
     printf '%s\n' "$SAID"
@@ -63,7 +63,7 @@ commands() {
 # No argument means the TUI: the command is named after the app, so a bare
 # `cuacode` has to land in a conversation rather than print a usage error. The
 # list moved to --list, which is a question and exits 0.
-[ $# -eq 0 ] && set -- quik
+[ $# -eq 0 ] && set -- clovi
 
 if [ "$1" = "--list" ] || [ "$1" = "list" ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
     echo "usage: cuacode                   start a chat in the terminal"

@@ -101,7 +101,7 @@ if mkdir -p "$BIN_DIR" 2>/dev/null && [ -w "$BIN_DIR" ]; then
     cat > "$BIN_DIR/cuacode" <<SHIM
 #!/usr/bin/env bash
 # Written by $(pwd)/install.sh. Launch this checkout's frontends from anywhere.
-#   cuacode           the quik TUI
+#   cuacode           the clovi TUI
 #   cuacode cuacode   the GUI
 #   cuacode schedule  the clock and webhook daemon
 #   cuacode --list    the frontends in this tree

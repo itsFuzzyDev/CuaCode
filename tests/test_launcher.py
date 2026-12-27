@@ -28,7 +28,7 @@ def check(name, cond, detail=""):
 
 
 # The table run.sh hands over, in the order it writes it.
-CMDS = ("quik\tchat in a terminal\ncuacode\tchat in a window\nfastrs\tthe older one\n"
+CMDS = ("clovi\tchat in a terminal\nquik\tchat in a smaller one\ncuacode\tchat in a window\nfastrs\tthe older one\n"
         "doctor\twhat this build is\nschedule\tagents on a clock\n--usage\twhat it cost\n--list\tthis list")
 NAMES = [n for n, _ in l.table(CMDS)]
 
@@ -52,7 +52,8 @@ check("the dashes dropped, which nobody types", guess("usag") == "--usage")
 check("a half-typed name", guess("sched") == "schedule")
 check("and one stopped earlier still names it", guess("doc") == "doctor" and guess("sch") == "schedule",
       (guess("doc"), guess("sch")))
-check("the default itself, misspelled", guess("qik") == "quik")
+check("the default itself, misspelled", guess("clvoi") == "clovi")
+check("and the compact one", guess("qik") == "quik")
 
 # 3. And the names that are not a misspelling of anything get no guess, rather than
 #    the least-bad one.

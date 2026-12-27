@@ -1,8 +1,8 @@
 # Working on the Rust half
 
 Four frontends over one worker, which is the Python process in the parent
-directory: `quik` draws one conversation in a terminal and is the one in daily use,
-`clovi` is a second design for the same thing, with its own rules in `clovi/AGENTS.md`,
+directory: `clovi` draws one conversation in a terminal and is the default, with its own rules in
+`clovi/AGENTS.md`, `quik` is the compact design for the same thing,
 `fastrs` is the one quik replaced, and `app` is the start of an orchestrator: bin
 `cuacode`, it reads the state root itself and drives one worker.
 All of them are built on the shared half below.
