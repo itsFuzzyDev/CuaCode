@@ -33,9 +33,24 @@ def now_iso() -> str: return datetime.now(timezone.utc).isoformat(timespec="seco
 def spoken(text: str, voice) -> str:
     """The person's words as the model gets them, which is told when they were said out loud: a
     word that does not fit was then misheard and not mistyped. `voice` is True, or where they
-    were when they said it: `in Safari`, `at this chat`."""
+    were when they said it: `in Safari`, `at this chat`. In a dict, where
+    that is under `where`, it is what their mouse was on as well."""
     if not voice or not text: return text
+    if isinstance(voice, dict):
+        said = voice.get("pointed")          # how the first chats with this have it, as a sentence
+        if not said:
+            circled, words = voice.get("how") == "circled", voice.get("words") or []
+            said = f"While they said it, they {'drew a circle with the mouse' if circled else 'had the mouse'} in {voice.get('app') or 'an app'}"
+            if words: said += (" around: " if circled else " on: ") + "; ".join(f'"{w}"' for w in words)
+            if voice.get("picture"): said += ". The picture shows it"
+        return spoken(text, voice.get("where") or True) + f"\n<pointing>{said}</pointing>"
     return f"[voice, {voice}] {text}" if isinstance(voice, str) else f"[voice] {text}"
+
+def heard(voice) -> dict:
+    """The same for the person: what went to the model along with their words. Empty where that is
+    nothing but the words."""
+    if isinstance(voice, str): return {"where": voice}
+    return {k: v for k, v in voice.items() if k in ("where", "app", "how", "words", "picture") and v and v is not True or k == "picture" and v} if isinstance(voice, dict) else {}
 
 def seconds_between(a: str, b: str):
     """How long from one `now_iso` to another, or None when either is not one."""

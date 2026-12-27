@@ -14,6 +14,7 @@ use cuacode::steps;
 use serde_json::{Value, json};
 
 use crate::notify;
+use crate::voice;
 use crate::watch::Size;
 use crate::when::{self, Style};
 
@@ -34,8 +35,14 @@ pub enum Kind {
     Setup,
     /// Which model does each side job.
     Helpers,
+    /// When a chat is compacted by itself, and how much of it stays.
+    Compaction,
+    /// A size for one of those, from the list or typed.
+    Size,
     /// Using apps: which ones, how the agent looks there, and how it is watched.
     Computer,
+    /// Talking to the chat.
+    Voice,
     /// The apps it can use for longer than one chat.
     Apps,
     /// How the time and the date are written.
@@ -68,7 +75,10 @@ impl Kind {
             Kind::Config => "Settings",
             Kind::Setup => "Model & permissions",
             Kind::Helpers => "Helper models",
+            Kind::Compaction => "Compaction",
+            Kind::Size => "Choose a size",
             Kind::Computer => "Computer use",
+            Kind::Voice => "Dictation",
             Kind::Apps => "Apps it can use",
             Kind::Clock => "Date & time",
             Kind::Notify => "Notifications",
@@ -106,6 +116,8 @@ pub struct Item {
     /// What else it is found by, for a row that leads to several things.
     also: &'static str,
     pub hint: String,
+    /// What it does, after the hint, for a row whose name and value do not say it.
+    pub note: &'static str,
     /// What choosing it means, to whatever opened the list.
     pub value: String,
     /// The setting in use.
@@ -168,6 +180,10 @@ pub struct Menu {
     pub provider: String,
     /// The side job a provider or a model is being chosen for, and none for the chat's own.
     pub role: Option<&'static Role>,
+    /// The part of compaction a size is being chosen for.
+    pub part: Option<&'static Part>,
+    /// How many of its rows it was given. The ones after them are made of what is typed.
+    given: usize,
     /// The folder a list of folders was asked for.
     pub asked: Option<String>,
     /// Whether the effort picker was drawn as the dial the last time it was on screen.
@@ -194,12 +210,15 @@ impl Menu {
             tuned: false,
             provider: String::new(),
             role: None,
+            part: None,
+            given: 0,
             asked: None,
             dial: false,
         }
     }
 
     pub fn fill(&mut self, items: Vec<Item>, recent: &Recent) {
+        self.given = items.len();
         self.items = items;
         self.ready = true;
         self.sort(recent);
@@ -215,8 +234,18 @@ impl Menu {
             self.typed = typed.to_string();
             self.at = 0;
             self.top = 0;
+            if let Some(part) = self.part {
+                self.items.truncate(self.given);
+                let new: Vec<_> = part.sizes(typed).into_iter().filter(|size| self.items.iter().all(|i| i.value != *size)).collect();
+                self.items.extend(new.into_iter().map(|size| Item::new(part.name(&size), "", size)));
+            }
             self.sort(recent);
         }
+    }
+
+    /// What it is choosing, at the top of it.
+    pub fn title(&self) -> &'static str {
+        self.role.map(|role| role.label).or(self.part.map(|part| part.label)).unwrap_or(self.kind.title())
     }
 
     /// What is matched against: a path being walked has only its last part to match.
@@ -406,6 +435,8 @@ pub struct Recent {
     hours: String,
     date: String,
     pub voice: bool,
+    /// How talking works.
+    pub dictation: voice::Settings,
     pub notify: notify::Settings,
     /// Whether letting go of a selection copies it.
     pub copy: bool,
@@ -415,7 +446,7 @@ pub struct Recent {
 
 impl Default for Recent {
     fn default() -> Recent {
-        Recent { path: None, lists: Default::default(), hours: String::new(), date: String::new(), voice: false, notify: Default::default(), copy: true, preview: Size::default() }
+        Recent { path: None, lists: Default::default(), hours: String::new(), date: String::new(), voice: false, dictation: Default::default(), notify: Default::default(), copy: true, preview: Size::default() }
     }
 }
 
@@ -428,7 +459,7 @@ impl Recent {
         let lists = file.get("recent").and_then(Value::as_object).cloned().unwrap_or_default();
         let (hours, date) = (text(&file, "time").to_string(), text(&file, "date").to_string());
         let voice = file["voice"].as_bool().unwrap_or(false);
-        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, notify: notify::Settings::read(&file), copy: file[COPY].as_bool().unwrap_or(true), preview: Size::of(text(&file, PREVIEW)) }
+        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, dictation: voice::Settings::read(&file), notify: notify::Settings::read(&file), copy: file[COPY].as_bool().unwrap_or(true), preview: Size::of(text(&file, PREVIEW)) }
     }
 
     fn read(path: &Path) -> serde_json::Map<String, Value> {
@@ -466,6 +497,12 @@ impl Recent {
     pub fn talk(&mut self, on: bool) -> std::io::Result<()> {
         self.voice = on;
         self.save("voice", json!(on))
+    }
+
+    /// Turn one of the settings about talking on to its next choice.
+    pub fn dictate(&mut self, key: &str) -> std::io::Result<()> {
+        let kept = self.dictation.step(key);
+        self.save(key, kept)
     }
 
     /// Have a selection copied when it is let go, or only at a key.
@@ -520,7 +557,7 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     ("new", "", "Start a new chat"),
     ("resume", "", "Open an older chat"),
     ("permissions", "", "Choose when it asks for permission"),
-    ("voice", "", "Talk while holding right option: turn that on or off"),
+    ("voice", "", "Turn dictation on or off"),
     ("update", "", "Update Clovi and restart it"),
     ("restart", "", "Restart into the newest version and stay in this chat"),
     ("doctor", "", "Check the install and the last update"),
@@ -734,6 +771,115 @@ impl Role {
     }
 }
 
+/// One of the settings about compaction, by the worker's name for it.
+#[derive(Debug, PartialEq)]
+pub struct Part {
+    pub key: &'static str,
+    pub label: &'static str,
+    note: &'static str,
+    /// A size somebody could type for it.
+    pub like: &'static str,
+}
+
+const PARTS: [Part; 3] = [
+    Part { key: "first", label: "First compaction", note: "", like: "400k" },
+    Part { key: "again", label: "Later compactions", note: "", like: "475k" },
+    Part { key: "keep", label: "Recent messages to keep", note: "Everything older is summarized", like: "50k" },
+];
+
+impl Part {
+    pub fn of(key: &str) -> Option<&'static Part> {
+        PARTS.iter().find(|part| part.key == key)
+    }
+
+    fn row<'a>(&self, set: &'a Value) -> &'a Value {
+        rows(set, "rows").find(|r| text(r, "key") == self.key).unwrap_or(&Value::Null)
+    }
+
+    /// One of its values in words. A size is as somebody would type it: `475k` or `40%`.
+    fn name(&self, value: &str) -> String {
+        match value {
+            "auto" => "Automatic".into(),
+            "same" => "Same as the first".into(),
+            "off" => "Never".into(),
+            share if share.ends_with('%') => format!("{share} of the context"),
+            size => format!("{size} tokens"),
+        }
+    }
+
+    /// What was typed as the sizes it can mean. A small number with nothing after it can be
+    /// thousands or a share, so both are offered. Whether one will do is the worker's to say.
+    fn sizes(&self, typed: &str) -> Vec<String> {
+        let typed = typed.to_lowercase();
+        let digits = typed.trim_end_matches(['k', 'm', '%']);
+        let Some(n) = digits.parse::<f64>().ok().filter(|n| *n > 0.0 && digits.starts_with(|c: char| c.is_ascii_digit())) else { return Vec::new() };
+        let share = self.key != "keep" && n < 100.0;
+        match &typed[digits.len()..] {
+            "" if n >= 1000.0 => vec![typed],
+            "" => [Some(format!("{digits}k")), share.then(|| format!("{digits}%"))].into_iter().flatten().collect(),
+            "k" | "m" => vec![typed],
+            "%" if share => vec![typed],
+            _ => Vec::new(),
+        }
+    }
+
+    /// What it is set to, and what that comes to where it says something else.
+    fn said(&self, set: &Value) -> String {
+        let row = self.row(set);
+        let (value, at) = (text(row, "value"), row["at"].as_i64().unwrap_or(0));
+        let name = match value {
+            size if size.starts_with(|c: char| c.is_ascii_digit()) => self.name(size),
+            other => self.name(other).to_lowercase(),
+        };
+        let window = set["window"].as_i64().unwrap_or(0);
+        let tokens = steps::amount(at);
+        match value {
+            "same" => name,
+            _ if at == 0 => name,
+            _ if self.key == "keep" && value == "auto" => format!("{name}, ~{tokens} tokens"),
+            _ if self.key == "keep" && value != tokens => format!("{name}, but only ~{tokens} fits"),
+            _ if self.key == "keep" => name,
+            _ if window > 0 && at >= window => format!("{name}, more than the {} this model has", steps::amount(window)),
+            _ if value == tokens => name,
+            _ => format!("{name}, {tokens} tokens with this model"),
+        }
+    }
+
+    /// What there is to choose from.
+    pub fn choices(&self, set: &Value) -> Vec<Item> {
+        let row = self.row(set);
+        let now = text(row, "value");
+        let hint = |value: &str| match (value, self.key) {
+            ("auto", "keep") => "about a quarter of the limit",
+            ("auto", _) => "at 40% to 70% of the context, by how large it is",
+            ("off", "again") => "only the first time",
+            ("off", _) => "only when you run /compact",
+            _ => "",
+        };
+        let choices = row["choices"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        choices.map(|value| Item::new(self.name(value), hint(value), value).current(value == now)).collect()
+    }
+}
+
+/// When a chat is compacted by itself and how much of it stays, as the worker says it.
+pub fn compaction(set: &Value) -> Vec<Item> {
+    let there = |part: &&Part| !part.row(set).is_null();
+    PARTS.iter().filter(there).map(|part| Item { note: part.note, ..Item::new(part.label, part.said(set), part.key) }).collect()
+}
+
+/// All of that in a few words.
+fn compacts(set: &Value) -> String {
+    let at = |key: &str| Part::of(key).map(|part| part.row(set)).map_or((0, ""), |row| (row["at"].as_i64().unwrap_or(0), text(row, "value")));
+    let ((first, value), (later, _)) = (at("first"), at("again"));
+    match (first, later) {
+        (0, _) if value == "off" => "never".into(),
+        (0, _) => "automatic".into(),
+        (first, 0) => format!("at {} tokens, only once", steps::amount(first)),
+        (first, later) if first == later => format!("at {} tokens", steps::amount(first)),
+        (first, later) => format!("at {} tokens, then at {}", steps::amount(first), steps::amount(later)),
+    }
+}
+
 /// What there is to say about this build: its number and its news, and what enter does.
 pub struct About {
     pub version: String,
@@ -741,12 +887,14 @@ pub struct About {
     pub style: Style,
     pub notify: notify::Settings,
     pub copy: bool,
+    /// Whether dictation is on. None where nobody can talk to this chat.
+    pub voice: Option<&'static str>,
 }
 
 /// The setting for what a selection does, in the file and on its row.
 pub const COPY: &str = "copy_select";
 
-pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, apps: &Value, about: &About) -> Vec<Item> {
+pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, compaction: &Value, apps: &Value, about: &About) -> Vec<Item> {
     let mut out = vec![
         Item { also: "provider effort permissions", ..Item::new(Kind::Setup.title(), said(snap), "setup") },
         Item::new("Folder", folder, "cwd"),
@@ -763,17 +911,24 @@ pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, apps: &Value, abou
         }
         out.push(Item::new("Helper models", said.join(", "), "helpers"));
     }
+    if !compaction.is_null() {
+        out.push(Item { also: "compress summarize limit tokens", ..Item::new(Kind::Compaction.title(), compacts(compaction), "compaction") });
+    }
     if !apps.is_null() {
         let said = match rows(apps, "apps").count() {
+            _ if apps["use"]["on"] == false => "off".to_string(),
             0 => "apps, cursor, preview".to_string(),
             1 => "1 app allowed".to_string(),
             n => format!("{n} apps allowed"),
         };
-        out.push(Item { also: "apps cursor preview", ..Item::new(Kind::Computer.title(), said, "computer") });
+        out.push(Item { also: "apps cursor preview accessibility screen recording", ..Item::new(Kind::Computer.title(), said, "computer") });
     }
     let (time, date) = about.style.sample();
     out.push(Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock"));
     out.push(Item::new(Kind::Notify.title(), about.notify.said(), "notify"));
+    if let Some(on) = about.voice {
+        out.push(Item { also: "voice microphone", ..Item::new(Kind::Voice.title(), on, "dictation") });
+    }
     out.push(Item::new("Copy what I select", if about.copy { "on" } else { "off, ctrl+c to copy" }, COPY));
     let used = snap.context_used.max(0);
     if snap.context_max > 0 {
@@ -818,28 +973,64 @@ pub fn notify(now: &notify::Settings, test: Option<u64>) -> Vec<Item> {
 
 /// The setting for how large the window it works in is shown, in the file and on its row.
 pub const PREVIEW: &str = "preview";
+/// The row that turns computer use on and off.
+pub const USE: &str = "use";
 /// The worker's name for the cursor's colour, which has that colour beside it.
 pub const COLOR: &str = "cursor_color";
 
 /// The settings about using apps. How it looks on the screen is the worker's to keep, since the
 /// cursor is not drawn here. A worker that says nothing of one has no row for it.
-pub fn computer(apps: &Value, preview: Size) -> Vec<Item> {
+pub fn computer(apps: &Value, preview: Size, point: Option<bool>) -> Vec<Item> {
     let count = rows(apps, "apps").count();
-    let mut out = vec![Item::new(Kind::Apps.title(), if count == 0 { "none".to_string() } else { count.to_string() }, "apps")];
-    for (label, key) in [("Cursor size", "cursor_size"), ("Cursor color", COLOR), ("Announce when it starts", "announce")] {
+    let mut out = Vec::new();
+    if let Some(on) = apps["use"]["on"].as_bool() {
+        // One thing at a time, which is also the page that enter opens.
+        let said = match apps["use"]["missing"].as_array().and_then(|all| all.first()).and_then(Value::as_str) {
+            Some(first) => format!("off, allow {} in {first} first", text(&apps["use"], "who")),
+            None => if on { "on" } else { "off" }.to_string(),
+        };
+        out.push(Item::new(Kind::Computer.title(), said, USE));
+    }
+    out.push(Item::new(Kind::Apps.title(), if count == 0 { "none".to_string() } else { count.to_string() }, "apps"));
+    for (label, key) in [("Cursor size", "cursor_size"), ("Cursor color", COLOR), ("Announce on start", "announce")] {
         let said = text(&apps["looks"], key);
         let said = if (key, said) == ("announce", "off") { "off, only the small pill" } else { said };
         if !said.is_empty() {
-            out.push(Item::new(label, said, key));
+            out.push(Item { group: "On the screen", ..Item::new(label, said, key) });
         }
     }
-    out.push(Item::new("Preview in the chat", preview.name(), PREVIEW));
+    let group = "In the chat";
+    out.push(Item { group, ..Item::new("In chat preview", preview.name(), PREVIEW) });
+    if let Some(point) = point {
+        out.push(Item { group, also: "voice dictation mouse circle point", note: "Sends what you point at while dictating", ..Item::new("Show screen context", if point { "on" } else { "off" }, voice::POINT) });
+    }
     out
 }
 
-/// The apps it can use for longer than one chat, each with how long that still is.
+/// The settings about talking to the chat.
+pub fn dictation(on: &str, set: &voice::Settings) -> Vec<Item> {
+    vec![
+        Item::new("Dictation", on, "voice"),
+        Item::new("Key", set.key, voice::KEY),
+        Item::new("How it works", if set.press { "press to start, press to stop" } else { "hold to talk" }, voice::HOW),
+        Item::new("After talking", if set.send { "send" } else { "put in the message box" }, voice::SEND),
+    ]
+}
+
+/// The row for what bypass mode does about an app that is not allowed. No app is called this.
+pub const BYPASS: &str = "app.bypass";
+
+/// The apps it can use for longer than one chat, each with how long that still is. Over them is
+/// what bypass mode does, where the worker says it.
 pub fn apps(apps: &Value) -> Vec<Item> {
-    rows(apps, "apps").map(|r| Item::new(text(r, "name"), text(r, "left"), text(r, "id"))).collect()
+    let bypass = match text(apps, "bypass") {
+        "" => None,
+        "ask" => Some("ask about each app"),
+        _ => Some("use all apps"),
+    };
+    let group = if bypass.is_some() { "Allowed" } else { "" };
+    let allowed = rows(apps, "apps").map(|r| Item { group, ..Item::new(text(r, "name"), text(r, "left"), text(r, "id")) });
+    bypass.map(|said| Item::new("In bypass mode", said, BYPASS)).into_iter().chain(allowed).collect()
 }
 
 /// Those four in a few words. Which of them is this chat's alone is said in the list itself.
@@ -1041,6 +1232,9 @@ mod tests {
         one.talk(true).unwrap();
         let read = Recent::load(&path);
         assert!(read.voice);
+        assert_eq!(read.dictation, voice::Settings::default(), "what it does until it is changed");
+        [voice::KEY, voice::HOW, voice::SEND, voice::POINT].iter().for_each(|key| one.dictate(key).unwrap());
+        assert_eq!(Recent::load(&path).dictation, voice::Settings { key: "right command", press: true, send: false, point: false });
         assert_eq!(read.style(), Style { full: true, date: when::Date::Iso });
         assert_eq!(read.place(Kind::Skills, "ship"), 0);
         let on: Vec<String> = read.ways().into_iter().filter(|i| i.now).map(|i| i.value).collect();

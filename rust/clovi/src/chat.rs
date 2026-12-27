@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use cuacode::steps::{self, Block, JOIN, Kind, Step, Tone, Turn};
 use cuacode::transcript::{Mood, Outcome, Row, Transcript};
+use cuacode::wire::Context;
 use cuacode_term::markdown::formatted;
 use cuacode_term::picture::Pictures;
 use cuacode_term::text::{Link, Run, clip, clip_runs, columns, runs_width, wrap_runs};
@@ -16,7 +17,9 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::blocks::{self, Piece};
+use crate::composer::{named, skills};
 use crate::icons;
+use crate::menu::Item;
 use crate::prose::{self, Refs};
 use crate::{theme, when};
 
@@ -99,7 +102,8 @@ struct Kept {
     tight: bool,
     all: bool,
     open: HashSet<usize>,
-    chips: usize,
+    /// How many chips and skills are known.
+    chips: (usize, usize),
     lost: usize,
     style: when::Style,
 }
@@ -131,7 +135,7 @@ struct Laid {
     from: usize,
     user: Option<usize>,
     /// Whether the message was open, which a long one can be.
-    asked: bool,
+    asked: (bool, bool),
     start: At,
     /// Where the message ends and the first block starts.
     head: At,
@@ -177,6 +181,8 @@ pub struct Look<'a> {
     pub thought: &'a str,
     /// Words that were chips when they were sent.
     pub chips: Option<&'a HashSet<String>>,
+    /// The skills there are, which a message can ask for with `$name`.
+    pub skills: &'a [Item],
     /// The pill still has the last turn's figures, so the chat does not say them yet.
     pub hold_end: bool,
     /// No room for a margin in front of the marks.
@@ -197,6 +203,8 @@ impl Look<'_> {
 
 /// A message longer than this shows its head until it is opened.
 const LONG: usize = 12;
+/// How many lines what went along with a message has until it is opened.
+const BESIDE: usize = 3;
 /// More things than this opened or closed at once, and the chat is laid out whole.
 const MANY: usize = 16;
 
@@ -211,7 +219,7 @@ impl Chat {
     /// different. A different conversation needs a new `Chat`.
     pub fn update(&mut self, log: &Transcript, look: &Look, width: usize) {
         let none = HashSet::new();
-        let (open, chips) = (look.open.unwrap_or(&none), look.chips.map_or(0, HashSet::len));
+        let (open, chips) = (look.open.unwrap_or(&none), (look.chips.map_or(0, HashSet::len), look.skills.len()));
         let lost = look.pictures.map_or(0, Pictures::lost);
         let kept = &self.kept;
         let older = self.dated.is_some_and(|at| at <= look.now);
@@ -309,7 +317,7 @@ impl Chat {
     /// Lay out the `n`th turn, from the first part of it that is not as it was.
     #[allow(clippy::too_many_arguments)]
     fn turn(&mut self, log: &Transcript, look: &Look, turn: Turn, n: usize, live: bool, hold: bool, width: usize) {
-        let asked = turn.user.is_some_and(|row| look.is_open(row));
+        let asked = turn.user.map_or((false, false), |row| (look.is_open(row), told_more(log, row)));
         let thought = (live && !look.thought.is_empty()).then(|| look.thought.to_string());
         let ending = self.ending(&turn, look, width).filter(|_| !hold);
         let made = made(log, look, turn.blocks, live);
@@ -381,7 +389,10 @@ impl Chat {
         // Work sits right under the words that announced it, and close together: a run
         // of it is one thing to read. Words get air.
         let work = matches!(made.block, Block::Steps(_) | Block::Call(_) | Block::Edits(_));
-        if !work || before.is_none_or(|b| matches!(b, Block::Said(_) | Block::Other(_))) {
+        // Questions one after the other are one thing too.
+        let asked = |b: &Block| matches!(b, Block::Other(row) if log.question(*row).is_some());
+        let goes_on = asked(&made.block) && before.is_some_and(asked);
+        if !goes_on && (!work || before.is_none_or(|b| matches!(b, Block::Said(_) | Block::Other(_)))) {
             self.gap();
         }
         let at = self.lines.len();
@@ -415,7 +426,7 @@ impl Chat {
     }
 
     fn user(&mut self, log: &Transcript, look: &Look, row: usize, width: usize) {
-        let Row::User { text, images, voice } = &log.rows[row] else { return };
+        let Row::User { text, images, voice, with } = &log.rows[row] else { return };
         self.gap();
         self.asks.push((row, self.lines.len()));
         self.blank(row);
@@ -425,7 +436,13 @@ impl Chat {
         let sign = if *voice { ("\u{25cf}", theme::blue()) } else { (">", theme::gray()) };
         let mark = |first| if first { Some(sign) } else { None };
         for line in text.split('\n') {
-            self.wrapped(row, self.margin, mark(self.lines.len() == start), &chips(line, look), inner);
+            let first = mark(self.lines.len() == start);
+            // What it is a reply to has a bar beside it, as a quote in an answer does.
+            if let Some(quoted) = line.strip_prefix("> ").or((line == ">").then_some("")) {
+                self.flow(row, self.margin, first, &[("│ ".to_string(), fg(theme::faint()))], &[(quoted.to_string(), fg(theme::soft()))], inner);
+                continue;
+            }
+            self.wrapped(row, self.margin, first, &chips(line, look), inner);
         }
         // A picture is named in the text where it was sent from here. Reopened, or sent
         // from another frontend, its name is all there is.
@@ -445,13 +462,29 @@ impl Chat {
                 line.press = Some(Press::Toggle(row));
             }
         }
+        // What the model got besides, all of it, and in two lines until somebody opens it.
+        if let Some(said) = with.as_ref().and_then(|with| beside(with)) {
+            let from = self.lines.len();
+            self.wrapped(row, self.margin, None, &[(said, fg(theme::gray()))], inner);
+            if self.lines.len() - from > BESIDE {
+                if !look.is_open(row) {
+                    self.lines.truncate(from + BESIDE - 1);
+                    self.links.retain(|l| l.line < from + BESIDE - 1);
+                    self.one(row, None, vec![("... show all of what was sent along".into(), fg(theme::gray()))], inner);
+                }
+                for line in &mut self.lines[from..] {
+                    line.press = Some(Press::Toggle(row));
+                }
+            }
+        }
         self.blank(row);
         // Only as wide as its words, with the same air on both sides.
         let wide = self.lines[start..].iter().map(|l| l.line.width()).max().unwrap_or(0);
-        let tag = if *voice { "voice" } else { "" };
+        let place = with.as_ref().map_or("", |with| with.place.as_str());
+        let tag = if !*voice { String::new() } else if place.is_empty() { "voice".into() } else { format!("voice, {place}") };
         // With room for the tag after the first line.
-        let wide = if *voice { wide.max(self.lines[start].line.width() + 3 + tag.len()) } else { wide };
-        self.ground(start - 1, theme::raised(), (0, (wide + self.margin - 2).min(width)), tag);
+        let wide = if *voice { wide.max(self.lines[start].line.width() + 3 + columns(&tag)) } else { wide };
+        self.ground(start - 1, theme::raised(), (0, (wide + self.margin - 2).min(width)), &tag);
         // None of it is text, so none of it is copied.
         for mut runs in look.pictures.map(|p| p.gallery(images, inner.saturating_sub(self.margin))).unwrap_or_default() {
             runs.insert(0, lead(self.margin, None));
@@ -567,8 +600,11 @@ impl Chat {
         let row = steps[0].row;
         let gray = fg(theme::gray());
         let runs = match steps::name(steps) {
-            Some(name) => vec![(name.to_string(), fg(theme::text())), (format!("   {}", steps::tally(steps)), fg(theme::faint()))],
-            None => verb(&steps::summary(steps), theme::work(steps[0].kind), gray),
+            Some(name) => {
+                let room = width.saturating_sub(self.margin + columns(name) + 3);
+                vec![(name.to_string(), fg(theme::text())), (format!("   {}", steps::tally(steps, room)), fg(theme::faint()))]
+            }
+            None => verb(&steps::summary(steps, width.saturating_sub(self.margin)), theme::work(steps[0].kind), gray),
         };
         self.one(row, Some(Press::Toggle(row)), runs, width);
         self.mark(look.is_open(row), theme::work(steps::mostly(steps)));
@@ -673,12 +709,25 @@ impl Chat {
 
     /// `+ Also sent: 1 memory, 2 earlier chats`. Fainter than the work and with a mark of
     /// its own, since nobody did this and nobody asked for it. Opened, it says which.
+    /// What the message asked for by its name hangs from the message instead, each on a line.
     fn told(&mut self, log: &Transcript, look: &Look, rows: &[usize], width: usize) {
+        let mut heads: Vec<String> = Vec::new();
+        for &row in rows {
+            let asked = asked(log.told(row));
+            if let Row::Notice { head, .. } = &log.rows[row] && asked.is_empty() {
+                heads.push(given(head));
+            }
+            for runs in asked {
+                let at = self.lines.len();
+                self.one(rows[0], None, runs, width);
+                self.lines[at].line.spans[0] = Span::raw(" ".repeat(self.margin - 2));
+                self.lines[at].line.spans.insert(1, Span::styled("└ ", fg(theme::faint())));
+            }
+        }
+        if heads.is_empty() {
+            return;
+        }
         self.gap();
-        let heads: Vec<String> = rows.iter().map(|&row| match &log.rows[row] {
-            Row::Notice { head, .. } => given(head),
-            _ => String::new(),
-        }).collect();
         let at = self.lines.len();
         self.one(rows[0], Some(Press::Toggle(rows[0])), vec![("Also sent".into(), fg(theme::blue())), (format!(": {}", heads.join(", ")), fg(theme::soft()))], width);
         self.lines[at].line.spans[0] = Span::raw(" ".repeat(self.margin - 2));
@@ -703,6 +752,28 @@ impl Chat {
                     for runs in formatted(&steps::compacted_page(did), fg(theme::soft()), width.saturating_sub(self.margin + 2)) {
                         self.wrapped(row, self.margin + 2, None, &runs, width);
                     }
+                }
+            }
+            // What it asked, and under it what was answered, as what a message loaded is
+            // under the message.
+            Row::Notice { .. } if log.question(row).is_some() => {
+                let Some((question, said)) = log.question(row) else { return };
+                let (asks, gray) = (theme::work(Kind::Ask), fg(theme::gray()));
+                for (n, line) in question.split('\n').enumerate() {
+                    let mut runs = vec![(line.to_string(), fg(theme::text()))];
+                    if n == 0 {
+                        runs.insert(0, ("Asked you  ".into(), fg(asks)));
+                    }
+                    self.wrapped(row, self.margin, (n == 0).then_some(("?", asks)), &runs, width);
+                }
+                let elbow = |n: usize| (n == 0).then_some(("└", theme::faint()));
+                let Some(said) = said else { return self.wrapped(row, self.margin, elbow(0), &[("You did not answer".into(), gray)], width) };
+                for (n, line) in said.split('\n').enumerate() {
+                    let mut runs = vec![(line.to_string(), fg(theme::bright()))];
+                    if n == 0 {
+                        runs.insert(0, ("You answered  ".into(), gray));
+                    }
+                    self.wrapped(row, self.margin, elbow(n), &runs, width);
                 }
             }
             // The answer to a command is read, not glanced at. Anything the runtime says
@@ -829,7 +900,9 @@ fn made(log: &Transcript, look: &Look, blocks: Vec<Block>, live: bool) -> Vec<Ma
             Block::Text(row) => (*row, if let Row::Content { text, .. } = &log.rows[*row] { text.len() } else { 0 }, Vec::new()),
             Block::Steps(steps) | Block::Edits(steps) => (steps[0].row, 0, steps.iter().filter_map(thought).collect()),
             Block::Call(step) => (step.row, 0, Vec::new()),
-            Block::Said(row) | Block::Other(row) => (*row, 0, Vec::new()),
+            // What went along with it is known a moment after it was sent.
+            Block::Said(row) => (*row, usize::from(told_more(log, *row)), Vec::new()),
+            Block::Other(row) => (*row, 0, Vec::new()),
         };
         if !told[n] || n == 0 || !told[n - 1] {
             leads = row;
@@ -841,10 +914,48 @@ fn made(log: &Transcript, look: &Look, blocks: Vec<Block>, live: bool) -> Vec<Ma
     }).collect()
 }
 
+/// Whether it is known what else the model got with this message.
+fn told_more(log: &Transcript, row: usize) -> bool {
+    matches!(log.rows[row], Row::User { with: Some(_), .. })
+}
+
+/// What the mouse was on, as it went to the model with the words. Where they were is beside those.
+fn beside(with: &Context) -> Option<String> {
+    if with.app.is_empty() {
+        return None;
+    }
+    let did = if with.how == "circled" { "Circled" } else { "Mouse on" };
+    let words = with.words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(", ");
+    Some(match (words.is_empty(), with.how == "circled") {
+        (false, _) => format!("{did} in {}: {words}", with.app),
+        (true, true) => format!("{did} in {}", with.app),
+        (true, false) => return None,
+    })
+}
+
 /// The row of a notice the model reads and a person is only told of.
 fn for_the_model(log: &Transcript, block: &Block) -> Option<usize> {
     let Block::Other(row) = block else { return None };
     matches!(log.rows[*row], Row::Notice { hidden, .. } if hidden > 0).then_some(*row)
+}
+
+/// What the message asked for by its name, out of what went to the model beside it: the skills
+/// that were loaded, and computer use. One note can have several.
+fn asked(told: &str) -> Vec<Vec<Run>> {
+    let (mut out, mut head) = (Vec::new(), "");
+    let gray = fg(theme::gray());
+    for line in told.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        // The head and then its block. A skill can have any words in it, also one of these.
+        if let Some(name) = line.strip_prefix("<skill name=\"").and_then(|l| l.split('"').next())
+            && ["Loaded the skill ", "skill loaded: "].iter().any(|said| head.strip_prefix(said) == Some(name))
+        {
+            out.push(vec![("Loaded the skill ".into(), gray), (name.to_string(), theme::skill(theme::page()))]);
+        } else if line == "<computer_use>" && head == "Computer use mentioned" {
+            out.push(icons::pointer().into_iter().chain([("Computer use".into(), fg(theme::computer())), (" mentioned".into(), gray)]).collect());
+        }
+        head = line;
+    }
+    out
 }
 
 /// What a notice's head says was sent, in as few words as a list of them has room for. A
@@ -932,8 +1043,31 @@ fn hanging(runs: &[Run]) -> (Vec<Run>, Vec<Run>) {
 }
 
 /// A line you wrote, with what was a chip in the colour it had.
+/// "Computer use" has its icon and its colour, as it had while it was written.
 fn chips(line: &str, look: &Look) -> Vec<Run> {
     let plain = fg(theme::bright());
+    chipped(line, look, plain).into_iter().flat_map(|(text, style)| if style == plain { naming(&text, look, plain) } else { vec![(text, style)] }).collect()
+}
+
+/// Words with "computer use" in them, wherever it is said, and the skills asked for.
+fn naming(text: &str, look: &Look, plain: Style) -> Vec<Run> {
+    let said: Vec<char> = text.chars().collect();
+    let skills = skills(&said, |name| look.skills.iter().any(|item| item.value == name));
+    let mut found: Vec<_> = named(&said).into_iter().map(|at| (at, false)).chain(skills.into_iter().map(|at| (at, true))).collect();
+    found.sort_unstable();
+    let (mut out, mut at) = (Vec::new(), 0);
+    for ((from, to), skill) in found {
+        out.push((said[at..from].iter().collect(), plain));
+        out.extend(icons::pointer().filter(|_| !skill));
+        out.push((said[from..to].iter().collect(), if skill { theme::skill(theme::raised()) } else { fg(theme::computer()) }));
+        at = to;
+    }
+    out.push((said[at..].iter().collect(), plain));
+    out.retain(|(text, _): &Run| !text.is_empty());
+    out
+}
+
+fn chipped(line: &str, look: &Look, plain: Style) -> Vec<Run> {
     let Some(known) = look.chips.filter(|c| !c.is_empty()) else { return vec![(line.to_string(), plain)] };
     let mut out: Vec<Run> = Vec::new();
     let mut rest = line;
@@ -946,8 +1080,10 @@ fn chips(line: &str, look: &Look) -> Vec<Run> {
         if at > 0 {
             out.push((rest[..at].to_string(), plain));
         }
-        out.push((rest[at..at + len].to_string(), fg(theme::amber())));
-        rest = &rest[at + len..];
+        // A file has a box. A picture is shown under the message, so its name needs none.
+        let said = &rest[at..at + len];
+        out.push((said.to_string(), if said.starts_with("[image ") { fg(theme::amber()) } else { theme::file(theme::raised()) }));
+        rest =&rest[at + len..];
     }
     out
 }
@@ -1030,6 +1166,27 @@ mod tests {
         let line = "+ Also sent: 1 related memory, 2 related chats, 1 unread project doc";
         assert_eq!(said(false), ["> hi", line, "● Hello."]);
         assert_eq!(said(true), ["> hi", line, "a note", "one", "two", "README.md", "● Hello."]);
+    }
+
+    #[test]
+    fn what_a_message_asked_for_by_name_hangs_from_it() {
+        let told = |text: &str| format!(r#"{{"type":"token","id":"a","data":{{"state":"notice","token":"{text}"}}}}"#);
+        let skill = |name: &str, body: &str| format!(r#"Loaded the skill {name}\n\n<skill name=\"{name}\" dir=\"/s\">\n{body}\n</skill>"#);
+        let computer = r"Computer use mentioned\n\n<computer_use>\nfor the model\n</computer_use>";
+        let said = |notes: &[String]| {
+            let user = r#"{"type":"token","id":"a","data":{"state":"user","token":"$ship it"}}"#.to_string();
+            let all: Vec<String> = std::iter::once(user).chain(notes.iter().map(|n| told(n))).collect();
+            let log = log(&all.iter().map(String::as_str).collect::<Vec<_>>());
+            Chat::build(&log, &Look::default(), 90).lines.iter().map(|l| text(&l.line).trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>()
+        };
+        let docs = r"1 project doc not read yet\n\n<project_docs>\n- README.md\n</project_docs>".to_string();
+        assert_eq!(
+            said(&[docs, skill("ship", "Loaded the skill other"), computer.into()]),
+            ["> $ship it", "└ Loaded the skill ship", "└ Computer use mentioned", "+ Also sent: 1 unread project doc"]
+        );
+        // Sent while it worked, all of it is one note.
+        let one = [skill("ship", "x"), skill("tidy", "x"), computer.into()].join(r"\n\n");
+        assert_eq!(said(&[one]), ["> $ship it", "└ Loaded the skill ship", "└ Loaded the skill tidy", "└ Computer use mentioned"]);
     }
 
     #[test]

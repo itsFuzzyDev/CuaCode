@@ -5,9 +5,9 @@ const body = f => { const s = fs.readFileSync(f, 'utf8').replace(/<!--.*?-->/gs,
 const save = (name, size, svg) => fs.writeFileSync(`${out}/${name}.png`, new Resvg(svg, { fitTo: { mode: 'width', value: size } }).render().asPng())
 // Two cells by one row is about square. The mark keeps to the left of it, and what is
 // left on the right is the space before the text.
-const mark = (name, file, colour, attrs = 'fill="currentColor" fill-rule="evenodd"') => {
+const mark = (name, file, colour, attrs = 'fill="currentColor" fill-rule="evenodd"', defs = '') => {
   const [box, inner] = body(file)
-  save(name, 64, `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64" color="${colour}"><svg x="1" y="6" width="52" height="52" viewBox="${box}" ${attrs}>${inner}</svg></svg>`)
+  save(name, 64, `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64" color="${colour}"><svg x="1" y="6" width="52" height="52" viewBox="${box}" ${attrs}>${defs}${inner}</svg></svg>`)
 }
 const logos = { anthropic: 'claude-color', openai: 'openai', gemini: 'gemini-color', deepseek: 'deepseek-color', ollama: 'ollama', openrouter: 'openrouter', nvidia: 'nvidia-color', together: 'together-color', mistral: 'mistral-color', groq: 'groq', xai: 'grok' }
 for (const [name, file] of Object.entries(logos)) mark(name, `${lobe}/${file}.svg`, '#f4f4f4')
@@ -20,6 +20,9 @@ mark('copied', `${lucide}/check.svg`, '#7fd88f', stroke)
 mark('brain', `${lucide}/brain.svg`, '#b9a3f7', stroke)
 mark('wrench', `${lucide}/wrench.svg`, '#f0a06c', stroke)
 mark('eye', `${lucide}/eye.svg`, '#6fcfcb', stroke)
+// Computer use: the agent's own cursor, in the colours it can have on the screen.
+const colours = '<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="4" y1="4" x2="19" y2="19"><stop stop-color="#3b9cff"/><stop offset=".45" stop-color="#b380ff"/><stop offset=".75" stop-color="#ff80bf"/><stop offset="1" stop-color="#ffab42"/></linearGradient>'
+mark('pointer', `${lucide}/mouse-pointer-2.svg`, '#ffffff', stroke.replace('fill="none"', 'fill="url(#g)"').replace('currentColor', 'url(#g)'), colours)
 const button = (name, ground, inner) => save(name, 128, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29" fill="${ground}"/>${inner}</svg>`)
 const arrow = c => `<g transform="translate(14 14) scale(1.5)" fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${body(`${lucide}/arrow-up.svg`)[1]}</g>`
 button('send-off', '#333333', arrow('#929292'))

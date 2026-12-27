@@ -12,7 +12,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::steps;
-use crate::wire::{Compacted, Event, Screen};
+use crate::wire::{Compacted, Context, Event, Screen};
 
 /// What kind of news a notice is, which is what its colour says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,8 +29,9 @@ pub enum Mood {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
     /// What the user said, and what was with it. A replay says where a picture is and
-    /// never sends it. `voice` is for words that were spoken.
-    User { text: String, images: Vec<Shown>, voice: bool },
+    /// never sends it. `voice` is for words that were spoken, and `with` for what the model was
+    /// told besides them.
+    User { text: String, images: Vec<Shown>, voice: bool, with: Option<Box<Context>> },
     /// Runtime text the worker put in front of the model: recall pointers,
     /// project documentation, a finished background job, a skill body.
     /// Runtime text put in front of the model. A tagged block -- recall
@@ -134,6 +135,8 @@ pub struct Fact {
     pub removed: Option<usize>,
     /// How much came back: `48 lines`, `4 matches`.
     pub found: Option<(usize, &'static str)>,
+    /// What was done in an app, one for each step, as the Mac helper says it.
+    pub did: Vec<String>,
 }
 
 /// How a turn ended.
@@ -213,6 +216,9 @@ pub struct Transcript {
     told: HashMap<usize, String>,
     /// The notices a compaction left, and what each one did.
     compacted: HashMap<usize, Compacted>,
+    /// What somebody was asked and what they answered, by the row that says both. No answer is
+    /// one that was turned down.
+    questions: HashMap<usize, (String, Option<String>)>,
     /// When a thought began, and how long it had run at its last word.
     thoughts: HashMap<usize, (Option<Instant>, f64)>,
     spans: Vec<Span>,
@@ -253,7 +259,8 @@ impl Transcript {
     pub fn apply(&mut self, ev: &Event) -> bool {
         let moved = self.keep_waiting(ev);
         self.keep_time(ev);
-        let drew = self.fold(ev) || moved;
+        let told = self.keep_context(ev);
+        let drew = self.fold(ev) || moved || told;
         match (ev.env.kind.as_str(), ev.state(), ev.status()) {
             ("token", "done", _) => self.close(How::Done),
             ("token", "cancelled", _) => self.close(How::Stopped),
@@ -272,13 +279,13 @@ impl Transcript {
                 // One typed into a turn that was running, which is where it still belongs.
                 if ev.env.data.get("mid").is_some() {
                     self.typed.push((self.rows.len(), String::new()));
-                    self.rows.push(Row::User { text: ev.token_text(), images, voice: ev.payload.voice });
+                    self.rows.push(Row::User { text: ev.token_text(), images, voice: ev.payload.voice, with: ev.payload.context.clone().map(Box::new) });
                     return true;
                 }
                 self.next_block();
                 self.close(How::Unknown);
                 self.begin(Some(self.rows.len()), false, None);
-                self.rows.push(Row::User { text: ev.token_text(), images, voice: ev.payload.voice });
+                self.rows.push(Row::User { text: ev.token_text(), images, voice: ev.payload.voice, with: ev.payload.context.clone().map(Box::new) });
                 true
             }
             ("token", "notice") => {
@@ -507,7 +514,7 @@ impl Transcript {
             self.close(How::Unknown);
             self.begin(Some(at), true, Some(Instant::now()));
         }
-        self.rows.push(Row::User { text: text.to_string(), images, voice });
+        self.rows.push(Row::User { text: text.to_string(), images, voice, with: None });
     }
 
     /// Draw what was just sent: a line of the chat, or something waiting when a turn is
@@ -528,6 +535,18 @@ impl Transcript {
     /// Something this screen says for itself.
     pub fn note(&mut self, said: impl Into<String>, mood: Mood) {
         self.rows.push(Row::Notice { head: said.into(), hidden: 0, mood });
+    }
+
+    /// Write down a question and what was sent back for it, which is the reply to the worker.
+    pub fn asked(&mut self, question: &str, reply: &Value) {
+        let said = ["choice", "answer"].iter().find_map(|key| reply.get(key)?.as_str()).map(str::trim).filter(|said| !said.is_empty());
+        self.questions.insert(self.rows.len(), (question.trim().to_string(), said.map(str::to_string)));
+        self.note(format!("{} {}", question.trim(), said.unwrap_or("Not answered")).trim(), Mood::Info);
+    }
+
+    /// The question a row is about, and the answer to it.
+    pub fn question(&self, row: usize) -> Option<(&str, Option<&str>)> {
+        self.questions.get(&row).map(|(question, said)| (question.as_str(), said.as_deref()))
     }
 
     pub fn waiting(&self) -> &[Waiting] {
@@ -575,6 +594,25 @@ impl Transcript {
             _ if matches!(ev.status(), "running" | "tooling") => self.arrive(at),
             _ => return false,
         }
+        true
+    }
+
+    /// What the model got along with a message that was just read. Never guessed at here: it is the
+    /// worker's to know, down to whether that model takes pictures.
+    fn keep_context(&mut self, ev: &Event) -> bool {
+        if ev.env.data.get("type").and_then(Value::as_str) != Some("chat_read") {
+            return false;
+        }
+        let Some(context) = &ev.payload.context else { return false };
+        let at = self.typed.iter().rev().find(|(_, id)| *id == ev.env.id).map(|(row, _)| *row);
+        let at = at.or_else(|| self.rows.iter().rposition(|row| matches!(row, Row::User { .. })));
+        let Some(Row::User { images, voice: true, with, .. }) = at.and_then(|at| self.rows.get_mut(at)) else { return false };
+        if let (Some(name), Some(b64)) = (context.picture["name"].as_str(), context.picture["b64"].as_str()) {
+            images.push(Shown { name: name.into(), source: Source::Held(b64.into()) });
+        }
+        // The bytes are with the pictures now.
+        let picture = Value::Bool(!context.picture.is_null());
+        *with = Some(Box::new(Context { picture, ..context.clone() }));
         true
     }
 
@@ -843,7 +881,8 @@ fn read_fact(name: &str, result: &Value) -> Fact {
     } else {
         inner.get("content").and_then(Value::as_str).map(|c| (c.lines().count(), "line"))
     };
-    Fact { outcome, created: yes("created"), unchanged: yes("unchanged"), added, removed, found }
+    let did = inner.get("did").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    Fact { outcome, created: yes("created"), unchanged: yes("unchanged"), added, removed, found, did }
 }
 
 /// Lines added and removed in a unified diff, or nothing when the worker cut it:

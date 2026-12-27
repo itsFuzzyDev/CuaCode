@@ -4,7 +4,7 @@ Drawn in the terminal by `src/icons.rs`, where the terminal can.
 
 - The provider marks are from [Lobe Icons](https://github.com/lobehub/lobe-icons),
   MIT. Each is the trademark of the company it names.
-- The file, the arrow, the copy sign, the check, the brain, the wrench and the eye are from [Lucide](https://lucide.dev), ISC, copyright
+- The file, the arrow, the copy sign, the check, the brain, the wrench, the eye and the pointer are from [Lucide](https://lucide.dev), ISC, copyright
   Lucide Icons and Contributors.
 
 To make them again, with `@resvg/resvg-js`, `@lobehub/icons-static-svg` and

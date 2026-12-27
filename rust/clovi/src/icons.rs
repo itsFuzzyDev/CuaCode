@@ -7,7 +7,8 @@ use std::io::{self, Write};
 use std::sync::OnceLock;
 
 use cuacode::models::Can;
-use cuacode_term::picture::{forget, holder, number, send};
+use cuacode_term::picture::{HOLDER, forget, holder, number, send};
+use cuacode_term::text::Run;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Style};
 
@@ -30,11 +31,11 @@ macro_rules! icons {
 icons!(
     "file", "send", "send-off", "stop", "anthropic", "deepseek", "gemini", "groq", "mistral", "nvidia", "ollama", "openai", "openrouter",
     "together", "xai", "copy", "copy-on", "copied",
-    "brain", "wrench", "eye"
+    "brain", "wrench", "eye", "pointer"
 );
 
 /// The columns and rows an icon takes. The buttons are the only ones over one row.
-const SMALL: (u16, u16) = (2, 1);
+pub const SMALL: (u16, u16) = (2, 1);
 pub const BUTTON: (u16, u16) = (4, 2);
 
 /// The picture by this name, on a terminal that shows them.
@@ -151,6 +152,17 @@ fn place(buf: &mut Buffer, x: u16, y: u16, id: u32, (wide, high): (u16, u16)) {
             }
         }
     }
+}
+
+/// The sign of computer use as text, for among words. None where there are no pictures.
+pub fn pointer() -> Option<Run> {
+    let Icon(n) = named("pointer")?;
+    Some(((0..SMALL.0).map(|col| holder(0, col)).collect(), number(id(n.into()))))
+}
+
+/// Whether this text is a picture's cells, whose colour is which picture it is.
+pub fn is_picture(text: &str) -> bool {
+    text.starts_with(HOLDER)
 }
 
 /// A provider's mark, or a dot in its colour where there are no pictures or none of it.

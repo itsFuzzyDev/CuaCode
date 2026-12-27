@@ -33,10 +33,12 @@ pub enum Kind {
     Look,
     /// Working in an app's window.
     Use,
+    /// Starting an app, or bringing it up.
+    Open,
     /// Drawing over an app's window, for the person.
     Show,
     Ask,
-    /// A tool with no wording of its own. Its name is the step's target.
+    /// Any other tool. Its name is the step's target, and `own` has the words for it.
     Other,
 }
 
@@ -233,8 +235,52 @@ pub fn read_call(name: &str, call: &Value) -> (Kind, String) {
         "show" => (Kind::Show, arg("app")),
         "screenshot" | "describe_image" => (Kind::Look, String::new()),
         "ask_user" => (Kind::Ask, String::new()),
-        _ => (Kind::Other, name.into()),
+        "app_open" => (Kind::Open, file_name(&arg("app"), false).trim_end_matches(".app").to_string()),
+        // By its server. The mark keeps one called `memory` apart from the tool.
+        "mcp" if arg("action") == "call" && !arg("server").is_empty() => (Kind::Other, format!("{} (MCP)", arg("server"))),
+        _ => {
+            let doing = format!("{name} {}", arg("action"));
+            (Kind::Other, if own(&doing).is_some() { doing } else { name.into() })
+        }
     }
+}
+
+/// The wording of a tool that is said by what it does, and not by its name: doing it, having
+/// done it, failing to, and having done it `#` times. By the tool, and by its action where it
+/// has some.
+fn own(tool: &str) -> Option<[&'static str; 4]> {
+    Some(match tool {
+        "app_list" => ["Checking your apps", "checked your apps", "check your apps", "checked your apps # times"],
+        "memory list" => ["Looking through memories", "looked through memories", "look through memories", "looked through memories # times"],
+        "memory search" => ["Searching memories", "searched memories", "search memories", "searched memories # times"],
+        "memory load" => ["Reading a memory", "read a memory", "read a memory", "read # memories"],
+        "memory write" => ["Saving a memory", "saved a memory", "save a memory", "saved # memories"],
+        "memory delete" => ["Deleting a memory", "deleted a memory", "delete a memory", "deleted # memories"],
+        "memory session" => ["Reading an earlier chat", "read an earlier chat", "read an earlier chat", "read earlier chats # times"],
+        "memory rename_session" => ["Renaming the chat", "renamed the chat", "rename the chat", "renamed the chat # times"],
+        "history" => ["Reading an earlier part of the chat", "read an earlier part of the chat", "read an earlier part of the chat", "read earlier parts of the chat # times"],
+        "skill" => ["Loading a skill", "loaded a skill", "load a skill", "loaded # skills"],
+        "photos" => ["Looking at pictures", "looked at pictures", "look at pictures", "looked at pictures # times"],
+        "roster init" => ["Checking which agents are running", "checked which agents are running", "check which agents are running", "checked which agents are running # times"],
+        "roster message" => ["Messaging an agent", "messaged an agent", "message an agent", "sent # messages to agents"],
+        "todo plan" => ["Making a plan", "made a plan", "make a plan", "made a plan # times"],
+        "todo list" => ["Checking the plan", "checked the plan", "check the plan", "checked the plan # times"],
+        "todo clear" => ["Clearing the plan", "cleared the plan", "clear the plan", "cleared the plan # times"],
+        "todo add" | "todo start" | "todo done" | "todo drop" | "todo note" => ["Updating the plan", "updated the plan", "update the plan", "updated the plan # times"],
+        "background list" | "background output" => ["Checking what runs in the background", "checked what runs in the background", "check what runs in the background", "checked what runs in the background # times"],
+        "background wait" => ["Waiting for a background job", "waited for a background job", "wait for a background job", "waited for background jobs # times"],
+        "background kill" => ["Stopping a background job", "stopped a background job", "stop a background job", "stopped # background jobs"],
+        "mcp list" => ["Checking the MCP servers", "checked the MCP servers", "check the MCP servers", "checked the MCP servers # times"],
+        "mcp load" => ["Starting an MCP server", "started an MCP server", "start an MCP server", "started # MCP servers"],
+        "mcp stop" => ["Stopping an MCP server", "stopped an MCP server", "stop an MCP server", "stopped # MCP servers"],
+        "wait" => ["Waiting", "waited", "wait", "waited # times"],
+        "click" => ["Clicking", "clicked", "click", "clicked # times"],
+        "scroll" => ["Scrolling", "scrolled", "scroll", "scrolled # times"],
+        "type_text" => ["Typing", "typed", "type", "typed # times"],
+        "key" => ["Pressing a key", "pressed a key", "press a key", "pressed # keys"],
+        "mouse_move" => ["Moving the mouse", "moved the mouse", "move the mouse", "moved the mouse # times"],
+        _ => return None,
+    })
 }
 
 /// The part of a command that says what it does. Models open with where it runs and what
@@ -293,8 +339,12 @@ fn host(url: &str) -> &str {
 ///
 /// The one table. The first column is the pill's, the second the chat's, the third
 /// follows "Could not".
-fn words(kind: Kind) -> (&'static str, &'static str, &'static str) {
+fn words(kind: Kind, target: &str) -> (&'static str, &'static str, &'static str) {
+    if kind == Kind::Other && let Some([doing, did, could, _]) = own(target) {
+        return (doing, did, could);
+    }
     match kind {
+        Kind::Open => ("Opening", "opened", "open"),
         Kind::Think => ("Thinking", "thought", "think"),
         Kind::Read => ("Reading", "read", "read"),
         Kind::Grep => ("Searching for", "searched for", "search for"),
@@ -320,7 +370,11 @@ fn words(kind: Kind) -> (&'static str, &'static str, &'static str) {
 
 /// A run of the same kind, once there are too many to name.
 fn counted(kind: Kind, n: usize, target: &str) -> String {
+    if kind == Kind::Other && let Some([.., many]) = own(target) {
+        return many.replace('#', &n.to_string());
+    }
     match kind {
+        Kind::Open => format!("opened {n} apps"),
         Kind::Read => format!("read {n} files"),
         Kind::Grep => format!("searched {n} times"),
         Kind::Glob => format!("searched for files {n} times"),
@@ -330,7 +384,7 @@ fn counted(kind: Kind, n: usize, target: &str) -> String {
         Kind::Run => format!("ran {n} commands"),
         Kind::Agent => format!("ran {n} agents"),
         Kind::Ask => format!("asked you {n} questions"),
-        _ => format!("{} {} {n} times", words(kind).1, object(kind, target, false)),
+        _ => format!("{} {} {n} times", words(kind, target).1, object(kind, target, false)),
     }
 }
 
@@ -350,11 +404,12 @@ fn object(kind: Kind, target: &str, parent: bool) -> String {
         Kind::Grep | Kind::Web => format!("\"{}\"", cut(target)),
         Kind::Glob | Kind::Agent | Kind::Ask | Kind::Think => String::new(),
         Kind::Look if target.is_empty() => "the screen".into(),
-        Kind::Use if target.is_empty() => "an app".into(),
+        Kind::Other if own(target).is_some() => String::new(),
+        Kind::Use | Kind::Open if target.is_empty() => "an app".into(),
         Kind::Show if target.is_empty() => "on the screen".into(),
         Kind::Show => format!("in {}", cut(target)),
         Kind::List => format!("{}/", file_name(target, parent).trim_end_matches('/')),
-        Kind::Run | Kind::Fetch | Kind::Look | Kind::Use | Kind::Other => cut(target),
+        Kind::Run | Kind::Fetch | Kind::Look | Kind::Use | Kind::Open | Kind::Other => cut(target),
         _ => file_name(target, parent),
     }
 }
@@ -396,10 +451,17 @@ pub fn mostly(steps: &[Step]) -> Kind {
     steps.iter().map(|s| s.kind).filter(|&k| k != Kind::Think).rev().max_by_key(|&k| many(k)).unwrap_or(Kind::Think)
 }
 
-/// The figures that go after a name: `6 files, 2 searches, thought for 3s`.
-pub fn tally(steps: &[Step]) -> String {
-    let mut parts: Vec<(String, String, usize)> = Vec::new();
+/// What goes after a name: `6 files, 2 searches, used Calculator 3 times, thought for 3s`.
+/// What there is no noun for is said as it is without a name.
+pub fn tally(steps: &[Step], room: usize) -> String {
+    struct Part<'a> {
+        one: &'static str,
+        many: &'static str,
+        of: Vec<&'a Step>,
+    }
+    let mut parts: Vec<Part> = Vec::new();
     let mut seen: Vec<(Kind, &str)> = Vec::new();
+    let same_app = |a: &Step, b: &Step| a.target.eq_ignore_ascii_case(&b.target);
     for step in steps {
         if matches!(step.kind, Kind::Read | Kind::List | Kind::Fetch) {
             if seen.contains(&(step.kind, step.target.as_str())) {
@@ -416,24 +478,61 @@ pub fn tally(steps: &[Step]) -> String {
             Kind::List => ("folder", "folders"),
             Kind::Run => ("command", "commands"),
             Kind::Agent => ("agent", "agents"),
-            Kind::Look if step.target.is_empty() => ("look at the screen", "looks at the screen"),
-            Kind::Look => ("look at an app", "looks at an app"),
-            Kind::Use => ("action in an app", "actions in an app"),
-            Kind::Show => ("drawing on the screen", "drawings on the screen"),
             Kind::Ask => ("question", "questions"),
-            _ => (step.target.as_str(), step.target.as_str()),
+            _ => ("", ""),
         };
-        match parts.iter_mut().find(|p| p.0 == one) {
-            Some(part) => part.2 += 1,
-            None => parts.push((one.into(), many.into(), 1)),
+        let alike = |p: &Part| if one.is_empty() { p.of[0].kind == step.kind && (!named_alone(step.kind) || same_app(p.of[0], step)) } else { p.one == one };
+        match parts.iter_mut().find(|p| alike(p)) {
+            Some(part) => part.of.push(step),
+            None => parts.push(Part { one, many, of: vec![step] }),
         }
     }
-    let mut out: Vec<String> = parts.into_iter().map(|(one, many, n)| format!("{n} {}", if n == 1 { one } else { many })).collect();
+    let mut out: Vec<(Kind, String)> = parts
+        .iter()
+        .map(|p| {
+            let said = match p.of.len() {
+                _ if p.one.is_empty() => group(&p.of, steps),
+                1 => format!("1 {}", p.one),
+                n => format!("{n} {}", p.many),
+            };
+            (p.of[0].kind, said)
+        })
+        .collect();
     let thoughts: Vec<&Step> = steps.iter().filter(|s| s.kind == Kind::Think && s.secs.is_some()).collect();
     if !thoughts.is_empty() {
-        out.push(group(&thoughts, steps));
+        out.push((Kind::Think, group(&thoughts, steps)));
     }
-    out.join(", ")
+    fit(out, room)
+}
+
+/// The parts of a line, as many as there is room for. Some of them are left out where it is
+/// not enough, and never half of a word: the time that was thought goes first, then the looks
+/// at an app that was used, then the lookups, then the opening of it, then the rest from the end.
+fn fit(mut parts: Vec<(Kind, String)>, room: usize) -> String {
+    loop {
+        let line = joined(&parts);
+        if parts.len() < 2 || line.chars().count() <= room {
+            return line;
+        }
+        let last = |kind: Kind| parts.iter().rposition(|(k, _)| *k == kind);
+        let used = |kind: Kind| last(kind).filter(|_| last(Kind::Use).is_some());
+        parts.remove(last(Kind::Think).or(used(Kind::Look)).or(last(Kind::Other)).or(used(Kind::Open)).unwrap_or(parts.len() - 1));
+    }
+}
+
+/// An app that was opened and then used is named once: `opened Calculator, used it 3 times`.
+fn joined(parts: &[(Kind, String)]) -> String {
+    let mut out = String::new();
+    for (n, (kind, said)) in parts.iter().enumerate() {
+        let opened = n.checked_sub(1).map(|n| &parts[n]).filter(|(k, _)| (*k, *kind) == (Kind::Open, Kind::Use)).and_then(|(_, before)| before.strip_prefix("opened "));
+        let rest = opened.and_then(|app| said.strip_prefix("used ")?.strip_prefix(app)).filter(|rest| rest.is_empty() || rest.starts_with(' '));
+        out.push_str(if n > 0 { ", " } else { "" });
+        match rest {
+            Some(rest) => out.push_str(&format!("used it{rest}")),
+            None => out.push_str(said),
+        }
+    }
+    out
 }
 
 /// What kind of thing is running.
@@ -449,13 +548,13 @@ pub fn now(log: &Transcript) -> Option<String> {
     let Row::Tool { name, call, .. } = &log.rows[row] else { return None };
     let (kind, target) = read_call(name, call);
     let title = step_name(log, row).filter(|_| kind == Kind::Run);
-    let said = title.unwrap_or_else(|| phrase(words(kind).0, &object(kind, &target, false)));
+    let said = title.unwrap_or_else(|| phrase(words(kind, &target).0, &object(kind, &target, false)));
     Some(if of > 1 { format!("{said} ({n} of {of})") } else { said })
 }
 
 /// What is going on between two calls, while there is a window being worked in.
 pub fn using(app: &str) -> String {
-    phrase(words(Kind::Use).0, &object(Kind::Use, app, false))
+    phrase(words(Kind::Use, app).0, &object(Kind::Use, app, false))
 }
 
 /// What the worker called the step this call is in. The name is on the thought before it.
@@ -466,7 +565,7 @@ fn step_name(log: &Transcript, row: usize) -> Option<String> {
 
 /// The one line a stretch of work is. Kinds come in the order they were first used,
 /// and one or two of a kind are named where three are counted.
-pub fn summary(steps: &[Step]) -> String {
+pub fn summary(steps: &[Step], room: usize) -> String {
     // The same tool or app, for a kind that is only a name, is the thing being counted.
     let same = |a: &Step, b: &Step| a.kind == b.kind && (!named_alone(a.kind) || a.target == b.target);
     let mut groups: Vec<Vec<&Step>> = Vec::new();
@@ -476,8 +575,7 @@ pub fn summary(steps: &[Step]) -> String {
             None => groups.push(vec![step]),
         }
     }
-    let parts: Vec<String> = groups.iter().map(|g| group(g, steps)).collect();
-    capital(&parts.join(", "))
+    capital(&fit(groups.iter().map(|g| (g[0].kind, group(g, steps))).collect(), room))
 }
 
 /// Whether a line counts it by what it was done with, and not together with the rest of its kind.
@@ -497,7 +595,7 @@ fn group(group: &[&Step], all: &[Step]) -> String {
     // times is running three.
     let mut distinct: Vec<&Step> = Vec::new();
     for step in group {
-        let again = matches!(kind, Kind::Read | Kind::List | Kind::Fetch)
+        let again = matches!(kind, Kind::Read | Kind::List | Kind::Fetch | Kind::Open)
             && distinct.iter().any(|d| d.target == step.target);
         if !again {
             distinct.push(step);
@@ -509,7 +607,7 @@ fn group(group: &[&Step], all: &[Step]) -> String {
     }
     let named: Vec<String> = distinct
         .iter()
-        .map(|s| phrase(words(kind).1, &object(kind, &s.target, shared(s, all))))
+        .map(|s| phrase(words(kind, &s.target).1, &object(kind, &s.target, shared(s, all))))
         .collect();
     named.join(", ")
 }
@@ -520,14 +618,59 @@ fn shared(step: &Step, all: &[Step]) -> bool {
     all.iter().any(|other| other.target != step.target && file_name(&other.target, false) == name)
 }
 
+/// What was done in an app: `clicked 11 times, pressed return`. One thing is named and more of
+/// a kind are counted: which they were is in the call, a click away. From the helper's own
+/// words, where a place is a number of pixels, which says nothing to a person. What it only
+/// waited for is left out, unless that is all there was.
+fn hands(did: &[String]) -> Option<String> {
+    let mut all: Vec<(&str, String)> = Vec::new();
+    for said in did {
+        let (verb, what) = said.split_once(' ').unwrap_or((said, ""));
+        all.push(match verb {
+            "clicked" if what.starts_with("at ") => ("clicked", "a spot".into()),
+            "scrolled" if !what.starts_with("to ") => {
+                let mut by = what.split(',').map(|n| n.trim().parse::<i64>().unwrap_or(0));
+                let (right, down) = (by.next().unwrap_or(0), by.next().unwrap_or(0));
+                let way = if down.abs() >= right.abs() { if down < 0 { "up" } else { "down" } } else if right < 0 { "left" } else { "right" };
+                ("scrolled", way.into())
+            }
+            // Whether the app confirmed it is for the model.
+            "typed" => ("typed", what.split(',').next().unwrap_or(what).into()),
+            "clicked" | "scrolled" | "pressed" | "chose" | "dragged" => (verb, what.into()),
+            _ => continue,
+        });
+    }
+    if all.is_empty() {
+        return did.iter().rev().find_map(|said| said.strip_prefix("saw ")).map(|words| format!("waited for {words}")).or((!did.is_empty()).then(|| "waited".into()));
+    }
+    let mut kinds: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (verb, what) in &all {
+        match kinds.iter_mut().find(|(v, _)| v == verb) {
+            Some((_, of)) => of.push(what),
+            None => kinds.push((verb, vec![what])),
+        }
+    }
+    let said = |(verb, of): &(&str, Vec<&str>)| match (of.len(), *verb) {
+        (1, _) => phrase(verb, of[0]),
+        (n, "pressed") => format!("pressed {n} keys"),
+        (n, "chose") => format!("chose {n} menu items"),
+        (n, _) => format!("{verb} {n} times"),
+    };
+    Some(kinds.iter().map(said).collect::<Vec<_>>().join(", "))
+}
+
 /// One step of an opened line, and how much came back.
 pub fn detail(step: &Step, log: &Transcript) -> (String, Option<String>) {
     let said = match step.kind {
         Kind::Think => thought(step.secs),
         Kind::Glob => format!("searched for \"{}\"", step.target),
         Kind::Run => format!("ran {}", step.target),
-        Kind::Read | Kind::List => phrase(words(step.kind).1, &tidy(&step.target)),
-        kind => phrase(words(kind).1, &object(kind, &step.target, false)),
+        Kind::Read | Kind::List => phrase(words(step.kind, &step.target).1, &tidy(&step.target)),
+        kind => {
+            let app = object(kind, &step.target, false);
+            let did = log.fact(step.row).filter(|_| kind == Kind::Use).and_then(|f| hands(&f.did));
+            did.map_or_else(|| phrase(words(kind, &step.target).1, &app), |did| format!("{did} in {app}"))
+        }
     };
     let found = log.fact(step.row).and_then(|f| f.found).map(|(n, what)| count(n, what));
     (capital(&said), found)
@@ -546,13 +689,13 @@ fn tidy(path: &str) -> String {
 pub fn edits_line(steps: &[Step], log: &Transcript) -> Vec<(String, Tone)> {
     // Nothing when one of them was not counted, which the rest would then be passed off as.
     let sum = |of: fn(&Fact) -> Option<usize>| steps.iter().map(|s| log.fact(s.row).and_then(of)).sum();
-    let all = Fact { outcome: Outcome::Ok, created: false, unchanged: false, added: sum(|f| f.added), removed: sum(|f| f.removed), found: None };
+    let all = Fact { outcome: Outcome::Ok, created: false, unchanged: false, added: sum(|f| f.added), removed: sum(|f| f.removed), found: None, did: Vec::new() };
     call_line(&steps[0], Some(&all))
 }
 
 /// A call that has a line to itself, in pieces.
 pub fn call_line(step: &Step, fact: Option<&Fact>) -> Vec<(String, Tone)> {
-    let (_, past, could) = words(step.kind);
+    let (_, past, could) = words(step.kind, &step.target);
     let it = object(step.kind, &step.target, false);
     let ok = Outcome::Ok;
     let one = |text: String, tone| vec![(capital(&text), tone)];
@@ -588,7 +731,7 @@ fn bare(step: &Step, it: &str) -> String {
     match step.kind {
         Kind::Run => it.to_string(),
         kind => {
-            let doing = phrase(words(kind).0, it);
+            let doing = phrase(words(kind, &step.target).0, it);
             doing[..1].to_lowercase() + &doing[1..]
         }
     }
@@ -779,7 +922,7 @@ mod tests {
             let mut out: Vec<String> = turn.user.iter().map(|&row| text(row)).collect();
             out.extend(turn.blocks.iter().map(|b| match b {
                 Block::Text(row) | Block::Said(row) | Block::Other(row) => text(*row),
-                Block::Steps(steps) => summary(steps),
+                Block::Steps(steps) => summary(steps, usize::MAX),
                 Block::Edits(steps) => edits_line(steps, &self.0).into_iter().map(|(t, _)| t).collect(),
                 Block::Call(step) => {
                     call_line(step, self.0.fact(step.row)).into_iter().map(|(t, _)| t).collect()
@@ -837,6 +980,64 @@ mod tests {
     }
 
     #[test]
+    fn no_tool_is_said_by_the_name_it_has_in_the_code() {
+        let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools");
+        let mut seen = 0;
+        for dir in std::fs::read_dir(tools).unwrap().flatten() {
+            let Ok(schema) = std::fs::read_to_string(dir.path().join("InputSchema.json")) else { continue };
+            let schema: Value = serde_json::from_str(&schema).unwrap();
+            let name = dir.file_name().into_string().unwrap();
+            let actions = schema["properties"]["action"]["enum"].as_array().cloned().unwrap_or(vec![Value::Null]);
+            for action in actions {
+                let (kind, target) = read_call(&name, &json!({ "action": action, "server": "x" }));
+                assert!(kind != Kind::Other || own(&target).is_some() || target == "x (MCP)", "{name} {action} has no words in `own`");
+                seen += 1;
+            }
+        }
+        assert!(seen > 40, "{seen}");
+    }
+
+    #[test]
+    fn a_name_is_followed_by_what_was_done_in_words() {
+        let mut c = Chat::new();
+        let ok = || json!({"result": {"ok": true}});
+        c.say("go").did("memory", json!({"action": "load", "name": "a"}), ok()).did("app_list", json!({}), ok());
+        c.calls(&[("app_open", json!({"app": "/Applications/Calculator.app"}))]);
+        assert_eq!(now(&c.0).as_deref(), Some("Opening Calculator"));
+        c.back("app_open", ok()).did("app_open", json!({"app": "Calculator"}), ok()).did("memory", json!({"action": "load", "name": "b"}), ok());
+        c.did("mcp", json!({"action": "call", "server": "memory", "tool": "x"}), ok()).read("/p/a.sh").end("done");
+        assert_eq!(c.lines(), [["> go", "Read 2 memories, checked your apps, opened Calculator, used memory (MCP), read a.sh"]]);
+        let steps = turns(&c.0).remove(0).blocks.into_iter().find_map(|b| if let Block::Steps(steps) = b { Some(steps) } else { None }).unwrap();
+        assert_eq!(tally(&steps, 200), "read 2 memories, checked your apps, opened Calculator, used memory (MCP), 1 file");
+    }
+
+    #[test]
+    fn work_in_an_app_says_what_was_done_and_the_line_over_it_fits() {
+        let said = |did: &[&str]| hands(&did.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+        assert_eq!(said(&["clicked \"AC\"", "clicked \"5\"", "pressed return", "clicked \"5\"", "waited"]).as_deref(), Some("clicked 3 times, pressed return"));
+        assert_eq!(said(&["clicked at 365,70", "typed 23 characters, which the app does not confirm", "scrolled 0,-620"]).as_deref(), Some("clicked a spot, typed 23 characters, scrolled up"));
+        assert_eq!(said(&["clicked \"Send\"", "pressed cmd+a", "pressed return"]).as_deref(), Some("clicked \"Send\", pressed 2 keys"));
+        assert_eq!(said(&["saw \"Inbox\""]).as_deref(), Some("waited for \"Inbox\""));
+        assert_eq!(said(&[]), None);
+
+        let mut c = Chat::new();
+        let ok = || json!({"result": {"ok": true}});
+        c.say("go").did("app_list", json!({}), ok()).did("app_open", json!({"app": "Calculator"}), ok());
+        c.did("act", json!({"app": "Calculator"}), json!({"result": {"app": "Calculator", "did": ["clicked \"5\"", "clicked \"=\""]}}));
+        c.did("act", json!({"app": "calculator"}), ok()).read("/p/a.sh").end("done");
+        let mut steps = turns(&c.0).remove(0).blocks.into_iter().find_map(|b| if let Block::Steps(steps) = b { Some(steps) } else { None }).unwrap();
+        assert_eq!(detail(&steps[2], &c.0).0, "Clicked 2 times in Calculator");
+        assert_eq!(detail(&steps[3], &c.0).0, "Used calculator");
+        steps.push(Step { row: 0, kind: Kind::Think, target: String::new(), secs: Some(2.0) });
+        assert_eq!(tally(&steps, 200), "checked your apps, opened Calculator, used it 2 times, 1 file, thought for 2s");
+        assert_eq!(tally(&steps, 70), "checked your apps, opened Calculator, used it 2 times, 1 file");
+        assert_eq!(tally(&steps, 50), "opened Calculator, used it 2 times, 1 file");
+        assert_eq!(tally(&steps, 35), "used Calculator 2 times, 1 file");
+        assert_eq!(tally(&steps, 30), "used Calculator 2 times");
+        assert_eq!(summary(&steps, 60), "Opened Calculator, used it, used calculator, read a.sh");
+    }
+
+    #[test]
     fn a_change_and_a_failure_keep_their_place_in_the_order() {
         let mut c = Chat::new();
         c.say("go").read("/p/a.sh");
@@ -857,7 +1058,7 @@ mod tests {
         let step = |kind, target: &str| Step { row: 0, kind, target: target.into(), secs: (kind == Kind::Think).then_some(2.0) };
         let mut steps = vec![step(Kind::Think, "Reading the router"), step(Kind::Read, "a.rs"), step(Kind::Read, "a.rs"), step(Kind::Think, "Running the suite"), step(Kind::Run, "x"), step(Kind::Run, "y")];
         assert_eq!((name(&steps), mostly(&steps)), (Some("Running the suite"), Kind::Read));
-        assert_eq!(tally(&steps), "1 file, 2 commands, thought for 4s");
+        assert_eq!(tally(&steps, 200), "1 file, 2 commands, thought for 4s");
         // A thought nothing came of here names what came after, not this.
         steps.push(step(Kind::Think, "Patching the router"));
         assert_eq!(name(&steps), Some("Running the suite"));
@@ -936,7 +1137,7 @@ mod tests {
         let mut c = Chat::new();
         c.did("file", json!({"action": "mkdir", "path": "/p/x"}), json!({"result": {"created": "/p/x"}}));
         c.did("background", json!({"action": "output"}), json!({"result": {"job": "bg_1", "state": "running"}}));
-        assert_eq!(c.lines(), [["Made the folder x", "Used background"]]);
+        assert_eq!(c.lines(), [["Made the folder x", "Checked what runs in the background"]]);
     }
 
     #[test]

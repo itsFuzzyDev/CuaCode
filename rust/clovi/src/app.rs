@@ -88,6 +88,8 @@ pub enum Hit {
     /// A mark of the rail, by its place in it.
     Rail(usize),
     Newest,
+    /// What puts the marked words in the message, to be answered.
+    Reply,
     /// The warning that the provider has let go of the chat. A press writes `/compact`.
     Cache,
     /// The window being watched, or what the pill says about it.
@@ -143,7 +145,7 @@ pub struct App {
     pub pending: Option<Ask>,
     since_key: Instant,
     /// The key that answered the last question, and when the one that is open came up.
-    answered: Option<Instant>,
+    pub answered: Option<Instant>,
     asked: Instant,
     /// Bytes for the terminal itself, written between two frames.
     pub mark: Vec<String>,
@@ -182,6 +184,8 @@ pub struct App {
     /// What the screen last said about the cache, and since when a light goes over that.
     cached: Option<Cache>,
     lit: Option<Instant>,
+    /// How often the message names computer use, and when it last became more.
+    pub named: (usize, Option<Instant>),
     /// When somebody last did anything here, the pointer too.
     here: Instant,
     /// The message that `/compact` was put in place of, until that is gone.
@@ -213,7 +217,7 @@ pub struct App {
     pub draft_width: usize,
 
     commands: Value,
-    skills: Option<Vec<Item>>,
+    pub skills: Option<Vec<Item>>,
     files: Option<Vec<Item>>,
     /// The last chats, for the empty screen.
     pub recents: Vec<Item>,
@@ -251,6 +255,8 @@ pub struct App {
     panel_rx: Option<Receiver<Vec<String>>>,
     /// Which model does each side job, as the worker last said.
     helpers: Value,
+    /// When a chat is compacted by itself, as the worker last said. None where it does not say.
+    compaction: Value,
     /// The apps it can use for longer than one chat. None where the worker has no such list.
     apps: Value,
     /// The id and the name of the one that was taken back, until the worker says it is gone.
@@ -279,10 +285,13 @@ fn jobs_busy(data: &Value) -> bool {
 /// Whether this says that there is no list of apps: from an older worker, or from one that is
 /// not on a Mac. One app that could not be taken back is an error like any other.
 fn no_apps(ev: &Event) -> bool {
+    ev.env.kind == "status" && ev.state() == "error" && ev.env.data["action"] == "app.list" || unknown(ev, &["app.list", "app.forget"])
+}
+
+/// Whether it is a worker saying that it has never heard of one of these.
+fn unknown(ev: &Event, actions: &[&str]) -> bool {
     let why = ev.payload.error.as_deref().unwrap_or("");
-    ev.env.kind == "status"
-        && ev.state() == "error"
-        && (ev.env.data["action"] == "app.list" || ["app.list", "app.forget"].iter().any(|action| why == format!("unknown action: '{action}'")))
+    ev.env.kind == "status" && ev.state() == "error" && actions.iter().any(|action| why == format!("unknown action: '{action}'"))
 }
 
 impl App {
@@ -327,6 +336,7 @@ impl App {
             boxed: false,
             cached: None,
             lit: None,
+            named: (0, None),
             here: now,
             aside: None,
             pictures: Pictures::default(),
@@ -372,6 +382,7 @@ impl App {
             back_to: None,
             panel_rx: None,
             helpers: Value::Null,
+            compaction: Value::Null,
             apps: Value::Null,
             forgot: None,
             took: None,
@@ -566,7 +577,9 @@ impl App {
             Some(Kind::Config) => self.settings(),
             Some(Kind::Setup) => menu::setup(self.snap()),
             Some(Kind::Helpers) => menu::helpers(&self.helpers),
-            Some(Kind::Computer) => menu::computer(&self.apps, self.recent.preview),
+            Some(Kind::Compaction) => menu::compaction(&self.compaction),
+            Some(Kind::Computer) => menu::computer(&self.apps, self.recent.preview, self.pointing()),
+            Some(Kind::Voice) => menu::dictation(self.voice_said(), &self.recent.dictation),
             Some(Kind::Apps) => menu::apps(&self.apps),
             Some(Kind::Clock) => self.recent.ways(),
             Some(Kind::Notify) => menu::notify(&self.recent.notify, self.test_in()),
@@ -631,6 +644,14 @@ impl App {
         }
         if ev.env.kind == "helpers" {
             self.helpers = ev.env.data.clone();
+            return;
+        }
+        if ev.env.kind == "compaction" {
+            self.compaction = ev.env.data.clone();
+            return;
+        }
+        if unknown(&ev, &["compact.list"]) {
+            self.compaction = Value::Null;
             return;
         }
         if ev.env.kind == "status" && ev.state() == "apps" {
@@ -851,6 +872,10 @@ impl App {
         if here {
             self.notices.back(&self.recent.notify);
             self.voice.iter_mut().for_each(Voice::claim);
+            // They can come from System Settings, where they allowed what a row here says is missing.
+            if self.menu.as_ref().is_some_and(|m| matches!(m.kind, Kind::Config | Kind::Computer)) && !self.apps.is_null() && self.sess.is_some() && self.host.is_none() {
+                self.act("app.list", json!({}));
+            }
         } else {
             self.notices.left();
         }
@@ -924,7 +949,7 @@ impl App {
     fn turn_voice(&mut self) {
         if self.voice.take().is_some() {
             self.keep_voice(false);
-            self.flash("Voice is off");
+            self.flash("Dictation is off");
         } else if let Some(why) = self.mute() {
             self.say(why);
         } else {
@@ -936,6 +961,25 @@ impl App {
         if let Err(why) = self.recent.talk(on) {
             self.say(format!("This is not kept for the next time: {why}."));
         }
+    }
+
+    /// Whether a chat here could be talked to, also in the moment before there is one.
+    fn has_voice(&self) -> bool {
+        cfg!(target_os = "macos") && self.host.is_none()
+    }
+
+    /// Whether it is on, for the settings.
+    fn voice_said(&self) -> &'static str {
+        match &self.voice {
+            Some(voice) if voice.ready => "on",
+            Some(_) => "starting",
+            None => "off",
+        }
+    }
+
+    /// Whether what the mouse is on goes along, where somebody can talk to this chat at all.
+    fn pointing(&self) -> Option<bool> {
+        self.has_voice().then_some(self.recent.dictation.point)
     }
 
     /// Whether somebody is talking now.
@@ -958,11 +1002,14 @@ impl App {
         let heard = self.voice.as_mut().map(Voice::hear).unwrap_or_default();
         let drew = !heard.is_empty();
         for one in heard {
+            if one == Heard::Ready {
+                self.voice.iter().for_each(|v| v.set(self.recent.dictation));
+            }
             match one {
                 // Kept only once it has worked, or every start would say why it does not.
                 Heard::Ready if self.voice.as_ref().is_some_and(|v| v.asked) => {
                     self.keep_voice(true);
-                    self.log.note("Voice is on. Hold the right option key, talk, and let go.", Mood::Good);
+                    self.log.note(self.recent.dictation.how(), Mood::Good);
                 }
                 Heard::Said(said, send) => self.said(&said, send),
                 Heard::Broke(why) => {
@@ -978,8 +1025,11 @@ impl App {
                     let open = self.prompt.as_ref().map(|ask| ask.id.clone());
                     self.voice.iter_mut().for_each(|v| v.about.clone_from(&open));
                 }
-                Heard::Ready | Heard::Words(_) | Heard::Dropped => {}
+                Heard::Ready | Heard::Words(_) | Heard::Dropped | Heard::Pointed(_) => {}
             }
+        }
+        if drew && self.menu.as_ref().is_some_and(|m| matches!(m.kind, Kind::Voice | Kind::Config)) {
+            self.relist();
         }
         if self.voice.as_ref().is_some_and(|v| v.ready) {
             let folder = self.folder();
@@ -1004,7 +1054,8 @@ impl App {
             (Do::Stop, _) => return self.stop(),
             (Do::Send, _) => {
                 self.draft.set(&voice::plain(said));
-                return self.send_as(true);
+                let pointed = self.voice.as_mut().and_then(|v| v.pointed.take());
+                return self.send_as(true, pointed);
             }
             (Do::Leave, _) => {}
             _ => {
@@ -1043,6 +1094,26 @@ impl App {
             || self.greeting()
             || self.calling().is_some()
             || self.warning().is_some()
+            // A screen nobody is at stays still.
+            || self.named.1.is_some() && self.here.elapsed() < AWAY
+    }
+
+    /// Whether there is a skill called this, as far as the worker has said. It is asked once
+    /// somebody types a `$`.
+    pub fn is_skill(&self, name: &str) -> bool {
+        self.skills.iter().flatten().any(|item| item.value == name)
+    }
+
+    /// How long ago the words "computer use" were written, for as long as they are in the message.
+    pub fn naming(&mut self) -> Option<Duration> {
+        let names = self.draft.names();
+        if names > self.named.0 {
+            self.named.1 = Some(Instant::now());
+        } else if names == 0 {
+            self.named.1 = None;
+        }
+        self.named.0 = names;
+        self.named.1.map(|at| at.elapsed())
     }
 
     /// How long the light over the warning about the cache has been going, while it is. It
@@ -1098,11 +1169,11 @@ impl App {
     // ---- sending
 
     fn send(&mut self) {
-        self.send_as(false);
+        self.send_as(false, None);
     }
 
-    /// Send the message, with whether it was spoken.
-    fn send_as(&mut self, voice: bool) {
+    /// Send the message, with whether it was spoken and what the mouse was on meanwhile.
+    fn send_as(&mut self, voice: bool, pointed: Option<Value>) {
         if self.draft.is_empty() || self.draft.plain().is_some_and(|t| t.trim().is_empty()) {
             return;
         }
@@ -1129,7 +1200,7 @@ impl App {
         self.log.send_as(&sent.text, sent.images.iter().map(Shown::from).collect(), voice);
         self.follow();
         let Some(sess) = &mut self.sess else { return };
-        if let Err(e) = sess.chat_as(&sent.text, &sent.images, voice) {
+        if let Err(e) = sess.chat_as(&sent.text, &sent.images, voice, pointed) {
             self.draft.take_back();
             self.log.unsent();
             self.say(e);
@@ -1220,7 +1291,9 @@ impl App {
             Kind::Config => Some(self.settings()),
             Kind::Setup => Some(menu::setup(snap)),
             Kind::Helpers => Some(menu::helpers(&self.helpers)),
-            Kind::Computer => Some(menu::computer(&self.apps, self.recent.preview)),
+            Kind::Compaction => Some(menu::compaction(&self.compaction)),
+            Kind::Computer => Some(menu::computer(&self.apps, self.recent.preview, self.pointing())),
+            Kind::Voice => Some(menu::dictation(self.voice_said(), &self.recent.dictation)),
             Kind::Apps => Some(menu::apps(&self.apps)),
             Kind::Clock => Some(self.recent.ways()),
             Kind::Notify => Some(menu::notify(&self.recent.notify, self.test_in())),
@@ -1233,7 +1306,7 @@ impl App {
             menu.fill(items, &self.recent);
         }
         self.menu = Some(menu);
-        self.back = matches!(kind, Kind::Helpers | Kind::Setup | Kind::Computer).then_some(Kind::Config);
+        self.back = matches!(kind, Kind::Helpers | Kind::Setup | Kind::Computer | Kind::Compaction).then_some(Kind::Config);
         self.ask_rows();
         if kind == Kind::Config {
             self.act("helper.list", json!({}));
@@ -1242,6 +1315,10 @@ impl App {
         // another computer: nobody is asked about an app there, and each command holds the screen.
         if matches!(kind, Kind::Config | Kind::Computer | Kind::Apps) && self.sess.is_some() && self.host.is_none() {
             self.act("app.list", json!({}));
+        }
+        // What it comes to is another number with another model.
+        if matches!(kind, Kind::Config | Kind::Compaction) && self.sess.is_some() && self.host.is_none() {
+            self.act("compact.list", json!({}));
         }
     }
 
@@ -1258,7 +1335,7 @@ impl App {
             _ => String::new(),
         };
         let does = if matches!(self.update, Some(Step::Offered(_))) { "update" } else { "doctor" };
-        menu::config(self.snap(), &self.place_name(), &self.helpers, &self.apps, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy })
+        menu::config(self.snap(), &self.place_name(), &self.helpers, &self.compaction, &self.apps, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy, voice: self.has_voice().then(|| self.voice_said()) })
     }
 
     /// Choose who does one of the side jobs: a provider, then one of its models.
@@ -1266,6 +1343,15 @@ impl App {
         self.pick(Kind::Providers);
         self.menu.iter_mut().for_each(|m| m.role = Some(role));
         self.back = Some(Kind::Helpers);
+    }
+
+    /// Choose a size for one part of compaction.
+    fn pick_size(&mut self, part: &'static menu::Part) {
+        let mut sizes = Menu::new(Kind::Size, None);
+        sizes.part = Some(part);
+        sizes.fill(part.choices(&self.compaction), &self.recent);
+        self.menu = Some(sizes);
+        self.back = Some(Kind::Compaction);
     }
 
     /// Close the open list. One that was opened from another goes back to that.
@@ -1277,6 +1363,8 @@ impl App {
             // On the row it was opened from.
             let value = match (menu.role, menu.kind) {
                 (Some(role), _) => role.key,
+                (_, Kind::Size) => menu.part.map_or("", |part| part.key),
+                (_, Kind::Compaction) => "compaction",
                 (_, Kind::Models) => "model",
                 (_, Kind::Efforts) => "effort",
                 (_, Kind::Permissions) => "permissions",
@@ -1284,6 +1372,7 @@ impl App {
                 (_, Kind::Helpers) => "helpers",
                 (_, Kind::Setup) => "setup",
                 (_, Kind::Computer) => "computer",
+                (_, Kind::Voice) => "dictation",
                 (_, Kind::Apps) => "apps",
                 (_, Kind::Clock) => "clock",
                 (_, Kind::Notify) => "notify",
@@ -1329,7 +1418,7 @@ impl App {
             // The provider being chosen from, or with no name the one in use.
             Kind::Models => ("model.list", if menu.provider.is_empty() { json!({}) } else { json!({ "name": menu.provider }) }),
             Kind::Sessions => ("session.list", json!({})),
-            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Computer | Kind::Apps | Kind::Clock | Kind::Notify => return,
+            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
         };
         self.act(action, fields);
     }
@@ -1446,9 +1535,18 @@ impl App {
             self.close_menu();
             return;
         }
+        if let Some(part) = self.menu.as_ref().and_then(|m| m.part) {
+            self.act("compact.set", json!({ "key": part.key, "value": value }));
+            self.close_menu();
+            return;
+        }
         if kind == Kind::Apps {
             if self.took.replace(Instant::now()).is_some_and(|at| at.elapsed() < TWICE) {
                 return;
+            }
+            if value == menu::BYPASS {
+                let to = if self.apps["bypass"] == "ask" { "all" } else { "ask" };
+                return self.act("app.bypass", json!({ "apps": to }));
             }
             // The list stays, and the row goes once the worker has done it.
             let name = menu.chosen().map(|item| item.label.clone()).unwrap_or_default();
@@ -1462,8 +1560,30 @@ impl App {
             }
             return self.relist();
         }
+        if kind == Kind::Voice || kind == Kind::Computer && value == voice::POINT {
+            // The list stays, for the other things in it.
+            if value == "voice" {
+                // Held down, enter is one.
+                if self.took.replace(Instant::now()).is_none_or(|at| at.elapsed() >= TWICE) {
+                    self.turn_voice();
+                }
+                return self.relist();
+            }
+            if let Err(why) = self.recent.dictate(&value) {
+                self.say(format!("This is not kept for the next time: {why}."));
+            }
+            self.voice.iter().for_each(|v| v.set(self.recent.dictation));
+            return self.relist();
+        }
         if kind == Kind::Computer && value != "apps" {
             // The list stays, and says what is so once the worker has done it.
+            if value == menu::USE {
+                // Held down, enter is one.
+                if self.took.replace(Instant::now()).is_some_and(|at| at.elapsed() < TWICE) {
+                    return;
+                }
+                return self.act("app.use", json!({ "on": self.apps["use"]["on"] != true }));
+            }
             if value != menu::PREVIEW {
                 return self.act("app.look", json!({ "key": value }));
             }
@@ -1491,7 +1611,7 @@ impl App {
             return;
         }
         self.recent.used(kind, &value);
-        if matches!(kind, Kind::Helpers | Kind::Setup | Kind::Computer) {
+        if matches!(kind, Kind::Helpers | Kind::Setup | Kind::Computer | Kind::Compaction) {
             self.menu = None;
         } else if self.back.is_some() {
             self.close_menu();
@@ -1525,7 +1645,7 @@ impl App {
                 self.draft.finish_word(from, Fill::Chip(chip));
             }
             Kind::Dirs => self.act("session.cwd", json!({ "path": value })),
-            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Apps | Kind::Clock | Kind::Notify => {}
+            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => {}
             Kind::Computer => {
                 self.took = Some(Instant::now());
                 self.pick(Kind::Apps);
@@ -1539,7 +1659,9 @@ impl App {
                 match value.as_str() {
                     "setup" => self.pick(Kind::Setup),
                     "helpers" => self.pick(Kind::Helpers),
+                    "compaction" => self.pick(Kind::Compaction),
                     "computer" => self.pick(Kind::Computer),
+                    "dictation" => self.pick(Kind::Voice),
                     "clock" => self.pick(Kind::Clock),
                     "notify" => self.pick(Kind::Notify),
                     _ => self.command(&value, ""),
@@ -1547,6 +1669,7 @@ impl App {
                 self.back = self.menu.as_ref().map(|_| Kind::Config);
             }
             Kind::Helpers => menu::Role::of(&value).into_iter().for_each(|role| self.pick_helper(role)),
+            Kind::Compaction => menu::Part::of(&value).into_iter().for_each(|part| self.pick_size(part)),
             Kind::Sessions => {
                 if value != self.snap().session_id && self.idle() {
                     self.act("session.load", json!({ "id": value }));
@@ -1675,6 +1798,11 @@ impl App {
         let action = if gr { None } else { self.keys.action(k.code, k.modifiers) };
         // What is marked goes before leaving, as it does wherever ctrl+c copies.
         let copies = k.code == KeyCode::Char('c') && k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
+        // Esc lets go of what is marked first, and stops nothing.
+        if k.code == KeyCode::Esc && self.select.is_some() && self.held.is_some() {
+            (self.select, self.held) = (None, None);
+            return;
+        }
         if let Some(text) = self.held.take().filter(|_| copies && !gr) {
             self.select = None;
             self.mark.extend(copy::copy(&text));
@@ -1731,13 +1859,13 @@ impl App {
         let Some(ask) = self.prompt.take() else { return };
         self.answered = Some(self.since_key);
         self.notices.answered(&ask.id);
-        if let Some(Err(e)) = self.sess.as_mut().map(|s| s.reply(&ask.id, "permission", body)) {
-            self.say(e);
-        }
         // The question goes with its panel, so what was said is written down. A command
         // that was allowed has a line of its own coming.
         if ask.is_question() {
-            self.log.note(format!("{} {}", ask.question, ask.answer()).trim(), Mood::Info);
+            self.log.asked(&ask.question, &body);
+        }
+        if let Some(Err(e)) = self.sess.as_mut().map(|s| s.reply(&ask.id, "permission", body)) {
+            self.say(e);
         }
     }
 
@@ -2019,23 +2147,29 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.since_key = Instant::now();
                 self.pressed = Some(at);
-                if self.held.take().is_some() {
-                    self.select = None;
+                if self.held.is_some() && self.hit(at) != Some(Hit::Reply) {
+                    (self.select, self.held) = (None, None);
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => self.drag(at),
             MouseEventKind::Up(MouseButton::Left) => {
                 let pressed = self.pressed.take();
-                if let Some(select) = self.select.take() {
+                // Words are only still marked here when the press was on what answers them.
+                if self.held.is_some() {
+                    if self.hit(at) == Some(Hit::Reply) {
+                        self.reply();
+                    }
+                } else if let Some(select) = self.select.take() {
                     let text = select.text(&self.chat.lines);
                     if text.is_empty() {
                         // Nothing but air.
-                    } else if self.recent.copy {
-                        self.mark.extend(copy::copy(&text));
-                        self.flash("Copied");
                     } else {
+                        if self.recent.copy {
+                            self.mark.extend(copy::copy(&text));
+                        }
+                        self.flash(if self.recent.copy { "Copied" } else { "ctrl+c to copy" });
+                        // It stays marked, for the button that answers it.
                         (self.select, self.held) = (Some(select), Some(text));
-                        self.flash("ctrl+c to copy");
                     }
                 } else if pressed == Some(at) && self.pictures.press(at, &self.log, &self.attached()) {
                     // It has been dealt with.
@@ -2075,6 +2209,15 @@ impl App {
         }
     }
 
+    /// Put the marked words in the message, where what is written next is about them.
+    fn reply(&mut self) {
+        self.select = None;
+        let Some(text) = self.held.take() else { return };
+        self.back = None;
+        self.close_menu();
+        self.draft.chip(Chip::Quote(text));
+    }
+
     /// Whether text is being selected right now, and not only marked.
     pub fn selecting(&self) -> bool {
         self.select.is_some() && self.held.is_none()
@@ -2084,7 +2227,7 @@ impl App {
     /// what is under the pointer does not move out from under it.
     fn drag(&mut self, at: Position) {
         let Some(from) = self.pressed else { return };
-        if self.opened.is_some() || !self.area.contains(from) || (self.select.is_none() && from == at) {
+        if self.held.is_some() || self.opened.is_some() || !self.area.contains(from) || (self.select.is_none() && from == at) {
             return;
         }
         let area = self.area;
@@ -2136,6 +2279,7 @@ impl App {
     fn click(&mut self, hit: Hit, at: Position) {
         match hit {
             Hit::Recall => self.recall(),
+            Hit::Reply => self.reply(),
             Hit::Watch => self.resize(),
             Hit::Copy(which) => {
                 let page = |open: &Opened| open.lines.iter().map(Line::to_string).collect::<Vec<_>>().join("\n");
@@ -2277,7 +2421,7 @@ impl App {
             (Action::PageUp, "scroll up"),
             (Action::Host, "switch to another computer"),
         ]);
-        let mouse = plain(&[("click", "open a step, or change the model or effort"), ("drag", "select text and copy it"), ("right edge", "jump to one of your messages")]);
+        let mouse = plain(&[("click", "open a step, or change the model or effort"), ("drag", "select text to copy or reply to"), ("right edge", "jump to one of your messages")]);
         let commands: Vec<_> = menu::commands(&self.commands).iter().map(|c| (c.shown(), c.hint.split([':', ',']).next().unwrap_or("").to_string())).collect();
 
         type Rows = [(String, String)];

@@ -4,7 +4,7 @@ from tools.loader import dispatch, registry, visible, wire_result
 from tools._parser.ToProvider import to_provider
 from handler.agent import compact, effort, images, interrupt, providers
 from handler.session import store
-from handler import faults, usage
+from handler import computer, faults, usage
 from handler.agent.background import JOBS
 from handler import peers
 
@@ -288,7 +288,7 @@ def _compact_plan(used: int, limit: int, ctx=None) -> tuple:
         from integrations.memory import naming
         sess = naming.live()
     if sess is None: return None, {}
-    return sess, c.plan(sess.records(), used=used, limit=limit) or {}
+    return sess, c.plan(sess.records(), used=used, limit=limit, keep=c.keep()) or {}
 
 
 def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop=None):
@@ -468,7 +468,8 @@ def _steer_note(typed: list[dict]) -> str:
             "<user_message>\n" + "\n\n".join(parts) + "\n</user_message>")
 
 def _skill_note(typed: list[dict]) -> str:
-    """The instructions any skill named in a mid-turn message asked for, or "".
+    """The instructions any skill named in a mid-turn message asked for, and the note for one
+    that names computer use, or "".
 
     A message typed into a running turn is still a message, so `$name` in it has to
     load what `$name` loads on the turn door: the same loader, the same block, set
@@ -485,6 +486,8 @@ def _skill_note(typed: list[dict]) -> str:
             faults.note("the skill this message names", e, "it was not loaded")
             block = f"The skill named in this message could not be loaded. The error was: {e}"
         if block: blocks.append(block)
+    # Said once, however many of them say it.
+    if named := next(filter(None, (computer.mentioned(m.get("text") or "") for m in typed)), ""): blocks.append(named)
     return "\n\n".join(blocks)
 
 def _closing_pairs(parsed: list, results: list, running=None) -> list:
@@ -624,7 +627,9 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         images.evict(messages, keep=int(settings.get("keep_images", images.DEFAULT_KEEP)))
         # Before the request, and only once per round: a conversation over its trigger
         # folds now rather than waiting for the provider to refuse it.
-        limit = compact.trigger(settings) if owns_chat and not unwritten else 0
+        chat = ctx.get("session") if hasattr(ctx, "get") else None
+        again = bool(chat and chat.meta.get("compactions"))
+        limit = compact.trigger(settings, again=again) if owns_chat and not unwritten else 0
         if limit:
             # The larger of the two: measured is exact but a round old, the estimate
             # covers what has been appended since. Both sides count the whole prompt,

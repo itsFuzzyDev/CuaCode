@@ -93,17 +93,37 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
   answers with an error, which is not shown: the row is left out. It is not asked for from another
   computer, where nobody is asked about an app and each command holds the screen for a second.
   Enter held down there, or a double click, takes one back and not the next one too.
+  Over them is what bypass mode does about the other apps (`app.bypass`), the worker's to keep too.
+- **Computer use is off until macOS allows it**, and the worker says so (`use` in `app.list`). The
+  first row under "Computer use" has that, and enter on it (`app.use`) opens the page in System
+  Settings. It is asked for again when the terminal gets the focus back, since that is where they were.
 - **The keys file is `~/.cuacode/clovi-keys.json`**, not quik's.
 
 - **The marks of `needs_you()` and `answered()` are not written here.** Some terminals show them
   as text. quik and fastrs still write them.
-- **A setting with several parts is one row and one list.** "Model & permissions", "Computer use",
+- **A setting with several parts is one row and one list.** "Model & permissions", "Compaction", "Computer use",
   "Date & time" and "Notifications" open a list that stays when something in it is chosen, and esc goes back
   to the settings.
-  "Copy what I select" is one thing, so enter turns it in the settings themselves. With it off a
-  selection stays marked, the chat goes on under it, and ctrl+c copies it.
+  "Copy what I select" is one thing, so enter turns it in the settings themselves. With it off
+  ctrl+c copies it.
   In `clovi.json` each part has its own name: `time`, `date`, `notify_done`, `notify_needs`
   and `notify_words`.
+- **When a chat is compacted is the worker's to keep** (`compact.list`, `compact.set`). The list
+  says what is set and, where that is another number, what it comes to with this model. A size that
+  is not offered is typed (`Part::sizes`), and the worker says whether it will do. Like the apps, it
+  is not asked for from another computer.
+- **A question stays in the chat with its answer under it**, on a `└` line. The answer is what went
+  to the worker (`Transcript::asked`), so one that was turned down says that nobody answered.
+- **What a message asks for by its name hangs from it**: each skill that was loaded, and computer
+  use, on a `└` line. "Also sent" is for what nobody asked for. The words "computer use" light up
+  as they are written (`composer::named`, `draw::glow`), move while they are written or worked on,
+  and are still after that. `handler/computer.py` looks for the same words and
+  tells the model, so change both.
+- **What a message loads has a colour of its own in it**, with a little of it behind the words: a
+  file (`theme::file`) and a skill (`theme::skill`), only one that there is. Something new that a
+  message can load by its name gets one too, and a `└` line. Those are still. Only computer use moves.
+- **A selection stays marked** until a key or a press, and the chat goes on under it. The "Reply"
+  button by it puts it in the message as a chip (`Chip::Quote`), which goes out as `> ` lines.
 - **How the agent looks on the screen is the worker's to keep** (`app.look`, `looks.json`), since
   the Mac helper draws it, for quik too. The rows say what the worker last said. The size of the
   preview is this screen's own, `preview` in `clovi.json`: what a chat starts with, and ctrl+o
@@ -134,15 +154,18 @@ for each. `App` tells it what happened, and `main.rs` sends what comes out betwe
 ## Voice
 
 `/voice` turns it on and off, on a Mac and for a chat on this computer. It is kept as
-`voice` in `clovi.json`, once it has worked. Hold the right option key, talk, and let go.
-It works from any app.
+`voice` in `clovi.json`, once it has worked. Hold the key, talk, and let go, or press it to start and again to stop
+(`voice_how`). The key is right option, or another of `voice::KEYS` (`voice_key`). With another key
+it is somebody's shortcut, and nothing is heard. It works from any app. "Dictation" in the
+settings has all of it but what the mouse is on, which is under "Computer use".
 
 - The listening is done by a program of its own, `native/mac/voice`. Clovi runs its
   `build.sh`, starts what that names and reads one JSON object a line from it: `ready`,
   `listening`, `words`, `said`, `dropped` and `error`. It ends when its stdin closes, so
   nothing else has to end it. One that ended is not started again until somebody asks.
   Where it was left on and fails at a start, `/voice` tries once more, and is off if that
-  fails too.
+  fails too. Without the microphone or Accessibility it ends before it is `ready`, so voice is
+  never on. Turned on by hand (`--asked`), it opens the page for it in System Settings.
 - `voice-chat` in the state directory has the pid of the chat last used, which is the one
   that is talked to. It is written when voice starts, when the terminal gets the focus and
   at a key.
@@ -154,6 +177,19 @@ It works from any app.
   the same for all of them.
 - Words are sent only when nothing is typed and nothing is open. Otherwise they are added to
   the message and wait there.
+- **Names** are the helper's (`Names.swift`): from what the newest chats have that no dictionary
+  does, and from what somebody spelled out, in `voice-names.txt`. An ordinary word is put right
+  only if it was heard for that name before and stands where a name would. Before changing a limit
+  there, try it on real messages: too loose makes one name into another.
+- **What the mouse is on** goes along with the words (`Pointer.swift`, `pointed`), unless "Show
+  screen context" is off, which is `voice_point`. It is looked at only for words that are sent. There is
+  a picture only for a circle, only where macOS allows pictures already, and only when all of what
+  is there was gone through and has no password field. The worker writes the sentence about it.
+- **A spoken message shows what the model got with it**, all of it: where they were, what the mouse
+  was on and the picture. That is only ever what the worker says it sent (`context`), and never
+  what this screen thinks it did.
+- **The pill** (`Pill.swift`) shows the newest four lines and what would go along, with a button for
+  everything that can be done about it. A mouse that is moved onto it holds the message back.
 - `/restart` tries the next version with a copy of the settings, out of sight. Voice is
   started by the loop in `main.rs` and not by `App::live`, so that it does not listen too.
 

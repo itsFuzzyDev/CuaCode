@@ -66,6 +66,13 @@ There are four groups:
   the old parts of a compacted chat and approves.
   `helper.use` takes `role`, `name` (the provider, blank for nobody) and `model`, or
   `roles` to give several jobs to one model.
+  `compact.list` answers `compaction`: when a chat is compacted by itself, in every chat.
+  Each of its `rows` has a `key`: `first`, `again` for the times after that, or `keep`, which is
+  how much of the recent end stays as it was. `value` is what is set, `auto`, `same`, `off` or a
+  size such as `475k` or `40%`. `at` is the tokens that comes to with this model, 0 where nobody
+  knows, and `choices` is what to offer. `window` is the model's context, 0 where nobody knows.
+  `compact.set` takes a `key` and a `value`, answers the same, and holds from the next request
+  of a turn that is running.
   `model.list` takes a provider's `name`, or none for the one in use. It is answered up to
   three times: with the list from last time, with the provider's own, and once more when new
   models have been looked up. All but the last have `more`. `info` has each model's `window`
@@ -125,7 +132,12 @@ running.
 ## A turn
 
 Send `chat`. With `"voice": true` in its data the words were spoken, and the model is
-told so by a `[voice]` in front of them. A typed `answer` to a question can carry it too. What comes back, in this order:
+told so by a `[voice]` in front of them. `pointed` beside it is what the mouse was on
+meanwhile: `{"app", "how": "circled" | "rested", "words": [...], "picture": <base64 JPEG>}`,
+the last only for a circle. The model gets the words in a `<pointing>` block and the picture
+as an attachment, if it can see. `chat_read` answers with `context`, which is what the model did
+get: `{"where", "app", "how", "words", "picture": {"name", "b64"}}`, each only if there is one. A
+replayed `user` token has it too, with `picture` only `true`. A typed `answer` to a question can carry it too. What comes back, in this order:
 
 1. `status` — `{"type":"chat_received","status":"..."}` for a `chat` that is
    about to generate. A `/command` that answered the whole message instead gets
@@ -318,7 +330,12 @@ Exit codes: `0` for `stop` or stdin closing, `2` for the removed
 Before the agent uses a window the person has open it asks, as a question like any other. An
 answer for longer than the chat is kept by the worker. `app.list` answers with
 `{"state":"apps","apps":[{"id":"org.mozilla.firefox","name":"Firefox","left":"5 hours left"}]}`,
-and `app.forget` with an `id` takes one back and answers the same. Both answer while a turn
+and `app.forget` with an `id` takes one back and answers the same. `bypass` in the
+answer is what bypass mode does about an app that is not in the list: `all` uses it, and `ask`
+asks. `app.bypass` with `apps` set to one of those changes it. `use` is computer use itself:
+`{"on":false,"missing":["Accessibility"],"who":"iTerm"}`, where `missing` is what macOS has to
+allow for `who` first, by its name in System Settings. `app.use` with `on` turns it on or off. With something
+missing it stays off, and macOS asks the person and opens the page for the first of them. All of them answer while a turn
 runs, and are an error anywhere but on a Mac. A question with `"typed": false` takes only the
 answers it lists. An answer to a question that was given out loud
 has `"voice": true`, whether it was picked or in words, and never lasts longer than the chat.

@@ -136,11 +136,11 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     };
     let list = app.menu.as_mut().filter(|_| panel.is_none()).map(|m| {
         // A list of models has headings, and room under it for the effort. The settings and
-        // the ways to write a time are seen whole where they can be.
+        // the lists with headings are seen whole where they can be.
         let most = match m.kind {
             Kind::Models => 14.min(room.saturating_sub(7)).max(ROWS),
             Kind::Config => 11.min(room.saturating_sub(5)).max(ROWS),
-            Kind::Clock => 12.min(room.saturating_sub(5)).max(ROWS),
+            Kind::Clock | Kind::Computer | Kind::Apps | Kind::Size => 12.min(room.saturating_sub(5)).max(ROWS),
             _ => ROWS,
         };
         let rows = m.slots().len().clamp(1, most);
@@ -291,6 +291,38 @@ fn shimmer(buf: &mut Buffer, on: Rect, light: Color, at: Duration) {
     }
 }
 
+/// The words "computer use" and their icon, wherever they are on these rows: the colours of the
+/// agent's cursor flowing through the letters, some of it on the ground behind them, and a light
+/// that goes over now and then. `at` is how long it has been going, or none for what is still.
+fn glow(buf: &mut Buffer, on: Rect, at: Option<Duration>, new: Option<Duration>) {
+    let icon = icons::pointer().and_then(|(_, style)| style.fg);
+    let time = at.map_or(0.0, |at| at.as_secs_f32());
+    // All white for a moment when they have just been written.
+    let flash = new.map_or(0.0, |since| 1.0 - since.as_secs_f32() / 0.6).max(0.0);
+    let breath = if at.is_some() { 0.24 + 0.08 * (time * 3.0).sin() } else { 0.16 };
+    for y in on.top()..on.bottom() {
+        let is = |buf: &Buffer, x: u16| x < on.right() && buf[(x, y)].fg == theme::computer();
+        let mut first = None;
+        // The letters are read before any of them has another colour.
+        let lit: Vec<(u16, bool)> = (on.left()..on.right())
+            .filter_map(|x| if is(buf, x) { Some((x, true)) } else { (icon.is_some() && Some(buf[(x, y)].fg) == icon && (is(buf, x + 1) || is(buf, x + 2))).then_some((x, false)) })
+            .collect();
+        for (x, letter) in lit {
+            let along = f32::from(x - *first.get_or_insert(x));
+            let colour = theme::flowing(along / 4.0 - time * 1.6);
+            let cell = &mut buf[(x, y)];
+            let ground = if cell.bg == Color::Reset { theme::page() } else { cell.bg };
+            cell.set_bg(theme::mix(ground, colour, breath + 0.3 * flash));
+            if letter {
+                let away = if at.is_some() { (along - ((time * 18.0) % 40.0 - 6.0)).abs() } else { f32::MAX };
+                let light = if away < 5.0 { 0.5 + 0.5 * (std::f32::consts::PI * away / 5.0).cos() } else { 0.0 };
+                cell.set_fg(theme::mix(theme::mix(colour, theme::bright(), 0.12), theme::bright(), light.max(flash)));
+                cell.modifier.insert(Modifier::BOLD);
+            }
+        }
+    }
+}
+
 /// How far the light reaches either side of its middle, and how fast it goes, in columns.
 const LIGHT: f32 = 9.0;
 const PACE: f32 = 34.0;
@@ -400,7 +432,7 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
     // Held as it was while text is being selected: it must not move under the pointer.
     if !app.selecting() {
         let hold_end = app.after.as_ref().is_some_and(|a| a.pill == Pill::Done);
-        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), hold_end, tight: fit.narrow, now: crate::when::now(), style: app.recent.style(), pictures: Some(&app.pictures) };
+        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), skills: app.skills.as_deref().unwrap_or_default(), hold_end, tight: fit.narrow, now: crate::when::now(), style: app.recent.style(), pictures: Some(&app.pictures) };
         app.chat.update(&app.log, &look, area.width as usize);
         app.top = app.find();
         // Everything in view is the end of it, wherever it was scrolled to.
@@ -411,8 +443,13 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
         // that were: it was offered, and otherwise that same key would quit.
         if app.held.is_some() && app.select.map(|s| s.text(&app.chat.lines)) != app.held {
             app.select = None;
+            // What was copied already is not offered again.
+            if app.recent.copy {
+                app.held = None;
+            }
         }
     }
+    let working = app.log.rows.iter().rposition(|r| matches!(r, Row::User { .. })).filter(|_| app.running());
     let shown = app.chat.lines.iter().enumerate().skip(app.top).take(area.height as usize);
     for ((at, drawn), y) in shown.zip(area.y..) {
         let rect = Rect { y, height: 1, ..area };
@@ -432,6 +469,8 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
             }
         }
         buf.set_line(area.x, y, &drawn.line, area.width);
+        // It moves while the message it is in is being worked on, and is still in the ones before.
+        glow(buf, rect, working.filter(|&asked| drawn.row >= asked).map(|_| app.born.elapsed()), None);
         if let Some(light) = drawn.glow {
             let (from, to) = (drawn.lead as u16, (drawn.line.width() as u16).min(area.width));
             shimmer(buf, Rect { x: area.x + from, width: to.saturating_sub(from), ..rect }, light, app.born.elapsed());
@@ -471,6 +510,30 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
         app.hits.push((on, Hit::Link(n)));
     }
     hyperlinks(buf, area, app.top, &app.chat.links);
+    reply_button(buf, area, app);
+}
+
+/// The button by the marked words that answers them. It is where the pointer let go, on the
+/// side of the words it was dragged to, and never on them where there is room.
+fn reply_button(buf: &mut Buffer, area: Rect, app: &mut App) {
+    const WORD: &str = " Reply ";
+    let Some(marked) = app.select.filter(|_| app.held.is_some() && app.prompt.is_none() && app.opened.is_none()) else { return };
+    let (first, last) = (marked.from.min(marked.to).0, marked.from.max(marked.to).0);
+    let (top, bottom) = (app.top, app.top + area.height as usize);
+    let wide = columns(WORD) as u16;
+    if last < top || first >= bottom || area.width < wide {
+        return;
+    }
+    let (over, under) = (first.checked_sub(1).filter(|&l| l >= top), Some(last + 1).filter(|&l| l < bottom));
+    let line = if marked.to < marked.from { over.or(under) } else { under.or(over) }.unwrap_or(bottom - 1);
+    // Not left of where the words begin.
+    let (lead, end) = app.chat.lines.get(marked.to.0).map_or((0, 0), |l| (l.lead, l.line.width().min(marked.to.1 + 1)));
+    let x = (end as u16).saturating_sub(wide / 2).max(lead as u16).min(area.width - wide);
+    let on = Rect { x: area.x + x, y: area.y + (line - top) as u16, width: wide, height: 1 };
+    let ground = if app.over == Some(Hit::Reply) { theme::bright() } else { theme::text() };
+    Clear.render(on, buf);
+    buf.set_string(on.x, on.y, WORD, Style::new().fg(theme::page()).bg(ground).add_modifier(Modifier::BOLD));
+    app.hits.push((on, Hit::Reply));
 }
 
 /// The most columns the warning about the cache takes.
@@ -835,12 +898,16 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
             rows.y += 3;
             let choose = match menu.kind {
                 Kind::Apps if menu.len() == 0 => String::new(),
-                Kind::Apps => "enter to take it back, ".into(),
-                Kind::Notify | Kind::Computer => "enter to change, ".into(),
+                Kind::Apps if menu.chosen().is_none_or(|i| i.value != crate::menu::BYPASS) => "enter to take it back, ".into(),
+                Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice => "enter to change, ".into(),
                 _ if menu.sets() => format!("{KEYS}, "),
                 _ => "enter to choose, ".into(),
             };
-            let search = if menu.len() > menu.rows { ", type to search" } else { "" };
+            let search = match menu.part {
+                Some(part) => format!(", or type a size like {}", part.like),
+                None if menu.len() > menu.rows => ", type to search".into(),
+                None => String::new(),
+            };
             put(buf, edge, at.bottom() - 1, &dots(&format!("{choose}esc to close{search}"), room), theme::gray());
             if menu.tuned {
                 effort_row(buf, edge, at.bottom() - 3, room, menu);
@@ -850,7 +917,10 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
         }
         rows.height = at.height.saturating_sub(extra as u16);
         let title = if extra > 2 { at.y + 1 } else { at.y };
-        let end = buf.set_stringn(edge, title, menu.role.map_or(menu.kind.title(), |role| role.label), room, bold(theme::bright())).0;
+        let icon = icons::named("pointer").filter(|_| menu.kind == Kind::Computer);
+        icon.into_iter().for_each(|icon| icons::put(buf, edge, title, icon, icons::SMALL));
+        let start = edge + if icon.is_some() { 3 } else { 0 };
+        let end = buf.set_stringn(start, title, menu.title(), room, bold(theme::bright())).0;
         if !menu.typed.is_empty() {
             put(buf, end + 2, title, &format!("{}▏", menu.typed), theme::text());
         }
@@ -864,6 +934,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
         let said = match (menu.ready, menu.error.as_str()) {
             (_, why) if !why.is_empty() => why,
             (true, _) if menu.kind == Kind::Apps && menu.len() == 0 => "No app is allowed for longer than one chat.",
+            (true, _) if menu.kind == Kind::Size => "Not a size. Type one like 50k.",
             (true, _) => "No matches",
             (false, _) => "Loading...",
         };
@@ -880,7 +951,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     let widest = all().map(|i| columns(&named(i)) + if i.now { 2 } else { 0 }).max().unwrap_or(0);
     // How long an app is still allowed is short, and is what that list is for. So is how
     // each kind of notification is set.
-    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify | Kind::Computer)) && all().any(|i| !i.hint.is_empty());
+    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Compaction)) && all().any(|i| !i.hint.is_empty());
     let most = room.saturating_sub((text - edge) as usize + mark);
     let first = if hints { widest.min(most * 3 / 5) } else { most };
     let hint = text + (mark + first) as u16 + 3;
@@ -919,6 +990,11 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
                 let from = hint + columns(&item.hint) as u16 + if item.hint.is_empty() { 0 } else { 3 };
                 let default = menu.models.all.iter().any(|m| m.default && m.id == item.value);
                 abilities(buf, from, y, at.right() - PAD, can.as_deref(), default, tone);
+            }
+            // All of it or none.
+            let from = hint + columns(&shown) as u16 + 3;
+            if !item.note.is_empty() && from as usize + columns(item.note) <= (at.right() - PAD) as usize {
+                put(buf, from, y, item.note, theme::faint());
             }
             if item.value == crate::menu::COLOR {
                 put(buf, hint + columns(&shown) as u16 + 1, y, "\u{25cf}", theme::cursor(&item.hint));
@@ -1136,16 +1212,20 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     // The two icons are two cells, and a space.
     let text = left + 3;
     let (row, col) = app.draft.at(rows);
+    let named = app.naming();
     // The rows around the caret, once there are more than fit.
     let first = (row + 1).saturating_sub(shown).min(rows.len() - shown);
     for (&stretch, y) in rows[first..first + shown].iter().zip(at.y + 1..) {
         let mut x = text;
-        for (said, style) in app.draft.runs(stretch) {
+        for (said, style) in app.draft.runs(stretch, |name| app.is_skill(name)) {
             let said = said.trim_end_matches('\n');
-            buf.set_stringn(x, y, said, app.draft_width.saturating_sub((x - text) as usize), if asking { Style::new().fg(theme::gray()) } else { style });
+            buf.set_stringn(x, y, said, app.draft_width.saturating_sub((x - text) as usize), if asking && !icons::is_picture(said) { Style::new().fg(theme::gray()) } else { style });
             x += columns(said) as u16;
         }
         app.hits.push((Rect { x: text, y, width: app.draft_width as u16, height: 1 }, Hit::Text(stretch.0, stretch.1)));
+    }
+    if named.is_some() {
+        glow(buf, Rect { x: text, y: at.y + 1, width: app.draft_width as u16, height: shown as u16 }, Some(app.born.elapsed()), named);
     }
     let under = at.height as usize > shown + 3;
     let last = at.y + shown as u16 + u16::from(under);
@@ -1220,7 +1300,7 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
 }
 
 fn columns_of(app: &App, stretch: (usize, usize)) -> usize {
-    app.draft.runs(stretch).iter().map(|(text, _)| columns(text)).sum()
+    app.draft.runs(stretch, |_| false).iter().map(|(text, _)| columns(text)).sum()
 }
 
 /// A window's size: `123k`, `1m`. A tenth of a thousand is noise here.
@@ -1490,6 +1570,35 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
     }
 
     #[test]
+    fn a_question_is_written_down_with_its_answer_under_it() {
+        let mut app = working();
+        let ask = |app: &mut App, question: &str, options: &[&str], keys: &[KeyCode]| {
+            app.feed(wire::parse(&json!({ "type": "permission", "id": question, "data": { "kind": "question", "name": "ask_user", "question": question, "options": options } }).to_string()).unwrap());
+            app.prompt = app.prompt.take().or(app.pending.take());
+            app.pending = None;
+            seen(app, 100, 40);
+            // Not the enter that answered the one before it.
+            app.answered = None;
+            keys.iter().for_each(|&key| app.key(key.into()));
+            assert!(app.prompt.is_none());
+        };
+        ask(&mut app, "Can I use your open Calculator window?", &["Yes", "Yes, for longer", "No"], &[KeyCode::Down, KeyCode::Enter]);
+        ask(&mut app, "For how long can I use your Calculator windows?", &["6 hours", "Always"], &[KeyCode::Down, KeyCode::Enter]);
+        ask(&mut app, "Can I use your open Notes window?", &["Yes", "No"], &[KeyCode::Esc]);
+        ask(&mut app, "What is it called?", &[], &[KeyCode::Char('a'), KeyCode::Char('b'), KeyCode::Enter]);
+        let rows = seen(&mut app, 100, 40);
+        let from = rows.iter().position(|r| r.contains("Calculator window?")).unwrap();
+        let has = |n: usize, words: &str| assert!(rows[from + n].contains(words), "{words}: {rows:#?}");
+        has(0, "? Asked you  Can I use");
+        has(1, "└ You answered  Yes, for longer");
+        has(2, "For how long");
+        has(3, "Always");
+        // What the keys were on is no answer when it was turned down.
+        has(5, "└ You did not answer");
+        has(7, "└ You answered  ab");
+    }
+
+    #[test]
     fn a_spoken_message_is_marked_now_and_when_the_chat_is_opened_again() {
         let marks = |app: &mut App| seen(app, 80, 30).iter().filter(|r| r.contains("● ") && r.contains("  voice")).count();
         let mut app = App::new(None);
@@ -1510,6 +1619,71 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
             let all = rows.join(" ").replace(" voice", " ").split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(w < 30 || all.contains(long), "{w} {all}");
         }
+    }
+
+    #[test]
+    fn a_spoken_message_shows_what_the_model_got_with_it() {
+        let context = json!({ "where": "in Firefox", "app": "Firefox", "how": "circled", "words": ["Invoice from the bank", "Lunch on Friday"], "picture": { "name": "circled in Firefox.jpg", "b64": "aGk=" } });
+        let has = |rows: &[String], what: &str| rows.iter().any(|r| r.contains(what));
+        let mut app = App::new(None);
+        app.log.send_as("move these to a new folder", Vec::new(), true);
+        assert!(!has(&seen(&mut app, 90, 30), "Firefox"), "nothing before the worker has said it");
+        feed(&mut app, "status", json!({ "type": "chat_read", "context": context }));
+        let live = seen(&mut app, 90, 30);
+        for what in ["voice, in Firefox", "Circled in Firefox: \"Invoice from the bank\", \"Lunch on Friday\"", "[circled in Firefox.jpg]"] {
+            assert!(has(&live, what), "{what} {live:#?}");
+        }
+        // The same once the chat is opened again.
+        let mut again = App::new(None);
+        let kept = json!({ "where": "in Firefox", "app": "Firefox", "how": "circled", "words": ["Invoice from the bank", "Lunch on Friday"], "picture": true });
+        feed(&mut again, "token", json!({ "state": "user", "token": "move these to a new folder", "voice": true, "context": kept, "images": [{ "name": "circled in Firefox.jpg" }] }));
+        let words = |rows: &[String]| rows.iter().filter(|r| r.contains("Firefox")).cloned().collect::<Vec<_>>();
+        assert_eq!(words(&seen(&mut again, 90, 30)), words(&live));
+        // A lot of it is folded, and all of it is there to be opened.
+        let many: Vec<String> = (0..30).map(|n| format!("row number {n}")).collect();
+        let mut app = App::new(None);
+        feed(&mut app, "token", json!({ "state": "user", "token": "sum these up", "voice": true, "context": { "app": "Numbers", "how": "circled", "words": many } }));
+        let rows = seen(&mut app, 80, 40);
+        let y = rows.iter().position(|r| r.contains("show all")).unwrap_or_else(|| panic!("{rows:#?}"));
+        assert!(has(&rows, "row number 0") && !has(&rows, "row number 29"));
+        click(&mut app, 10, y as u16);
+        assert!(has(&seen(&mut app, 80, 40), "row number 29"));
+        // Typed words are never said to have more with them.
+        let mut app = App::new(None);
+        app.log.send_as("typed", Vec::new(), false);
+        feed(&mut app, "status", json!({ "type": "chat_read", "context": { "where": "in Firefox" } }));
+        assert!(!has(&seen(&mut app, 80, 30), "Firefox"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dictation_has_a_list_and_pointing_is_with_computer_use() {
+        let mut app = with_apps(apps(&[]));
+        let row = |app: &mut App, name: &str| {
+            let rows = seen(app, 100, 40);
+            rows.iter().find(|r| r.contains(name)).unwrap_or_else(|| panic!("{name} {rows:#?}")).clone()
+        };
+        assert!(row(&mut app, "Dictation").contains("off"));
+        app.menu.as_mut().unwrap().select("dictation");
+        app.key(KeyCode::Enter.into());
+        for (key, name, was, is) in [
+            (crate::voice::KEY, "Key", "right option", "right command"),
+            (crate::voice::HOW, "How it works", "hold to talk", "press to start, press to stop"),
+            (crate::voice::SEND, "After talking", "send", "put in the message box"),
+        ] {
+            assert!(row(&mut app, name).contains(was));
+            app.menu.as_mut().unwrap().select(key);
+            app.key(KeyCode::Enter.into());
+            assert!(row(&mut app, &format!("> {name}")).contains(is));
+        }
+        app.key(KeyCode::Esc.into());
+        row(&mut app, "> Dictation");
+        app.menu.as_mut().unwrap().select("computer");
+        app.key(KeyCode::Enter.into());
+        app.menu.as_mut().unwrap().select(crate::voice::POINT);
+        assert!(row(&mut app, "> Show screen context").contains(" on "));
+        app.key(KeyCode::Enter.into());
+        assert!(!app.recent.dictation.point && row(&mut app, "> Show screen context").contains("off"));
     }
 
     #[cfg(unix)]
@@ -1547,7 +1721,7 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
             let Some(Row::Notice { head, .. }) = app.log.rows.last() else { panic!("nothing is said") };
             (on, head.clone())
         };
-        let how = "Voice is on. Hold the right option key, talk, and let go.";
+        let how = "Dictation is on. Hold the right option key, talk, and let go.";
         assert_eq!(turned_on("works", r#"echo '{"event":"ready"}'; cat"#, false), (true, how.into()));
         // Left on from before, it would say this at every start and could not be turned off.
         let fails = r#"echo '{"event":"error","say":"No microphone here."}'"#;
@@ -1730,6 +1904,29 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
     }
 
     #[test]
+    fn what_bypass_does_about_apps_is_over_the_ones_that_are_allowed() {
+        let said = |bypass: &str| {
+            let mut out = apps(&[("org.mozilla.firefox", "Firefox", "always")]);
+            out["bypass"] = json!(bypass);
+            out
+        };
+        let mut app = with_apps(said("all"));
+        app.menu.as_mut().unwrap().select("computer");
+        app.key(KeyCode::Enter.into());
+        app.key(KeyCode::Enter.into());
+        let has = |app: &mut App, a: &str, b: &str| seen(app, 80, 30).iter().any(|r| r.contains(a) && r.contains(b));
+        assert!(has(&mut app, "> In bypass mode", "use all apps") && has(&mut app, "enter to change", "") && has(&mut app, "Firefox", "always"));
+        // It is what the worker says, once it has done it.
+        app.key(KeyCode::Enter.into());
+        assert!(has(&mut app, "> In bypass mode", "use all apps"));
+        feed(&mut app, "status", said("ask"));
+        app.relist();
+        assert!(has(&mut app, "> In bypass mode", "ask about each app"));
+        app.key(KeyCode::Down.into());
+        assert!(has(&mut app, "> Firefox", "always") && has(&mut app, "enter to take it back", ""));
+    }
+
+    #[test]
     fn an_app_that_was_allowed_for_longer_can_be_taken_back() {
         let (firefox, notes) = (("org.mozilla.firefox", "Firefox", "always"), ("com.apple.Notes", "Notes", "5 hours left"));
         let mut app = with_apps(apps(&[firefox, notes]));
@@ -1804,6 +2001,9 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
             let rows = seen(app, 100, 40);
             rows.iter().find(|r| r.contains(name)).unwrap_or_else(|| panic!("{name} {rows:#?}")).clone()
         };
+        for head in ["On the screen", "In the chat"] {
+            assert!(seen(&mut app, 100, 40).iter().any(|r| r.trim() == head), "{head}");
+        }
         assert!(row(&mut app, "Cursor size").contains("medium") && row(&mut app, "Cursor color").contains("blue \u{25cf}"));
         // It is what the worker says it is, and the row they are on stays theirs.
         app.menu.as_mut().unwrap().select("cursor_size");
@@ -1817,7 +2017,7 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         for (size, name) in [(Size::Large, "large"), (Size::Hidden, "off"), (Size::Modest, "small")] {
             app.key(KeyCode::Enter.into());
             assert_eq!(app.size, size);
-            assert!(row(&mut app, "> Preview").contains(name));
+            assert!(row(&mut app, "> In chat preview").contains(name));
         }
         // Back the way they came, one list at a time.
         app.menu.as_mut().unwrap().select("apps");
@@ -1832,7 +2032,94 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         app.menu.as_mut().unwrap().select("computer");
         app.key(KeyCode::Enter.into());
         let rows = seen(&mut app, 100, 40);
-        assert!(rows.iter().any(|r| r.contains("Preview")) && !rows.iter().any(|r| r.contains("Cursor")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("In chat preview")) && !rows.iter().any(|r| r.contains("Cursor")), "{rows:#?}");
+    }
+
+    #[test]
+    fn computer_use_says_that_it_is_off_and_what_macos_has_to_allow() {
+        let said = |on: bool, missing: &[&str]| json!({ "state": "apps", "apps": [], "use": { "on": on, "missing": missing, "who": "iTerm" } });
+        let mut app = with_apps(said(false, &["Accessibility", "Screen Recording"]));
+        let row = |app: &mut App| {
+            let rows = seen(app, 100, 40);
+            rows.iter().find(|r| r.contains("> Computer use")).unwrap_or_else(|| panic!("{rows:#?}")).trim_end().to_string()
+        };
+        app.menu.as_mut().unwrap().select("computer");
+        assert!(row(&mut app).ends_with("off"));
+        app.key(KeyCode::Enter.into());
+        app.menu.as_mut().unwrap().select(crate::menu::USE);
+        let first = row(&mut app);
+        assert!(first.contains("iTerm") && first.contains("Accessibility") && !first.contains("Screen"), "{first}");
+        // Enter asks for it, and does not say that it is on.
+        app.key(KeyCode::Enter.into());
+        assert!(row(&mut app).contains("Accessibility"));
+        for (on, end) in [(true, " on"), (false, " off")] {
+            feed(&mut app, "status", said(on, &[]));
+            app.relist();
+            assert!(row(&mut app).ends_with(end));
+        }
+    }
+
+    #[test]
+    fn when_a_chat_is_compacted_is_chosen_from_a_list_or_typed() {
+        let said = |again: &str, at: i64| {
+            let choices = ["auto", "300k", "400k", "off"];
+            json!({ "window": 1_000_000, "rows": [
+                { "key": "first", "value": "auto", "at": 400_000, "choices": choices },
+                { "key": "again", "value": again, "at": at, "choices": ["same", "300k", "400k", "off"] },
+                { "key": "keep", "value": "auto", "at": 96_000, "choices": ["auto", "50k", "100k"] },
+            ] })
+        };
+        let mut app = with_apps(apps(&[]));
+        let has = |app: &mut App, a: &str, b: &str| seen(app, 100, 40).iter().any(|r| r.contains(a) && r.contains(b));
+        assert!(!has(&mut app, "Compaction", ""), "a worker that says nothing of it has no row");
+        feed(&mut app, "compaction", said("same", 400_000));
+        app.relist();
+        assert!(has(&mut app, "Compaction", "at 400k tokens"));
+        assert!(has(&mut app, "Version", ""), "all of the settings are seen");
+        app.menu.as_mut().unwrap().select("compaction");
+        app.key(KeyCode::Enter.into());
+        assert!(has(&mut app, "First compaction", "400k") && has(&mut app, "Recent messages to keep", "~96k"));
+        app.menu.as_mut().unwrap().select("again");
+        app.key(KeyCode::Enter.into());
+        assert_eq!(chosen(&app), "same", "it opens on what is set");
+
+        // A size that is not in the list is typed. A number alone can be two things, and one
+        // that is in the list already is there once.
+        let typed = |app: &mut App, text: &str| {
+            text.chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+            let menu = app.menu.as_ref().unwrap();
+            let out: Vec<_> = (0..menu.shown.len()).map(|n| menu.item(n).unwrap().value.clone()).collect();
+            text.chars().for_each(|_| app.key(KeyCode::Backspace.into()));
+            out
+        };
+        assert_eq!(typed(&mut app, "475"), ["475k"]);
+        assert_eq!(typed(&mut app, "475K"), ["475k"]);
+        assert_eq!(typed(&mut app, "475000"), ["475000"]);
+        assert_eq!(typed(&mut app, "45"), ["45k", "45%"]);
+        assert_eq!(typed(&mut app, "45%"), ["45%"]);
+        assert_eq!(typed(&mut app, "400"), ["400k"]);
+        assert!(typed(&mut app, "4x5").is_empty());
+        "475".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        assert!(has(&mut app, "> 475k tokens", ""));
+
+        // Back in the list, which says what the worker says.
+        app.key(KeyCode::Enter.into());
+        assert!(chosen(&app) == "again" && has(&mut app, "> Later compactions", "same as the first"));
+        feed(&mut app, "compaction", said("475k", 475_000));
+        app.relist();
+        assert!(has(&mut app, "> Later compactions", "475k tokens"));
+        app.key(KeyCode::Esc.into());
+        assert!(has(&mut app, "> Compaction", "at 400k tokens, then at 475k"));
+
+        // A share of the context is no answer to how many messages stay.
+        app.key(KeyCode::Enter.into());
+        app.menu.as_mut().unwrap().select("keep");
+        app.key(KeyCode::Enter.into());
+        assert_eq!(typed(&mut app, "45"), ["45k"]);
+
+        // An older worker has never heard of it, which is no error to show.
+        feed(&mut app, "status", json!({ "state": "error", "error": "unknown action: 'compact.list'" }));
+        assert!(!app.log.rows.iter().any(|r| matches!(r, Row::Error(_))));
     }
 
     #[test]
@@ -2892,6 +3179,129 @@ a \| b | long<br>one | 1
         mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 6, 4);
         mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 12, 4);
         assert_eq!(app.select.unwrap().text(&app.chat.lines), "Can you");
+    }
+
+    #[test]
+    fn marked_words_have_a_button_that_answers_them() {
+        let mut app = working();
+        let find = |rows: &[String], what: &str| rows.iter().position(|r| r.contains(what)).map(|y| (columns(&rows[y][..rows[y].find(what).unwrap()]) as u16, y as u16));
+        let mark = |app: &mut App, from: (u16, u16), to: (u16, u16)| {
+            mouse(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
+            mouse(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
+            assert!(find(&seen(app, 100, 30), " Reply").is_none(), "not before it is let go");
+            mouse(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
+        };
+        app.recent.copy = false;
+        let (x, y) = find(&seen(&mut app, 100, 30), "Sure, let me").unwrap();
+        mark(&mut app, (x, y), (x + 11, y));
+        let rows = seen(&mut app, 100, 30);
+        let (bx, by) = find(&rows, " Reply").unwrap();
+        assert_eq!(by, y + 1, "{rows:#?}");
+        // Pressed and dragged off it is neither an answer nor another selection.
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), bx + 2, by);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 2, 2);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 2, 2);
+        assert!(app.draft.is_empty() && app.select.is_some());
+        click(&mut app, bx + 2, by);
+        assert!(app.select.is_none() && app.held.is_none());
+        "which one?".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        let rows = seen(&mut app, 100, 30);
+        assert!(find(&rows, "[reply to \"Sure, let me\"] which one?").is_some() && find(&rows, " Reply").is_none(), "{rows:#?}");
+        // Dragged upwards it is over them, and esc only lets go of them.
+        let running = app.running();
+        mark(&mut app, (x + 11, y), (x, y));
+        let rows = seen(&mut app, 100, 30);
+        assert_eq!(find(&rows, " Reply").unwrap().1, y - 1, "{rows:#?}");
+        app.key(KeyCode::Esc.into());
+        assert!(find(&seen(&mut app, 100, 30), " Reply").is_none() && app.running() == running && !app.draft.is_empty());
+        // From the empty line over them it is the same words.
+        app.draft.clear();
+        mark(&mut app, (x, y - 1), (x + 11, y));
+        let (bx, by) = find(&seen(&mut app, 100, 30), " Reply").unwrap();
+        click(&mut app, bx + 2, by);
+        "which one?".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        // Sent, the quote is told from the words about it.
+        let text = app.draft.take().text;
+        assert_eq!(text, "> Sure, let me\n\nwhich one?");
+        feed(&mut app, "token", json!({ "state": "user", "token": text }));
+        let rows = seen(&mut app, 100, 40);
+        assert!(find(&rows, "> │ Sure, let me").is_some() && find(&rows, "  which one?").is_some(), "{rows:#?}");
+    }
+
+    #[test]
+    fn computer_use_lights_up_as_it_is_written_and_has_its_icon() {
+        for pictures in [false, true] {
+            if pictures {
+                icons::load(&mut Vec::new()).unwrap();
+            }
+            let icon = if pictures { 2 } else { 0 };
+            let mut app = working();
+            // Every cell with something behind it that is not there otherwise, in its colours.
+            let lit = |app: &mut App| {
+                let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+                term.draw(|f| draw(f, app)).unwrap();
+                let plain = [Color::Reset, theme::page(), theme::raised(), theme::band(), theme::bright()];
+                term.backend().buffer().content.iter().filter(|c| !plain.contains(&c.bg)).map(|c| (c.fg, c.bg)).collect::<Vec<_>>()
+            };
+            let later = |app: &mut App| app.born -= Duration::from_millis(700);
+            "try computer us".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+            assert_eq!((lit(&mut app).len(), app.naming()), (0, None));
+            app.key(KeyCode::Char('e').into());
+            assert!(app.naming().is_some() && app.moving());
+            app.named.1 = Some(Instant::now() - Duration::from_secs(5));
+            let (now, _) = (lit(&mut app), later(&mut app));
+            let many = now.iter().map(|(fg, _)| format!("{fg:?}")).collect::<std::collections::HashSet<_>>().len();
+            assert!(now.len() == 12 + icon && many > 6, "each letter has its own colour: {now:?}");
+            assert_ne!(lit(&mut app), now, "and they move");
+            seen(&mut app, 100, 30);
+            // The caret goes by the icon with the first letter.
+            let rows = app.draft.rows(80);
+            assert_eq!(app.draft.at(&rows), (0, 16 + icon));
+            // A longer word is another word.
+            app.key(KeyCode::Char('r').into());
+            assert_eq!(lit(&mut app).len(), 0);
+            app.key(KeyCode::Backspace.into());
+            // Sent, it looks the same, and a copy of it is only the words.
+            let text = app.draft.take().text;
+            feed(&mut app, "token", json!({ "state": "user", "token": text }));
+            feed(&mut app, "token", json!({ "state": "notice", "token": "Computer use mentioned\n\n<computer_use>\nx\n</computer_use>" }));
+            let rows = seen(&mut app, 100, 30);
+            let now = lit(&mut app);
+            assert_eq!(now.len(), 2 * (12 + icon), "{rows:#?}");
+            later(&mut app);
+            assert!(!app.running() && lit(&mut app) == now, "what is over is still");
+            let line = app.chat.lines.iter().position(|l| l.line.to_string().contains("try ")).unwrap();
+            assert_eq!(crate::copy::Select { from: (line, 0), to: (line, 99) }.text(&app.chat.lines), "try computer use");
+        }
+    }
+
+    #[test]
+    fn a_skill_and_a_file_have_a_box_of_their_own_colour() {
+        let mut app = working();
+        let boxed = |app: &mut App, style: Style| {
+            let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            term.draw(|f| draw(f, app)).unwrap();
+            let cells = &term.backend().buffer().content;
+            cells.iter().filter(|c| Some(c.fg) == style.fg && Some(c.bg) == style.bg).map(|c| c.symbol()).collect::<String>()
+        };
+        app.draft.paste("$how and $nope for $5 in ");
+        app.draft.chip(crate::composer::Chip::File("src/main.rs".into()));
+        assert_eq!(boxed(&mut app, theme::skill(theme::page())), "", "none is known yet");
+        let mut how = crate::menu::Item::default();
+        how.value = "how".into();
+        app.skills = Some(vec![how]);
+        seen(&mut app, 100, 30);
+        assert_eq!(boxed(&mut app, theme::skill(theme::page())), "$how");
+        assert_eq!(boxed(&mut app, theme::file(theme::page())), "@main.rs");
+        // Sent, the file is the path that the model reads.
+        let sent = app.draft.take();
+        app.chips.extend(sent.chips);
+        feed(&mut app, "token", json!({ "state": "user", "token": sent.text }));
+        feed(&mut app, "token", json!({ "state": "notice", "token": "Loaded the skill how\n\n<skill name=\"how\" dir=\"/s\">\nx\n</skill>" }));
+        seen(&mut app, 100, 30);
+        assert_eq!(boxed(&mut app, theme::skill(theme::raised())), "$how");
+        assert_eq!(boxed(&mut app, theme::file(theme::raised())), "src/main.rs");
+        assert_eq!(boxed(&mut app, theme::skill(theme::page())), "how", "and the line under it");
     }
 
     #[test]

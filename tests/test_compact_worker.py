@@ -64,6 +64,26 @@ def test_one_asked_for_by_hand():
     assert store.read_jsonl(w.sess.dir / "messages.jsonl")[0]["t"] == "compact"
 
 
+def test_the_times_after_the_first_have_a_limit_of_their_own():
+    w = a_worker()
+    asked, real = [], compact.trigger
+
+    class Asked(Exception): pass
+
+    def trigger(settings, cfg=None, again=False):
+        asked.append(again)
+        raise Asked
+
+    def round_():
+        try: list(loop.generate(ctx=w.ctx, messages=w.messages, settings=w.settings))
+        except Asked: pass
+    compact.trigger = trigger
+    try:
+        round_(); w.fold_now(); round_()
+    finally: compact.trigger = real
+    assert asked == [False, True], asked
+
+
 def test_a_note_that_fails_changes_nothing():
     w = a_worker()
     disk, compact.note = (w.sess.dir / "messages.jsonl").read_text(), lambda *a, **k: {"error": "no provider"}

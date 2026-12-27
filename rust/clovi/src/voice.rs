@@ -130,6 +130,66 @@ pub fn plain(said: &str) -> String {
     said.split(' ').enumerate().map(quoted).collect::<Vec<_>>().join(" ")
 }
 
+// ---- the settings
+
+/// The names of the settings, in the file and on their rows.
+pub const KEY: &str = "voice_key";
+pub const HOW: &str = "voice_how";
+pub const SEND: &str = "voice_send";
+pub const POINT: &str = "voice_point";
+
+/// The keys it can be, by what they are called here and to the helper. All of them do nothing
+/// when they are pressed alone, except where macOS has been told that fn does.
+pub const KEYS: [&str; 4] = ["right option", "right command", "right control", "fn"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// One of `KEYS`.
+    pub key: &'static str,
+    /// The key is pressed to begin and again to stop, where it is otherwise held.
+    pub press: bool,
+    /// Words go to the chat by themselves, and otherwise to the message box.
+    pub send: bool,
+    /// What the mouse is on goes along with them.
+    pub point: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { key: KEYS[0], press: false, send: true, point: true }
+    }
+}
+
+impl Settings {
+    pub fn read(file: &Value) -> Settings {
+        let on = |key: &str| file[key].as_bool().unwrap_or(true);
+        let key = KEYS.into_iter().find(|key| file[KEY] == *key).unwrap_or(KEYS[0]);
+        Settings { key, press: file[HOW] == "press", send: on(SEND), point: on(POINT) }
+    }
+
+    /// Turn one on to its next choice, and give what is kept of it.
+    pub fn step(&mut self, key: &str) -> Value {
+        if key == KEY {
+            let at = KEYS.iter().position(|key| *key == self.key).unwrap_or(0);
+            self.key = KEYS[(at + 1) % KEYS.len()];
+            return json!(self.key);
+        }
+        let slot = match key {
+            HOW => &mut self.press,
+            SEND => &mut self.send,
+            _ => &mut self.point,
+        };
+        *slot = !*slot;
+        if key == HOW { json!(if *slot { "press" } else { "hold" }) } else { json!(*slot) }
+    }
+
+    /// What to do now that it is on.
+    pub fn how(&self) -> String {
+        let key = self.key;
+        if self.press { format!("Dictation is on. Press the {key} key, talk, and press it again.") } else { format!("Dictation is on. Hold the {key} key, talk, and let go.") }
+    }
+}
+
 // ---- the helper
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +201,8 @@ pub enum Heard {
     /// All of it, and whether it is to be sent.
     Said(String, bool),
     Dropped,
+    /// What the mouse was on while they talked. It comes right before the words it goes with.
+    Pointed(Value),
     /// It has ended, and what there is to say about that.
     Broke(String),
 }
@@ -158,6 +220,7 @@ fn parse(line: &str) -> Option<Heard> {
         "said" if text("text").is_empty() => Heard::Dropped,
         "said" => Heard::Said(text("text"), event["send"].as_bool().unwrap_or(false)),
         "dropped" => Heard::Dropped,
+        "pointed" if event["at"].is_object() => Heard::Pointed(event["at"].clone()),
         "error" if text("say").is_empty() => Heard::Broke(STOPPED.into()),
         "error" => Heard::Broke(text("say")),
         _ => return None,
@@ -182,6 +245,8 @@ pub struct Voice {
     pub words: Option<String>,
     /// The question that was open when they began.
     pub about: Option<String>,
+    /// What they pointed at, for the message that is about to be sent.
+    pub pointed: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -190,6 +255,8 @@ enum Order {
     Folder(PathBuf),
     /// Say this in the pill, for somebody who is in another app.
     Show(&'static str),
+    /// How talking works from now on.
+    Set(Settings),
 }
 
 impl Voice {
@@ -198,11 +265,11 @@ impl Voice {
         let ((orders, rx), (tx, heard)) = (channel(), channel());
         let last = state.join("voice-chat");
         std::thread::spawn(move || {
-            if let Err(why) = hold(&build, &state, &rx, &tx) {
+            if let Err(why) = hold(&build, &state, asked, &rx, &tx) {
                 let _ = tx.send(Heard::Broke(why));
             }
         });
-        let mut voice = Voice { orders: Some(orders), heard, last, claimed: Instant::now(), named: String::new(), ready: false, asked, words: None, about: None };
+        let mut voice = Voice { orders: Some(orders), heard, last, claimed: Instant::now(), named: String::new(), ready: false, asked, words: None, about: None, pointed: None };
         voice.claim();
         voice
     }
@@ -213,8 +280,9 @@ impl Voice {
         for one in &all {
             match one {
                 Heard::Ready => self.ready = true,
-                Heard::Listening => self.words = Some(String::new()),
+                Heard::Listening => (self.words, self.pointed) = (Some(String::new()), None),
                 Heard::Words(words) => self.words = Some(words.clone()),
+                Heard::Pointed(at) => self.pointed = Some(at.clone()),
                 Heard::Said(..) | Heard::Dropped | Heard::Broke(_) => self.words = None,
             }
         }
@@ -232,6 +300,10 @@ impl Voice {
     fn tell(&self, order: Order) {
         // Nobody to tell is a helper that has ended, and that is said by `hear`.
         self.orders.iter().for_each(|tx| drop(tx.send(order.clone())));
+    }
+
+    pub fn set(&self, how: Settings) {
+        self.tell(Order::Set(how));
     }
 
     pub fn show(&self, said: &'static str) {
@@ -276,7 +348,7 @@ impl Drop for Voice {
 }
 
 /// Start the helper and keep it for as long as there is somebody to hear from it.
-fn hold(build: &Path, state: &Path, orders: &Receiver<Order>, heard: &Sender<Heard>) -> Result<(), String> {
+fn hold(build: &Path, state: &Path, asked: bool, orders: &Receiver<Order>, heard: &Sender<Heard>) -> Result<(), String> {
     let program = built(build)?;
     // It was turned off in the meantime.
     if matches!(orders.try_recv(), Err(TryRecvError::Disconnected)) {
@@ -287,6 +359,8 @@ fn hold(build: &Path, state: &Path, orders: &Receiver<Order>, heard: &Sender<Hea
         .arg(std::process::id().to_string())
         .arg("--state")
         .arg(state)
+        // It opens System Settings where macOS is in the way, and only for somebody who asked.
+        .args(asked.then_some("--asked"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -299,6 +373,7 @@ fn hold(build: &Path, state: &Path, orders: &Receiver<Order>, heard: &Sender<Hea
             let line = match order {
                 Order::Folder(folder) => json!({ "op": "names", "names": names(&folder) }),
                 Order::Show(said) => json!({ "op": "show", "text": said }),
+                Order::Set(how) => json!({ "op": "set", "key": how.key, "press": how.press, "send": how.send, "point": how.point }),
             };
             let _ = writeln!(stdin, "{line}");
         }
@@ -456,7 +531,8 @@ pub mod tests {
         assert_eq!(parse(r#"{"event":"said","text":"go","send":true}"#), Some(Heard::Said("go".into(), true)));
         assert_eq!(parse(r#"{"event":"said","text":"go"}"#), Some(Heard::Said("go".into(), false)), "not sent unless it says so");
         assert_eq!(parse(r#"{"event":"said","text":" ","send":true}"#), Some(Heard::Dropped));
-        for line in ["", "{", "[]", r#"{"event":"level","at":3}"#, r#"{"text":"go"}"#] {
+        assert_eq!(parse(r#"{"event":"pointed","at":{"app":"Safari"}}"#), Some(Heard::Pointed(json!({ "app": "Safari" }))));
+        for line in ["", "{", "[]", r#"{"event":"pointed"}"#, r#"{"event":"level","at":3}"#, r#"{"text":"go"}"#] {
             assert_eq!(parse(line), None, "{line}");
         }
     }

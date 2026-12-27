@@ -1,10 +1,14 @@
-// Talking to CuaCode. Hold the right option key, say something and let go: the words come up in a
+// Talking to CuaCode. Hold the key, say something and let go: the words come up in a
 // pill while they are said and go to the chat a moment later. A tap on the key in that moment puts
-// them in the message box instead. Recognized on this Mac by macOS, never kept, and the microphone
-// is on only while the key is down.
+// them in the message box instead. Where that is how it is set, the key is pressed once to begin
+// and once more to stop, and the words can always go to the message box. Recognized on this Mac by macOS, never kept, and the microphone
+// is on only while the pill says so.
 //
 // A chat starts it with --chat <its pid> --state <its state directory>, reads one JSON object a
 // line, and ends it by closing its stdin. `rust/clovi` is what does.
+//
+// `Names.swift` has the names it listens for and puts right, `Pointer.swift` what the mouse was on, and
+// `Pill.swift` what they see and press.
 import AppKit
 import AVFoundation
 import Speech
@@ -16,7 +20,8 @@ func tell(_ event: String, _ more: [String: Any] = [:]) {
 }
 func option(_ name: String) -> String? { CommandLine.arguments.firstIndex(of: name).flatMap { $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1] : nil } }
 
-let basic = ["CuaCode", "clovi", "cmux", "iTerm", "Firefox", "Safari", "Rust", "Swift", "Python", "GitHub"] + NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName)
+let basic = ["CuaCode", "clovi", "cmux", "iTerm", "Firefox", "Safari", "Rust", "Swift", "Python", "GitHub"] + NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName).map { $0.filter { !$0.unicodeScalars.allSatisfy { $0.properties.generalCategory == .format } } }
+let known = Names(state: option("--state"))
 /// Names from the chat: its project and the files in it.
 var names: [String] = []
 let locale = Locale(identifier: "en-US")
@@ -48,7 +53,7 @@ final class Ear {
     /// Sound can be given to it before this is through. It waits in line.
     func begin(_ format: AVAudioFormat) async throws {
         let module = Ear.module(dictates), analyzer = SpeechAnalyzer(modules: [module])
-        let context = AnalysisContext(); context.contextualStrings[.general] = basic + names
+        let context = AnalysisContext(); context.contextualStrings[.general] = known.all(basic + names)
         try await analyzer.setContext(context)
         self.analyzer = analyzer
         reading = Task { [weak self] in
@@ -83,62 +88,34 @@ final class Ear {
     func drop() async { feed?.finish(); await analyzer?.cancelAndFinishNow(); reading?.cancel() }
 }
 
-/// The pill, in the look of the one that says an app is being used.
-final class VoicePill {
-    private let panel: NSPanel, face = NSView(), words = NSTextField(labelWithString: ""), bars = (0..<5).map { _ in CALayer() }
-    private var gone = 0
-    init() {
-        panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.isOpaque = false; panel.backgroundColor = .clear; panel.level = .statusBar; panel.hasShadow = true; panel.ignoresMouseEvents = true
-        panel.hidesOnDeactivate = false; panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        face.wantsLayer = true; face.layer!.backgroundColor = NSColor(white: 0.08, alpha: 0.97).cgColor
-        face.layer!.cornerRadius = 19; face.layer!.cornerCurve = .continuous
-        words.font = .systemFont(ofSize: 14, weight: .medium); words.maximumNumberOfLines = 4; words.lineBreakMode = .byWordWrapping; words.cell!.wraps = true
-        for b in bars { b.backgroundColor = CGColor(srgbRed: 0.23, green: 0.61, blue: 1, alpha: 1); b.cornerRadius = 1.5; face.layer!.addSublayer(b) }
-        face.addSubview(words); panel.contentView = face
-    }
-    func show(_ text: String, quiet: Bool = false) {
-        gone += 1
-        guard let screen = NSScreen.main?.visibleFrame else { return }
-        words.stringValue = text; words.textColor = quiet ? NSColor(white: 1, alpha: 0.6) : .white
-        let fit = words.sizeThatFits(NSSize(width: 520, height: 400)), w = min(520, max(120, fit.width.rounded(.up))) + 66, h = max(38, fit.height.rounded(.up) + 20)
-        panel.setFrame(NSRect(x: (screen.midX - w / 2).rounded(), y: screen.maxY - 8 - h - under(screen), width: w, height: h), display: true)
-        words.frame = NSRect(x: 48, y: ((h - fit.height) / 2).rounded(), width: w - 66, height: fit.height.rounded(.up))
-        level(0)
-        // It can be fading out from the last time, and would stay as faint as it was by then.
-        NSAnimationContext.runAnimationGroup { $0.duration = 0; panel.animator().alphaValue = 1 }
-        panel.alphaValue = 1; panel.orderFrontRegardless()
-    }
-    /// The other pill has the same place while an app is being used. This one goes below it.
-    private func under(_ screen: NSRect) -> CGFloat {
-        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        let top = CGDisplayBounds(CGMainDisplayID()).height - screen.maxY
-        for w in all where (w[kCGWindowOwnerName as String] as? String)?.hasPrefix("cuacode-mac") == true && (w[kCGWindowLayer as String] as? Int ?? 0) > 0 {
-            guard let d = w[kCGWindowBounds as String] as! CFDictionary?, let b = CGRect(dictionaryRepresentation: d) else { continue }
-            if b.width < 700, b.minY < top + 40 { return b.maxY - top }
-        }
-        return 0
-    }
-    func level(_ v: Float) {
-        CATransaction.begin(); CATransaction.setAnimationDuration(0.08)
-        for (i, b) in bars.enumerated() {
-            let tall = 4 + CGFloat(min(1, v * 9)) * 16 * [0.55, 0.85, 1, 0.8, 0.5][i]
-            b.frame = CGRect(x: 16 + CGFloat(i) * 5, y: (face.bounds.height - tall) / 2, width: 3, height: tall)
-        }
-        CATransaction.commit()
-    }
-    func hide(after s: Double) {
-        gone += 1; let mine = gone
-        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [self] in
-            guard gone == mine else { return }
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; panel.animator().alphaValue = 0 }, completionHandler: { [self] in if gone == mine { panel.orderOut(nil) } })
-        }
-    }
-}
-
 final class Talk {
-    private let pill = VoicePill(), engine = AVAudioEngine(), chat = option("--chat").flatMap { pid_t($0) }, state = option("--state")
+    private let pill = VoicePill(), engine = AVAudioEngine(), chat = option("--chat").flatMap { pid_t($0) }, state = option("--state"), pointer = Pointer(chat: option("--chat").flatMap { pid_t($0) })
+    /// Whether what the mouse is on goes along. Only the chat says so.
+    var points = false
+    /// The key: its code, and what is set while it is down. The one on the other side has its own.
+    static let keys: [String: (code: UInt16, flag: UInt)] = ["right option": (61, 0x40), "right command": (54, 0x10), "right control": (62, 0x2000), "fn": (63, 0x800000)]
+    private var chosen = Talk.keys["right option"]!
+    func choose(_ name: String?) {
+        guard let k = name.flatMap({ Talk.keys[$0] }), k.code != chosen.code else { return }
+        // Nobody would see the old one go up.
+        if on { up() }
+        chosen = k; pressed = nil
+    }
+    func flags(_ e: NSEvent) { e.keyCode == chosen.code ? key(e.modifierFlags.rawValue & chosen.flag != 0) : otherKey() }
+    /// The key is pressed to begin and again to stop, and need not be held.
+    var presses = false
+    /// Words go to the chat by themselves, or else to the message box.
+    var sends = true
+    private var pointed: Pointer.Look?, along = true, ticking: Timer?, lastWords = Date()
+    /// A press of the key that may be one for this, and not a part of another shortcut.
+    private var pressed: Date?
+    /// What a button asked for before all of the words were in.
+    private var wish: Bool?, thrown = Set<Int>()
+    /// A microphone that was forgotten is off after this long without a word.
+    private static let silence = 60.0
     private var ear: Ear?, format: AVAudioFormat?, began = Date(), on = false, starting: Task<Void, Error>?
+    /// The last thing said has gone where it goes, which is what a test waits for.
+    private var settled = true
     /// What was said and has not gone to the chat yet.
     private var waiting: String?, turn = 0, letGo = 0, lock: Int32 = -1
 
@@ -167,15 +144,70 @@ final class Talk {
     }
     private func give() { if lock >= 0 { close(lock); lock = -1 } }
 
+    init() {
+        pointer.skips = { [pill] in pill.has($0) }
+        pill.onCancel = { [weak self] in self?.cancel() }
+        pill.onWrite = { [weak self] in self?.settle(send: false) }
+        pill.onSend = { [weak self] in self?.settle(send: true) }
+        pill.onAlong = { [weak self] in self?.along = $0 }
+    }
+
+    /// The key, up or down.
+    func key(_ isDown: Bool) {
+        guard presses else { return isDown ? down() : up() }
+        if isDown { pressed = Date(); return }
+        // Held it is for writing an ø or for another app's shortcut.
+        if let at = pressed, Date().timeIntervalSince(at) < 0.6 { on ? up() : down() }
+        pressed = nil
+    }
+    /// Another key with it is a shortcut of some app. Once there are words it was only a slip.
+    func otherKey(typed: Bool = false) {
+        pressed = nil
+        if typed, !presses, on, lastWords == began { cancel(quiet: true) }
+    }
+
+    /// Three times a second while somebody talks: what goes along, for the pill.
+    private func tick() {
+        guard on else { return }
+        if presses, Date().timeIntervalSince(lastWords) > Talk.silence { wish = false; return up() }
+        let front = NSWorkspace.shared.frontmostApplication, app = front.flatMap { pointer.host.contains($0.processIdentifier) ? nil : $0 }
+        guard points else { return pill.context(nil, in: app, .talking(done: presses)) }
+        pointer.peek { [weak self] seen in guard let self, self.on else { return }; self.pill.context(seen, in: app, .talking(done: self.presses)) }
+    }
+    private func watch() {
+        ticking?.invalidate()
+        let t = Timer(timeInterval: 0.33, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common); ticking = t
+    }
+
+    private func cancel(quiet: Bool = false) {
+        waiting = nil; pointed = nil; wish = nil
+        if on {
+            on = false; letGo += 1
+            engine.inputNode.removeTap(onBus: 0); engine.stop(); give(); pointer.stop(); drop()
+        } else {
+            // The words may not be in yet, and are not wanted when they are.
+            thrown.insert(turn); tell("dropped")
+        }
+        if quiet { pill.hide(after: 0) } else { pill.end("Cancelled", after: 0.8) }
+    }
+    /// Send it now, or put it in the message box.
+    private func settle(send: Bool) {
+        if waiting != nil, !on { return pass(send: send) }
+        wish = send
+        if on { up() }
+    }
+
     private func open(_ from: AVAudioFormat) {
-        began = Date()
+        began = Date(); lastWords = began; wish = nil; along = true; known.load(); watch()
+        if points { pointer.begin() }
         let e = Ear(dictates: true) { [weak self] text in DispatchQueue.main.async {
             guard let self, self.on, !text.isEmpty else { return }
-            self.pill.show(text); tell("words", ["text": text])
+            self.lastWords = Date(); self.pill.show(text); tell("words", ["text": text])
         } }
         e.open(from: from, to: format!); ear = e
         starting = Task { [format] in try await e.begin(format!) }
-        pill.show("Listening", quiet: true); tell("listening")
+        pill.begin(); tell("listening")
     }
     private func heard(_ b: AVAudioPCMBuffer, _ e: Ear?) {
         e?.hear(b)
@@ -191,21 +223,21 @@ final class Talk {
         letGo += 1
         guard !on, format != nil, ours, take() else { return }
         let input = engine.inputNode, f = input.outputFormat(forBus: 0)
-        guard f.sampleRate > 0, f.channelCount > 0 else { give(); pill.show("No microphone", quiet: true); pill.hide(after: 2); return }
+        guard f.sampleRate > 0, f.channelCount > 0 else { give(); pill.end("No microphone", after: 2); return }
         on = true; open(f)
         input.installTap(onBus: 0, bufferSize: 1024, format: f) { [weak self, ear] b, _ in self?.heard(b, ear) }
         engine.prepare()
         do { try engine.start() } catch {
-            on = false; input.removeTap(onBus: 0); give(); drop()
+            on = false; input.removeTap(onBus: 0); give(); pointer.stop(); drop()
             // What was said before this has to go somewhere.
             if waiting != nil { pass(send: false) }
-            pill.show("The microphone did not start", quiet: true); pill.hide(after: 2)
+            pill.end("The microphone did not start", after: 2)
         }
     }
     /// From the chat, about what became of it.
     func show(_ text: String) {
         guard !on, waiting == nil else { return }
-        pill.show(text, quiet: true); pill.hide(after: 2.4)
+        pill.end(text, after: 2.4)
     }
     func up() {
         guard on else { return }
@@ -226,34 +258,71 @@ final class Talk {
 
     private func finish(_ held: Double) {
         guard let e = ear, let s = starting else { return }
+        ticking?.invalidate()
         // A tap: what is waiting goes in the message box, and otherwise it was for something else.
         if held < 0.3 {
-            drop()
+            pointer.stop(); drop()
             if waiting != nil { pass(send: false) } else { pill.hide(after: 0) }
             return
         }
         // Somebody who goes on talking within that moment is saying one thing.
         let before = waiting; waiting = nil
+        pointed = points ? pointer.end() : nil
         turn += 1; let mine = turn
+        if let look = pointed {
+            let front = NSWorkspace.shared.frontmostApplication, app = front.flatMap { pointer.host.contains($0.processIdentifier) ? nil : $0 }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let seen = look.wait(1.5)
+                DispatchQueue.main.async { [self] in if turn == mine, !on, waiting != nil { pill.context(seen, in: app, .waiting) } }
+            }
+        }
         Task {
             var text = ""
             do { try await s.value; text = await e.end() } catch { text = "" }
-            text = [before ?? "", text].filter { !$0.isEmpty }.joined(separator: " ")
-            await MainActor.run { [text] in
-                guard !text.isEmpty else { tell("dropped"); if turn == mine, !on { pill.show("Didn't catch that", quiet: true); pill.hide(after: 1.4) }; return }
-                guard turn == mine, !on else { tell("said", ["text": text, "send": true]); return }
-                waiting = text; pill.show(text)
+            await MainActor.run { [heard = text] in
+                if thrown.remove(mine) != nil { return }
+                // What was spelled is learned from the words as they came.
+                let new = known.learn(heard)
+                let text = [before ?? "", known.fix(heard, basic + names)].filter { !$0.isEmpty }.joined(separator: " ")
+                if !new.isEmpty { tell("learned", ["names": new]) }
+                guard !text.isEmpty else { settled = true; tell("dropped"); if turn == mine, !on { pill.end("Didn't catch that", after: 1.4) }; return }
+                guard turn == mine, !on else { tell("said", ["text": text, "send": sends]); return }
+                waiting = text
+                let asked = wish; wish = nil
                 // Nobody takes back a yes or a stop.
-                let short = text.split(separator: " ").count <= 3
-                DispatchQueue.main.asyncAfter(deadline: .now() + (short ? 0 : 1.2)) { [self] in if turn == mine, waiting != nil, !on { pass(send: true) } }
+                if let way = asked ?? (sends ? text.split(separator: " ").count <= 3 ? true : nil : false) { return pass(send: way) }
+                pill.show(text); pill.stage(.waiting)
+                leave(mine, 1.2, NSEvent.mouseLocation)
             }
+        }
+    }
+    /// Send it in a moment, unless somebody has gone to the pill to do something about it. A mouse
+    /// that was there all along has not.
+    private func leave(_ mine: Int, _ after: Double, _ was: NSPoint) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + after) { [self] in
+            guard turn == mine, waiting != nil, !on else { return }
+            let at = NSEvent.mouseLocation
+            if at != was, pill.has(CGPoint(x: at.x, y: CGDisplayBounds(CGMainDisplayID()).height - at.y)) { return leave(mine, 0.4, was) }
+            pass(send: true)
         }
     }
     private func pass(send: Bool) {
         guard let text = waiting else { return }
         waiting = nil
-        tell("said", ["text": text, "send": send])
-        pill.show(send ? text : "In the message box", quiet: true); pill.hide(after: 0.9)
+        // It was looked at since the key went up, so there is hardly ever anything to wait for.
+        // What goes in the message box is sent later or never, and nothing of the screen with it.
+        let look = send && points && along ? pointed : nil
+        pointed = nil
+        if let look {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let seen = look.wait(1.5)
+                DispatchQueue.main.async {
+                    if let seen { tell("pointed", ["at": seen.told]) }
+                    tell("said", ["text": text, "send": send]); self.settled = true
+                }
+            }
+        } else { tell("said", ["text": text, "send": send]); settled = true }
+        pill.end(send ? text : "In the message box", after: 0.9)
     }
 
     /// The same with a recording in place of the microphone, for a test without anybody there.
@@ -265,8 +334,10 @@ final class Talk {
             try file.read(into: b, frameCount: n); heard(b, ear)
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        await MainActor.run { on = false; finish(9) }
-        try await Task.sleep(nanoseconds: 2_600_000_000)
+        await MainActor.run { on = false; settled = false; finish(9) }
+        // A busy Mac can take a while over the last words.
+        for _ in 0..<100 { try await Task.sleep(nanoseconds: 100_000_000); if await MainActor.run(body: { settled }) { break } }
+        try await Task.sleep(nanoseconds: 200_000_000)
     }
 }
 
@@ -274,22 +345,59 @@ setbuf(stdout, nil)
 signal(SIGPIPE, SIG_DFL)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+// For a test without a microphone or a mouse: what is made of these words, and of this path.
+if let said = option("--fix") {
+    let new = known.learn(said)
+    tell("fixed", ["text": known.fix(said, basic), "learned": new]); exit(0)
+}
+if let path = option("--shape") {
+    let p = ((try? JSONSerialization.jsonObject(with: Data(path.utf8))) as? [[Double]] ?? []).map { Spot(at: CGPoint(x: $0[0], y: $0[1]), time: $0[2]) }
+    switch Pointer.shape(p) {
+    case .circled(let r): tell("circled", ["box": [r.minX, r.minY, r.width, r.height]])
+    case .rested(let all): tell("rested", ["at": all.map { [$0.x, $0.y] }])
+    case nil: tell("nothing")
+    }
+    exit(0)
+}
 let talk = Talk()
+if let state = option("--state") {
+    DispatchQueue.global(qos: .utility).async {
+        let found = Names.inChats(state)
+        DispatchQueue.main.async { known.take(found) }
+    }
+}
 Task {
     func fail(_ say: String) -> Never { tell("error", ["say": say]); exit(1) }
-    do { try await talk.ready() } catch { fail(error.localizedDescription) }
+    /// Say what macOS has to allow. Somebody who just turned this on gets the page for it too.
+    func need(_ page: String, _ say: String) -> Never {
+        if CommandLine.arguments.contains("--asked"), let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + page) { NSWorkspace.shared.open(url) }
+        fail(say)
+    }
     if let i = CommandLine.arguments.firstIndex(of: "--play") {
+        do { try await talk.ready() } catch { fail(error.localizedDescription) }
         for f in CommandLine.arguments[(i + 1)...] { do { try await talk.play(f) } catch { fail(error.localizedDescription) } }
         exit(0)
     }
     let who = "the terminal this chat is in"
-    guard await AVCaptureDevice.requestAccess(for: .audio) else { fail("macOS does not let \(who) use the microphone. Allow it in System Settings > Privacy & Security > Microphone, then turn voice on again.") }
+    // Both before the speech model, which can take a minute to arrive. A no they give right here
+    // is an answer, and the page is only for one from before.
+    let before = AVCaptureDevice.authorizationStatus(for: .audio)
+    if await !AVCaptureDevice.requestAccess(for: .audio) {
+        let say = "macOS does not let \(who) use the microphone. Allow it in System Settings > Privacy & Security > Microphone, then turn voice on again."
+        if before == .notDetermined { fail(say) } else { need("Privacy_Microphone", say) }
+    }
     // The key is seen in other apps only with this.
-    guard AXIsProcessTrusted() else { fail("macOS does not let \(who) see the key in other apps. Allow it in System Settings > Privacy & Security > Accessibility, then turn voice on again.") }
+    guard AXIsProcessTrusted() else {
+        // Asked for, the terminal is in the list there, to be turned on.
+        if CommandLine.arguments.contains("--asked") { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary); try? await Task.sleep(nanoseconds: 500_000_000) }
+        need("Privacy_Accessibility", "macOS does not let \(who) see the key in other apps. Allow it in System Settings > Privacy & Security > Accessibility, then turn voice on again.")
+    }
+    do { try await talk.ready() } catch { fail(error.localizedDescription) }
     await MainActor.run {
-        let key: (NSEvent) -> Void = { e in if e.keyCode == 61 { e.modifierFlags.contains(.option) ? talk.down() : talk.up() } }
+        let key: (NSEvent) -> Void = { talk.flags($0) }
         NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: key)
         NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { key($0); return $0 }
+        NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { talk.otherKey(typed: $0.type == .keyDown) }
         tell("ready")
     }
 }
@@ -299,6 +407,9 @@ if !CommandLine.arguments.contains("--play") {
             guard let c = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
             if c["op"] as? String == "show", let text = c["text"] as? String { DispatchQueue.main.async { talk.show(text) } }
             if c["op"] as? String == "names" { let all = c["names"] as? [String] ?? []; DispatchQueue.main.async { names = Array(all.prefix(60)) } }
+            if c["op"] as? String == "set" {
+                DispatchQueue.main.async { talk.choose(c["key"] as? String); talk.presses = c["press"] as? Bool == true; talk.sends = c["send"] as? Bool != false; talk.points = c["point"] as? Bool == true }
+            }
         }
         exit(0)          // the chat is gone
     }.start()

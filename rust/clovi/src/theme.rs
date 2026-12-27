@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use cuacode::steps::Kind;
 use cuacode_term::ink;
-use ratatui::style::Color;
+use ratatui::style::{Color, Style};
 
 /// Set once the terminal is known not to draw 24-bit colour.
 static FEW: OnceLock<()> = OnceLock::new();
@@ -104,7 +104,7 @@ pub fn work(kind: Kind) -> Color {
         Kind::Run => tone((0xf0, 0xa0, 0x6c)),
         Kind::Edit | Kind::Write | Kind::Move | Kind::Undo | Kind::Mkdir => green(),
         Kind::Delete => red(),
-        Kind::Agent | Kind::Look | Kind::Use | Kind::Show | Kind::Ask | Kind::Other => tone((0xf2, 0x9a, 0xc9)),
+        Kind::Agent | Kind::Look | Kind::Use | Kind::Open | Kind::Show | Kind::Ask | Kind::Other => tone((0xf2, 0x9a, 0xc9)),
     }
 }
 
@@ -113,6 +113,32 @@ pub fn mix(from: Color, to: Color, along: f32) -> Color {
     let (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) = (from, to) else { return if along > 0.5 { to } else { from } };
     let part = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * along.clamp(0.0, 1.0)).round() as u8;
     Color::Rgb(part(r, x), part(g, y), part(b, z))
+}
+
+/// A file in a message, and a skill: its colour, and a little of it behind the words.
+pub fn file(ground: Color) -> Style {
+    boxed(amber(), ground)
+}
+pub fn skill(ground: Color) -> Style {
+    boxed(work(Kind::Read), ground)
+}
+fn boxed(colour: Color, ground: Color) -> Style {
+    Style::new().fg(colour).bg(mix(ground, colour, 0.16))
+}
+
+/// The words "computer use" as they are laid out. `draw::glow` finds them by it, and gives each
+/// letter its own colour.
+pub fn computer() -> Color {
+    cursor("blue")
+}
+
+/// The colours the agent's cursor can have, one into the next and back again. One of them is one
+/// further on.
+pub fn flowing(at: f32) -> Color {
+    const ROUND: [&str; 6] = ["blue", "purple", "pink", "orange", "pink", "purple"];
+    let at = at.rem_euclid(ROUND.len() as f32);
+    let n = at as usize % ROUND.len();
+    mix(cursor(ROUND[n]), cursor(ROUND[(n + 1) % ROUND.len()]), at.fract())
 }
 
 /// The colours the agent's cursor can have on the screen, by the worker's names.

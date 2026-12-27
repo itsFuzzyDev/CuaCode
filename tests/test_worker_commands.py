@@ -219,6 +219,14 @@ try:
               "worker exited:\n" + "".join(w.err)[-2000:])
         check(f"{cmd!r} says something about {expect}", bool(said), said[:200])
 
+    # The settings for it, over the wire: the later limit is its own, and /compact says both.
+    w.send("cmd", {"action": "compact.set", "key": "again", "value": "475k"})
+    got = {r["key"]: r["value"] for r in w.wait("compaction").get("rows", [])}
+    check("compact.set answers with what is set now", got.get("again") == "475k", got)
+    w.chat("/compact 400k")
+    said, _ = w.notice("Compacts automatically")
+    check("/compact leaves the later limit and says it", "400k" in said and "475k" in said, said)
+
     # A command with a request behind it says the request was not sent, rather
     # than losing it without a word.
     w.chat("/compact auto then fix the parser")

@@ -67,8 +67,13 @@ def test_a_message_later_adds_to_the_end():
     spoken = [m for m in SENT[-1]["messages"] if "The second" in str(m.get("content"))]
     assert len(spoken) == 1 and "[voice, in Safari] The second" in str(spoken[0]["content"]), "the model is told what was said out loud"
     assert "[voice" not in str(said) and "<drawings>" in str(said), "what is still on the screen is said"
+    assert "<computer_use>" not in str(SENT[-1]), "nobody said it"
+    # Naming computer use tells the model so, beside the words, and says it on the screen.
+    events = list(w.turn("Try computer use for this"))
+    assert "<computer_use>" in str(SENT.pop()["messages"][-1]["content"])
+    assert any(d.get("state") == "notice" and d["token"].startswith("Computer use mentioned\n") for t, d in events if t == "token"), events
     # The same after the chat was closed and opened again.
-    again = Session.open(w.sess.id).messages()
+    again =Session.open(w.sess.id).messages()
     sent = [m for m in SENT[-1]["messages"] if m.get("role") != "system"]
     assert again[:len(sent)] == sent, difference(json.dumps(sent), json.dumps(again[:len(sent)]))
 

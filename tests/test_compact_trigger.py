@@ -8,12 +8,16 @@ answer, so a 300k model behind a bridge that publishes no window need not fold a
     python3 tests/test_compact_trigger.py
 """
 
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from handler import config
+os.environ["CUACODE_HOME"] = tempfile.mkdtemp(prefix="compact-check-")
+
+from handler import compaction, config
 from handler.agent import compact
 
 FAILS = []
@@ -59,6 +63,48 @@ resolved = {"providers": {"opencode": {
     "model": MODEL, "model_params": {MODEL: {"compact": 295000}}}}}
 check("an unset model still finds its own count",
       compact.trigger({"provider": "opencode"}, resolved) == 295000)
+
+# After the first time a chat starts again from what was kept, so it can have a later limit.
+BIG = {"provider": "opencode", "model": "big"}
+twice = {"compact": 400000, "compact_again": 475000, "providers": {"opencode": {"model_params": {
+    MODEL: {"context_window": 300000, "compact": 295000}, "big": {"context_window": 1000000}}}}}
+at = lambda settings, cfg: (compact.trigger(settings, cfg), compact.trigger(settings, cfg, again=True))
+check("the times after the first have their own limit", at(BIG, twice) == (400000, 475000), at(BIG, twice))
+check("a model with its own count keeps it every time", at(SETTINGS, twice) == (295000, 295000), at(SETTINGS, twice))
+check("without one it is the same every time", at(BIG, {**twice, "compact_again": None}) == (400000, 400000))
+check("a later limit works over the automatic first one", at(BIG, {**twice, "compact": None}) == (400000, 475000))
+check("only the first time", at(BIG, {**twice, "compact_again": 0}) == (400000, 0))
+check("off is off, whatever is set for later", at(BIG, {**twice, "compact": 0}) == (0, 0))
+
+# How much of the recent end stays, which never fills what the chat is compacted to.
+check("what is kept is what was asked for", compact.kept(400000, 50000) == 50000, compact.kept(400000, 50000))
+check("and no more than fits", compact.kept(400000, 1e9) == 144000, compact.kept(400000, 1e9))
+talk = [{"t": "user", "text": "word " * 200} for _ in range(400)]
+size = compact.tokens(talk)
+ends = [compact.plan(talk, size, size - 1, keep)["end"] for keep in (5000, 20000)]
+check("keeping more leaves more as it was", ends[1] < ends[0] < len(talk), ends)
+
+# As a menu sets and reads them.
+config.save({**config.load(), "providers": twice["providers"]})
+rows = lambda again=False: {r["key"]: r for r in compaction.listed(BIG, again)["rows"]}
+check("nothing is set at first", [r["value"] for r in rows().values()] == ["auto", "same", "auto"], rows())
+check("nothing over the model's window is offered",
+      all(compaction.size(c) < 300000 for r in compaction.listed(SETTINGS, False)["rows"] for c in r["choices"]))
+compaction.put("first", "400k"); compaction.put("again", "475K"); compaction.put("keep", "50k")
+got = rows(True)
+check("each is what was typed", [(r["value"], r["at"]) for r in got.values()]
+      == [("400k", 400000), ("475k", 475000), ("50k", 50000)], got)
+check("a size that is not in the list is in it once it is set", "475k" in got["again"]["choices"], got["again"])
+for key, bad in (("first", "banana"), ("first", "4k"), ("again", "2%"), ("first", "inf"), ("keep", "40%"), ("keep", "1k"), ("nope", "400k")):
+    try: compaction.put(key, bad)
+    except ValueError: refused = True
+    else: refused = False
+    check(f"{key} refuses {bad}", refused)
+check("a refused one changes nothing", rows(True) == got)
+compaction.put("first", "off")
+check("with no first time there is none after it", "again" not in rows(), rows())
+compaction.put("first", "auto"); compaction.put("again", "same"); compaction.put("keep", "auto")
+check("all of them can be given back", [r["value"] for r in rows().values()] == ["auto", "same", "auto"], rows())
 
 print()
 print("failed:", len(FAILS))

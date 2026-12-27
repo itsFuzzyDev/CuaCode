@@ -1,6 +1,8 @@
-import json, queue, sys, threading, time, uuid
+import json, queue, re, sys, threading, time, uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
+
+from handler.session.store import heard
 
 
 @dataclass
@@ -60,12 +62,33 @@ def _said_from():
     return _mac.place() or True
 
 
+def spoken(data: dict, sees: bool) -> dict:
+    """Put what the mouse was on while a message was said into it, and give what the model gets
+    besides the words, for the screen to show. The picture goes with the ones that were attached,
+    and only to a model that can see: nobody attached this one, so nobody is told it was not sent."""
+    voice, at = data.get("voice"), data.pop("pointed", None)
+    if not voice: return {}
+    if not isinstance(at, dict): return {"context": got} if (got := heard(voice)) else {}
+    # An app's own words, which must not read as the end of the block they are in.
+    clean = lambda s, n: " ".join(re.sub(r"[<>]", "", str(s)).split())[:n]
+    b64 = at.get("picture") if sees else None
+    data["voice"] = {"where": voice, "app": clean(at.get("app") or "an app", 40), "how": "circled" if at.get("how") == "circled" else "rested",
+                     "words": [w for w in (clean(w, 210) for w in (at.get("words") or [])[:40]) if w], "picture": bool(b64)}
+    got = heard(data["voice"])
+    if b64:
+        data["images"] = [*(data.get("images") or []), {"name": f"circled in {data['voice']['app']}.jpg", "b64": b64}]
+        got["picture"] = {"name": data["images"][-1]["name"], "b64": b64}
+    return {"context": got}
+
+
 class IPC:
     def __init__(self):
         self.inbox: queue.Queue[Envelope] = queue.Queue()
         self._lock = threading.Lock()
         self._pending: dict[str, Callable[[Envelope], None]] = {}
         self.terminal_info: dict = {}
+        # Whether the model takes pictures, which the worker knows.
+        self.sees: Callable[[], bool] = lambda: True
         self._cancel = threading.Event()
         # Handed straight to generate(), which clears it as it consumes it:
         # one press moves one call.
@@ -210,8 +233,8 @@ class IPC:
             self._steer = [e for e in self._steer if _is_command(e)]
         out = []
         for e in got:
-            self.send("status", {"type": "chat_read"}, id_=e.id)
             d = e.data or {}
+            self.send("status", {"type": "chat_read", **spoken(d, self.sees())}, id_=e.id)
             text = d.get("text") or ""
             images = [a for a in (d.get("images") or []) if isinstance(a, dict) and a.get("b64")]
             if text.strip() or images: out.append({"text": text, "images": images, **({"voice": d["voice"]} if d.get("voice") else {})})

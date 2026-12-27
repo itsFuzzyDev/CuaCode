@@ -49,7 +49,13 @@ def blank() -> dict:
         # did before there was a setting.
         "compactor": {"provider": "", "model": ""},
         "permission": {"mode": "ask", "provider": "", "model": ""},
+        # Where a chat is compacted the first time, where after that, and how much of its
+        # recent end stays. None is by the model's size, the same as the first, and a share.
         "compact": None,
+        "compact_again": None,
+        "compact_keep": None,
+        # Whether the agent may use the apps on this computer at all. Only a Mac has this one.
+        "computer_use": True,
         "always_skills": [],
         "providers": {name: {"model": "", "api_key": "", "params": {}, "model_params": {}}
                       for name in sorted(providers.PROVIDERS)},
@@ -212,7 +218,7 @@ def set_default_effort(level: str) -> dict:
     return save(cfg)
 
 
-def set_compact(value) -> dict:
+def set_compact(value, key: str = "compact") -> dict:
     """Where the conversation folds: None for the automatic ratio, a number over 1
     for a token count, under 1 for a share of the window, 0 to never fold.
 
@@ -224,10 +230,13 @@ def set_compact(value) -> dict:
     This is the default for every model. A model with a different window can name
     its own count under `model_params[<model>].compact`, which wins for that model
     and leaves the rest alone.
+
+    `key` is `compact` for the first time in a chat, `compact_again` for the times after
+    that, where None is the same as the first, or `compact_keep`, which is a token count.
     """
     cfg = load()
-    if value is None: cfg.pop("compact", None)
-    else: cfg["compact"] = value
+    if value is None: cfg.pop(key, None)
+    else: cfg[key] = value
     return save(cfg)
 
 
@@ -249,6 +258,15 @@ def set_permission_mode(mode: str) -> dict:
     cfg = load()
     was = cfg.get("permission")
     cfg["permission"] = {**(was if isinstance(was, dict) else {"provider": "", "model": ""}), "mode": mode}
+    return save(cfg)
+
+def computer_use(cfg: dict = None) -> bool:
+    """Whether the person lets the agent use apps. On until they turn it off."""
+    return (cfg or current()).get("computer_use") is not False
+
+def set_computer_use(on: bool) -> dict:
+    cfg = load()
+    cfg["computer_use"] = bool(on)
     return save(cfg)
 
 def permission_decider(cfg: dict = None) -> tuple:
@@ -302,7 +320,7 @@ def model_for(name: str, cfg: dict = None) -> str:
 
 # Params that describe how this pairing is *described*, not what is sent. Read
 # by name where needed, stripped from everything bound for the wire.
-LOCAL_KEYS = frozenset({"context_window", "compact"})
+LOCAL_KEYS = frozenset({"context_window", "compact", "compact_again"})
 
 def local_param(name: str, model: str, key: str, cfg: dict = None):
     """A LOCAL_KEY for this provider/model pair, per-model over provider-wide."""

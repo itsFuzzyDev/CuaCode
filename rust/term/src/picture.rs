@@ -38,7 +38,7 @@ const FIRST: u32 = 0xc1_1000;
 /// How many numbers have been given out, for taking the pictures back at the end.
 static GIVEN: AtomicU32 = AtomicU32::new(0);
 
-const HOLDER: char = '\u{10eeee}';
+pub const HOLDER: char = '\u{10eeee}';
 /// The most rows or columns a picture can have.
 pub(crate) const MARKS: u16 = 297;
 /// Placeholders say which row and column of the picture they are by these, in this order:

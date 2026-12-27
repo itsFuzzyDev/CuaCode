@@ -308,13 +308,15 @@ On a Mac, `app_open`, `look` and `act` work in one app's window behind the
 user's own, through a helper in `native/mac` that `tools/_mac.py` starts. It
 has its own cursor and never takes the user's. A pill on the desktop says which
 app is in use and has Watch and Stop, and the frontend gets a live picture as
-`screen` status events. It needs Accessibility and Screen Recording for the
-terminal. A model that cannot see can work from the numbered lists.
+`screen` status events. It is off until macOS
+allows Accessibility and Screen & System Audio Recording for the terminal, and
+`/settings` in clovi, "Computer use", says which is missing, opens the page for
+it, and turns it off. A model that cannot see can work from the numbered lists.
 
 When an app is open already the user is asked if their window can be used, and
 which one when there are several, for that chat or for 6 hours up to always. No
 means a new window. In bypass mode only password apps and System Settings are
-asked about. What was allowed for longer is in `apps.json` in the state directory, and `/settings`
+asked about, unless "In bypass mode" in that list of apps is set to ask. What was allowed for longer is in `apps.json` in the state directory, and `/settings`
 in clovi takes it back under "Apps it can use".
 
 clovi sends a notification when a reply is finished and when the user has to
@@ -322,9 +324,15 @@ answer something, while they are in another app. `/settings`, "Notifications",
 has when, what it says, and a test.
 
 On a Mac with macOS 26 or later, `/voice` in clovi lets the user talk to the
-chat from any app: hold the right option key, talk, let go. It is recognized on
+chat from any app: hold the right option key, talk, let go. "Dictation" in
+`/settings` changes the key, and whether it is held or pressed to start and stop. It is recognized on
 the Mac itself, by `native/mac/voice`. It can refuse a permission and never
-give one.
+give one. Names it gets wrong are learned when the user spells one out next to
+the wrong word ("tidy TYDO"), and are kept in `voice-names.txt` in the state
+directory, one `Name = heard, as` a line, which can be edited by hand. What the
+mouse is on while they talk is sent along, with a picture where they drew a
+circle; "Show screen context" in `/settings`, "Computer use", turns that off. The
+message in the chat shows all that was sent along.
 
 On Windows and Linux it uses the pointer, through `screenshot`, `click` and the
 others, and puts its terminal and the app side by side. That needs a real vision

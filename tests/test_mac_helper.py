@@ -18,7 +18,7 @@ TMP = Path(tempfile.mkdtemp(prefix="mac-helper-check-"))
 os.environ["CUACODE_HOME"] = str(TMP / "home")
 
 from handler.session import store
-from handler import apps, looks
+from handler import apps, computer, config, looks
 from tools import _mac, loader
 
 FAKE = '''#!%s
@@ -60,6 +60,9 @@ def helper():
     _mac.HELPER = _mac.Helper()
     _mac._answers.clear(); _mac._lent.clear(); _mac._unasked.clear()
     apps._path().unlink(missing_ok=True)
+    computer._fine = computer._asked = False
+    computer.missing = lambda ask="": []
+    config.set_computer_use(True)
 
 
 def ctx(answer=None, **more):
@@ -316,6 +319,37 @@ def test_bypass_asks_nothing_but_about_passwords():
         assert asks or not _mac._answers, "another mode asks again"
 
 
+def test_bypass_can_be_set_to_ask_about_apps():
+    helper()
+    apps._path().unlink(missing_ok=True)
+    assert apps.bypass() == "all"
+    c, asked, _ = ctx(_mac.YES, permissions="bypass")
+    _mac.ask(c, "look", app="Firefox")
+    assert not asked
+    # It counts in a chat where it was let in already, and an app that is allowed is still that.
+    apps.set_bypass("ask")
+    _mac.ask(c, "look", app="Firefox")
+    assert len(asked) == 1, asked
+    apps.allow("org.mozilla.firefox", "Firefox", "Always")
+    c, asked, _ = ctx(_mac.YES, permissions="bypass")
+    _mac.ask(c, "look", app="Firefox")
+    assert not asked and apps.bypass() == "ask" and [a["name"] for a in apps.listed()] == ["Firefox"], asked
+    apps.forget("org.mozilla.firefox")
+    assert apps.bypass() == "ask" and not apps.listed()
+    # The mode that never asks still does not.
+    c, asked, _ = ctx(_mac.YES, permissions="off")
+    _mac.ask(c, "look", app="Firefox")
+    assert not asked
+    apps.set_bypass("all")
+    assert apps.bypass() == "all"
+    apps._path().write_text("{")
+    assert apps.bypass() == "ask" and not apps.listed(), "one that cannot be read allows nothing"
+    apps._path().unlink()
+    try: apps.set_bypass("some")
+    except ValueError: pass
+    else: raise AssertionError("there is no such choice")
+
+
 def test_asking_again_after_bypass_asks_about_what_it_let_in():
     for mode in ("bypass", "off"):
         helper()
@@ -354,6 +388,45 @@ def test_what_was_let_in_without_a_question_goes_back():
     assert len(asked) == 1, asked
     # That very copy of the app, and the window they said yes to is the one it goes to.
     assert ("give back", {"app": "pid:7", "keep": []}) in sent and ("use", {"app": "Firefox", "wid": 70}) in sent, sent
+
+
+def test_no_app_is_used_until_macos_allows_it_and_the_person_has_it_on():
+    helper()
+    asked, lacks = [], ["control", "screen"]
+    computer.missing = lambda ask="": (ask and asked.append(ask)) or list(lacks)
+    c, _, _ = ctx(_mac.YES)
+    def refused(**more):
+        for op, args in (("open", {"app": "Firefox"}), ("look", {}), ("act", {"app": "Firefox", "steps": []}), ("show", {"marks": []})):
+            try: _mac.ask({**c, **more}, op, **args)
+            except RuntimeError as e: said = str(e)
+            else: raise AssertionError(f"{op} was done")
+        return said
+    # With nobody there, macOS is not made to ask. Otherwise it is once, however often it is tried.
+    refused(ask_user=None); assert asked == [], asked
+    said = refused(); refused()
+    assert asked == ["control"] and all(computer.NEEDS[n][0] in said for n in lacks), (asked, said)
+    assert _mac.HELPER._proc is None, "the helper was started for nothing"
+    assert not computer.state()["on"] and computer.state()["missing"] == [computer.NEEDS[n][0] for n in lacks]
+    lacks.remove("control")
+    said = refused(); assert "Accessibility" not in said and computer.NEEDS["screen"][0] in said, said
+    lacks.clear()                       # allowed while the chat is open, and nothing is started again
+    assert computer.state() == {"on": True, "missing": []}
+    assert _mac.ask(c, "look", app="Firefox")["op"] == "look"
+    computer.turn(False)
+    refused(); assert not computer.state()["on"]
+    computer.turn(True)
+    assert _mac.ask(c, "look", app="Firefox")["op"] == "look"
+
+
+def test_turning_it_on_opens_the_page_for_one_thing_at_a_time():
+    helper()
+    asked, opened, run = [], [], computer.subprocess.run
+    computer.missing = lambda ask="": (ask and asked.append(ask)) or ["control", "screen"]
+    computer.subprocess.run = lambda args, **k: opened.append(args) if args[0] == "open" else run(args, **k)
+    try:
+        computer.turn(True); computer.turn(False)
+        assert asked == ["control"] and len(opened) == 1 and opened[0][1].endswith(computer.NEEDS["control"][1]), (asked, opened)
+    finally: computer.subprocess.run = run
 
 
 def test_how_it_looks_goes_round_and_reaches_the_helper():

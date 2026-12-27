@@ -9,7 +9,8 @@ use cuacode_term::text::columns;
 use ratatui::style::Style;
 use serde_json::{Value, json};
 
-use crate::theme;
+use crate::pill::dots;
+use crate::{icons, theme};
 
 /// Something in the message that stands for more than its own words.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +21,8 @@ pub enum Chip {
     Image(Image, Option<String>),
     /// A paste too long to read in the box.
     Paste(String),
+    /// Words of the chat that what comes after them is about.
+    Quote(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -300,7 +303,11 @@ impl Draft {
         for (at, unit) in units.iter().enumerate() {
             let chip = match unit {
                 Unit::Char(c) => {
-                    out.text.push(*c);
+                    // The space a chip has after it is nothing at the start of a line.
+                    let after = at.checked_sub(1).is_some_and(|at| matches!(units[at], Unit::Chip(Chip::Quote(_))));
+                    if !(after && *c == ' ') {
+                        out.text.push(*c);
+                    }
                     continue;
                 }
                 Unit::Chip(chip) => chip,
@@ -320,6 +327,18 @@ impl Draft {
                 }
                 Chip::Paste(text) => {
                     out.text.push_str(text);
+                    continue;
+                }
+                Chip::Quote(text) => {
+                    out.text.truncate(out.text.trim_end().len());
+                    if !out.text.is_empty() {
+                        out.text.push_str("\n\n");
+                    }
+                    for line in text.lines() {
+                        out.text.push_str(format!("> {line}").trim_end());
+                        out.text.push('\n');
+                    }
+                    out.text.push('\n');
                     continue;
                 }
             };
@@ -354,6 +373,7 @@ impl Draft {
                 (Unit::Chip(Chip::File(path)), _) => out.push(json!({ "file": path })),
                 (Unit::Chip(Chip::Image(image, from)), _) => out.push(json!({ "image": image.name, "b64": &*image.b64, "from": from })),
                 (Unit::Chip(Chip::Paste(text)), _) => out.push(json!({ "paste": text })),
+                (Unit::Chip(Chip::Quote(text)), _) => out.push(json!({ "quote": text })),
             }
         }
         json!({ "caret": self.caret, "units": out })
@@ -369,6 +389,8 @@ impl Draft {
                 self.units.push(Unit::Chip(Chip::File(path)));
             } else if let Some(paste) = text(&part["paste"]) {
                 self.units.push(Unit::Chip(Chip::Paste(paste)));
+            } else if let Some(quote) = text(&part["quote"]) {
+                self.units.push(Unit::Chip(Chip::Quote(quote)));
             } else if let (Some(name), Some(b64)) = (text(&part["image"]), text(&part["b64"])) {
                 self.units.push(Unit::Chip(Chip::Image(Image { name, b64: b64.into() }, text(&part["from"]))));
             }
@@ -378,10 +400,12 @@ impl Draft {
 
     // ---- drawing
 
-    /// Which picture each unit is, counting from one. Zero for everything else.
+    /// Which picture each unit is, counting from one. A character is `FIRST` or `REST` where it is
+    /// of the words "computer use". Zero for everything else.
     fn numbers(&self) -> Vec<usize> {
         let mut n = 0;
-        self.units
+        let mut out: Vec<usize> = self
+            .units
             .iter()
             .map(|u| match u {
                 Unit::Chip(Chip::Image(..)) => {
@@ -390,12 +414,32 @@ impl Draft {
                 }
                 _ => 0,
             })
-            .collect()
+            .collect();
+        for (from, to) in named(&self.chars()) {
+            out[from..to].fill(REST);
+            out[from] = FIRST;
+        }
+        out
+    }
+
+    /// One character for each unit, which for a chip is one that is in no word.
+    fn chars(&self) -> Vec<char> {
+        self.units.iter().map(|u| if let Unit::Char(c) = u { *c } else { '\u{fffc}' }).collect()
+    }
+
+    /// How many times computer use is named in it.
+    pub fn names(&self) -> usize {
+        let numbers = self.numbers();
+        self.units.iter().zip(numbers).filter(|(u, n)| matches!(u, Unit::Char(_)) && *n == FIRST).count()
     }
 
     fn wide(&self, at: usize, numbers: &[usize]) -> usize {
         match &self.units[at] {
-            Unit::Char(c) => unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0),
+            Unit::Char(c) => {
+                // The icon is in front of the first letter, and goes where that goes.
+                let icon = if numbers[at] == FIRST { icons::pointer().map_or(0, |(text, _)| columns(&text)) } else { 0 };
+                icon + unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0)
+            }
             Unit::Chip(chip) => columns(&label(chip, numbers[at])),
         }
     }
@@ -446,15 +490,23 @@ impl Draft {
     }
 
     /// One row as styled text, a chip in amber.
-    pub fn runs(&self, (from, to): (usize, usize)) -> Vec<(String, Style)> {
+    /// `is_skill` is whether there is a skill called this.
+    pub fn runs(&self, (from, to): (usize, usize), is_skill: impl Fn(&str) -> bool) -> Vec<(String, Style)> {
         let numbers = self.numbers();
+        let skills = skills(&self.chars(), is_skill);
+        let fg = |colour| Style::new().fg(colour);
         let mut out: Vec<(String, Style)> = Vec::new();
         for at in from..to {
-            let (said, colour) = match &self.units[at] {
-                Unit::Char(c) => (c.to_string(), theme::text()),
-                Unit::Chip(chip) => (label(chip, numbers[at]), theme::amber()),
+            let (said, style) = match &self.units[at] {
+                Unit::Char(c) if numbers[at] > 0 => {
+                    out.extend(icons::pointer().filter(|_| numbers[at] == FIRST));
+                    (c.to_string(), fg(theme::computer()))
+                }
+                Unit::Char(c) if skills.iter().any(|&(from, to)| (from..to).contains(&at)) => (c.to_string(), theme::skill(theme::page())),
+                Unit::Char(c) => (c.to_string(), fg(theme::text())),
+                Unit::Chip(chip @ Chip::File(_)) => (label(chip, 0), theme::file(theme::page())),
+                Unit::Chip(chip) => (label(chip, numbers[at]), fg(theme::amber())),
             };
-            let style = Style::new().fg(colour);
             match out.last_mut() {
                 Some((text, last)) if *last == style => text.push_str(&said),
                 _ => out.push((said, style)),
@@ -477,6 +529,40 @@ impl Draft {
     }
 }
 
+/// The marks of the words "computer use" in `Draft::numbers`.
+const FIRST: usize = 1;
+const REST: usize = 2;
+
+/// Where "computer use" is said in this, each from where to where. The worker looks for the same
+/// (`handler/computer.py`), to tell the model of it: not in a longer word, nor in a path.
+pub fn named(said: &[char]) -> Vec<(usize, usize)> {
+    const WORDS: &str = "computer use";
+    let of_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '\\');
+    let is = |from: usize| {
+        let to = from + WORDS.len();
+        let same = said[from..to].iter().zip(WORDS.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b) || (b, *a) == (' ', '-'));
+        let before = from.checked_sub(1).is_some_and(|at| of_word(said[at]));
+        let after = match said[to..] {
+            ['.', c, ..] => c.is_alphanumeric() || c == '_',
+            [c, ..] => of_word(c),
+            [] => false,
+        };
+        same && !before && !after
+    };
+    (0..(said.len() + 1).saturating_sub(WORDS.len())).filter(|&from| is(from)).map(|from| (from, from + WORDS.len())).collect()
+}
+
+/// Where a skill is asked for with `$name`, each from where to where. It starts a word, as the
+/// worker has it (`skills.invocation`), and only one that there is counts: `$5` is money.
+pub fn skills(said: &[char], is_skill: impl Fn(&str) -> bool) -> Vec<(usize, usize)> {
+    let starts = |at: usize| said[at] == '$' && at.checked_sub(1).is_none_or(|before| said[before].is_whitespace());
+    (0..said.len())
+        .filter(|&at| starts(at))
+        .map(|at| (at, at + 1 + said[at + 1..].iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-')).count()))
+        .filter(|&(from, to)| is_skill(&said[from + 1..to].iter().collect::<String>()))
+        .collect()
+}
+
 /// What a menu puts in place of the word that opened it.
 pub enum Fill {
     Text(String),
@@ -493,6 +579,10 @@ fn label(chip: &Chip, number: usize) -> String {
         }
         Chip::Image(..) => format!("[image {number}]"),
         Chip::Paste(text) => format!("[pasted {} lines]", text.lines().count()),
+        Chip::Quote(text) => {
+            let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!("[reply to \"{}\"]", dots(&words, 30))
+        }
     }
 }
 
@@ -539,7 +629,22 @@ mod tests {
     }
 
     fn drawn(d: &Draft, width: usize) -> Vec<String> {
-        d.rows(width).iter().map(|&r| d.runs(r).into_iter().map(|(t, _)| t).collect()).collect()
+        d.rows(width).iter().map(|&r| d.runs(r, |_| false).into_iter().map(|(t, _)| t).collect()).collect()
+    }
+
+    #[test]
+    fn a_reply_goes_out_as_a_quote_over_the_words_about_it() {
+        let mut draft = Draft::default();
+        draft.chip(Chip::Quote("one\n\ntwo".into()));
+        "why?".chars().for_each(|c| draft.insert(c));
+        draft.chip(Chip::Quote("three".into()));
+        "and this".chars().for_each(|c| draft.insert(c));
+        assert_eq!(draft.take().text, "> one\n>\n> two\n\nwhy?\n\n> three\n\nand this");
+        // One backspace takes all of it.
+        draft.chip(Chip::Quote("one".into()));
+        draft.backspace();
+        draft.backspace();
+        assert!(draft.is_empty());
     }
 
     #[test]
@@ -548,6 +653,7 @@ mod tests {
         "é \"a\"\n".chars().for_each(|c| draft.insert(c));
         draft.chip(Chip::File("src/a b.rs".into()));
         draft.chip(Chip::Paste("one\ntwo".into()));
+        draft.chip(Chip::Quote("said\nbefore".into()));
         draft.chip(Chip::Image(Image { name: "x.png".into(), b64: "AAAA".into() }, Some("/x.png".into())));
         draft.chip(Chip::Image(Image { name: "y.png".into(), b64: "BBBB".into() }, None));
         draft.caret = 3;

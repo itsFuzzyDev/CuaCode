@@ -173,6 +173,9 @@ pub struct Payload {
     /// The words were spoken.
     #[serde(default)]
     pub voice: bool,
+    /// What went to the model along with them.
+    #[serde(default)]
+    pub context: Option<Context>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -229,6 +232,25 @@ pub struct ImageRef {
     /// The file its base64 is in, on the worker's own disk.
     #[serde(default)]
     pub file: Option<String>,
+}
+
+/// What a model got besides the words of a spoken message, as the worker that told it says.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Context {
+    /// Where they were: `in Safari`, `at this chat`.
+    #[serde(rename = "where", default)]
+    pub place: String,
+    /// The app the mouse was in, empty where it pointed at nothing.
+    #[serde(default)]
+    pub app: String,
+    /// `circled`, or `rested`.
+    #[serde(default)]
+    pub how: String,
+    #[serde(default)]
+    pub words: Vec<String>,
+    /// The picture itself where it was just sent, and only that there is one on a replay.
+    #[serde(default)]
+    pub picture: serde_json::Value,
 }
 
 /// One worker line, both ways round.

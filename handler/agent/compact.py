@@ -33,6 +33,10 @@ round:
 that key. Compacting aims for FOLD_TO of the trigger, or the next round is over the
 line again.
 
+A chat that was compacted starts again from what was kept, so the times after the first
+can have a trigger of their own, `compact_again`. `compact_keep` is how many tokens of the
+recent end stay as they were. `handler/compaction.py` sets all three.
+
 ## What it may never do
 
 - Leave the conversation worse than it found it. With no note there is no compaction,
@@ -185,7 +189,12 @@ def ratio(window: int) -> float:
     return 0.70 - 0.30 * ((window - 256_000) / (1_000_000 - 256_000))
 
 
-def trigger(settings: dict, cfg: dict = None) -> int:
+def number(value):
+    """A number out of the config, or None for anything else somebody wrote there."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def trigger(settings: dict, cfg: dict = None, again: bool = False) -> int:
     """The token count at which this conversation folds, or 0 to never.
 
     `compact` in config.json wins when it is a number, and wins with 0 by turning
@@ -197,15 +206,22 @@ def trigger(settings: dict, cfg: dict = None) -> int:
     the window is guessing when to throw away the user's context. `compact` is the
     default for every model; `model_params[<model>].compact` is that model's answer
     and wins, so a 300k and a 180k model need not share one count.
+
+    `again` is for a chat that was compacted before, which goes by `compact_again` where
+    that is set. A model with a count of its own does not take everybody's `compact_again`,
+    and a chat that is never compacted by itself has no second time either.
     """
     from handler import config
     cfg = cfg if cfg is not None else config.current()
     name = settings.get("provider", "")
     model = settings.get("model") or config.model_for(name, cfg)
-    override = config.local_param(name, model, "compact", cfg)
-    if override is None:
-        override = cfg.get("compact")
-    fixed = isinstance(override, (int, float)) and not isinstance(override, bool)
+    own = config.local_param(name, model, "compact", cfg)
+    override = number(cfg.get("compact") if own is None else own)
+    if again and (override is None or override > 0):
+        later = config.local_param(name, model, "compact_again", cfg)
+        if later is None and own is None: later = cfg.get("compact_again")
+        if number(later) is not None: override = later
+    fixed = override is not None
     if fixed and override <= 0: return 0
     if fixed and override > 1: return int(override)      # a token count
     window = config.context_window(name, model, cfg)
@@ -235,11 +251,22 @@ def _share(target_tokens: int, share: float, most: int) -> int:
     return min(most, int(max(target_tokens, 1) * context.CHARS_PER_TOKEN * share))
 
 
-def _tail_room(target_tokens: int) -> int:
-    """Characters of the recent end that stay as they were. The least it keeps gives
-    way to the target: a small window filled by its own tail compacts again at once."""
+def _tail_room(target_tokens: int, keep: float = 0) -> int:
+    """Characters of the recent end that stay as they were, `keep` tokens of it where that is
+    set. Either gives way to the target: a window filled by its own tail compacts again at once."""
     room = max(target_tokens, 1) * context.CHARS_PER_TOKEN
-    return int(min(max(TAIL_MIN, room * TAIL_SHARE), room * TAIL_MOST))
+    return int(min(keep * context.CHARS_PER_TOKEN if keep else max(TAIL_MIN, room * TAIL_SHARE), room * TAIL_MOST))
+
+
+def keep(cfg: dict = None) -> float:
+    """The tokens of the recent end that somebody asked to have kept, or 0."""
+    from handler import config
+    return max(number((cfg if cfg is not None else config.current()).get("compact_keep")) or 0, 0)
+
+
+def kept(limit: int, keep: float) -> int:
+    """About how many tokens of it stay when a chat is compacted at `limit`."""
+    return round(_tail_room(int(limit * FOLD_TO), keep) / context.CHARS_PER_TOKEN) if limit > 0 else 0
 
 
 def said_room(target_tokens: int) -> int:
@@ -277,8 +304,8 @@ def sections_of(records: list, start: int, end: int) -> list[tuple[int, int]]:
     return out
 
 
-def plan(records: list, used: int, limit: int) -> dict | None:
-    """What to fold, or None. Pure: records and two token counts in, a plan out.
+def plan(records: list, used: int, limit: int, keep: float = 0) -> dict | None:
+    """What to fold, or None. Pure: records and token counts in, a plan out.
 
     `limit` is the trigger, and FOLD_TO of it is the target. Nothing at the front is
     kept as it was: the opening of a long conversation is usually a job that is long
@@ -286,7 +313,7 @@ def plan(records: list, used: int, limit: int) -> dict | None:
     """
     if limit <= 0 or used <= limit: return None
     target = int(limit * FOLD_TO)
-    tail = _tail_room(target)
+    tail = _tail_room(target, keep)
 
     # Everything after the last compact record. That record is an index, rebuilt every
     # time, and filing it in a section would be a summary of a summary.

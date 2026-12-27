@@ -5,7 +5,10 @@ use std::process::{Command, Stdio};
 
 use ratatui::text::Line;
 
+use cuacode_term::text::columns;
+
 use crate::chat::{Drawn, Part};
+use crate::icons::is_picture;
 
 /// Two places in the chat, each a line and a column, in the order they were reached.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,7 +50,12 @@ impl Select {
             out.push_str(&said);
             first = false;
         }
-        out.trim_end().to_string()
+        // A drag often starts or ends in the air around the words, which is none of them.
+        let mut said = out.trim_end();
+        while let Some((_, rest)) = said.split_once('\n').filter(|(line, _)| line.trim().is_empty()) {
+            said = rest;
+        }
+        said.to_string()
     }
 }
 
@@ -55,11 +63,18 @@ impl Select {
 fn part(line: &Line, from: usize, to: usize) -> String {
     let mut at = 0;
     let mut out = String::new();
-    for c in line.spans.iter().flat_map(|s| s.content.chars()) {
-        if at >= from && at < to {
-            out.push(c);
+    for span in &line.spans {
+        // An icon among the words is none of them.
+        if is_picture(&span.content) {
+            at += columns(&span.content);
+            continue;
         }
-        at += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        for c in span.content.chars() {
+            if at >= from && at < to {
+                out.push(c);
+            }
+            at += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        }
     }
     out
 }
@@ -124,5 +139,7 @@ mod tests {
         assert_eq!(all.text(&lines), "one two three\n/a/long/path", "dragged upwards");
         assert_eq!(Select { from: (0, 6), to: (1, 3) }.text(&lines), "two th");
         assert_eq!(Select { from: (0, 2), to: (0, 4) }.text(&lines), "one");
+        let airy = [line("", 0, None), line("  ", 2, None), line("    set in", 2, None), line("", 0, None), line("  more", 2, None), line("", 0, None)];
+        assert_eq!(Select { from: (0, 0), to: (5, 9) }.text(&airy), "  set in\n\nmore", "none of the air around it");
     }
 }

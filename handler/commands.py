@@ -16,10 +16,11 @@ import os, platform, re, subprocess, sys, threading, time
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
-from handler import account, apps, cachelife, config, context, looks, models, page as pages, peers, usage
+from handler import account, apps, cachelife, compaction, computer, config, context, looks, models, page as pages, peers, usage
 from handler.agent import compact, inline, providers
 from handler.agent.background import JOBS
 from tools.loader import registry
+from handler.protocol import spoken
 from handler.session import store
 from handler.worker import Refused, terminal_ctx
 from integrations.memory import naming
@@ -156,7 +157,7 @@ def replay(w, env):
         elif t == "user" and r.get("said"):
             kept = iter(r.get("images") or [])
             for m in r["said"]:
-                w.ipc.reply(env, "token", {"state": "user", "token": m.get("text") or "", "mid": True, **({"voice": True} if m.get("voice") else {}),
+                w.ipc.reply(env, "token", {"state": "user", "token": m.get("text") or "", "mid": True, **_aloud(m),
                                            "images": [_attached(w, {**next(kept, {}), "name": n}) for n in m.get("images") or []]})
             if r.get("show"): w.ipc.reply(env, "token", {"state": "notice", "token": r["show"]})
         elif t == "user":
@@ -170,7 +171,7 @@ def replay(w, env):
                 w.ipc.reply(env, "token", {"state": "notice", "token": text})
                 continue
             # Where they are, never payloads: shipping the base64 back puts megabytes on the wire.
-            data = {"state": "user", "token": r.get("text", ""), **({"voice": True} if r.get("voice") else {})}
+            data = {"state": "user", "token": r.get("text", ""), **_aloud(r)}
             if r.get("images"):
                 data["images"] = [_attached(w, i) for i in r["images"]]
             w.ipc.reply(env, "token", data)
@@ -247,11 +248,17 @@ def _terminal(w, env):
     w.ctx["session"] = w.sess
 
 
+def _aloud(rec: dict) -> dict:
+    """That a message was spoken, and what went to the model along with the words."""
+    if not rec.get("voice"): return {}
+    return {"voice": True, **({"context": got} if (got := store.heard(rec["voice"])) else {})}
+
+
 def _chat(w, env):
     data = env.data or {}
     # One that waited for the last turn to end is told it is being answered now, which is
     # when a frontend moves it from what is waiting into the chat.
-    w.ipc.reply(env, "status", {"type": "chat_read"})
+    w.ipc.reply(env, "status", {"type": "chat_read", **spoken(data, bool(data.get("pointed")) and w.ipc.sees())})
     # A peer message that took this door reads as one from the moment the turn is
     # built, not after: it has no user record, so the peer record is the only thing
     # the model's turn is filed under.
@@ -354,7 +361,7 @@ def _context_report(w, env):
     def build():
         # A copy, because a reply that is running goes on adding to it.
         rep = context.report(w.sess, w.settings, w.ctx, messages=list(w.messages), last=dict(w.last_turn))
-        limit = compact.trigger({**w.settings, "effort": w.sess.effort})
+        limit = compact.trigger(w.settings, again=bool(w.sess.meta.get("compactions")))
         about = cachelife.said(w.cache_now())
         rows = context.page(rep, limit) + ([pages.GAP, pages.say(about, "quiet")] if about else [])
         return {**rep, "compact_at": limit, "page": rows}
@@ -526,6 +533,16 @@ def _helper_use(w, env):
     _helpers(w, env)
 
 
+def _compaction(w, env):
+    w.ipc.reply(env, "compaction", compaction.listed(w.settings, bool(w.sess.meta.get("compactions"))))
+
+
+def _compaction_set(w, env):
+    try: compaction.put(env.data.get("key") or "", str(env.data.get("value") or ""))
+    except ValueError as e: raise Refused(str(e))
+    _compaction(w, env)
+
+
 # ---- sessions ----
 
 def _session_fields(w) -> dict:
@@ -615,11 +632,24 @@ def _session_rename(w, env):
 def _apps(w, env):
     # Only a Mac has them: elsewhere the agent has the pointer and no windows of its own.
     if platform.system() != "Darwin": raise ValueError("Apps are only allowed one by one on a Mac.")
-    w.ipc.reply(env, "status", {"state": "apps", "apps": apps.listed(), "looks": looks.read()})
+    w.ipc.reply(env, "status", {"state": "apps", "apps": apps.listed(), "bypass": apps.bypass(), "looks": looks.read(),
+                                "use": computer.state()})
 
 
 def _app_forget(w, env):
     apps.forget(env.data.get("id") or "")
+    _apps(w, env)
+
+
+def _app_bypass(w, env):
+    apps.set_bypass(env.data.get("apps") or "")
+    _apps(w, env)
+
+
+def _app_use(w, env):
+    if platform.system() != "Darwin": raise ValueError("Computer use is only turned on and off on a Mac.")
+    if not isinstance(env.data.get("on"), bool): raise ValueError("Choose on or off.")
+    computer.turn(env.data["on"])
     _apps(w, env)
 
 
@@ -703,8 +733,14 @@ TABLE = {
     "helper.list": Command(_helpers, "which model does each side job", direct=True),
     "helper.use": Command(_helper_use, "give a side job to a model, or take it back with no name",
                           fields=("role", "roles", "name", "model", "scope")),
+    "compact.list": Command(_compaction, "when a chat is compacted by itself, and how much of it stays", direct=True),
+    # Answered during a turn, which is when somebody sees that the limit is near. The turn
+    # reads it before its next request.
+    "compact.set": Command(_compaction_set, "set one of those: first, again or keep", direct=True, fields=("key", "value")),
     "app.list": Command(_apps, "apps the agent may use for longer than one chat (macOS)", direct=True),
+    "app.use": Command(_app_use, "turn computer use on or off; it stays off until macOS allows it", direct=True, fields=("on",)),
     "app.look": Command(_app_look, "the next choice for how the agent looks on the screen: cursor_size, cursor_color or announce", direct=True, fields=("key",)),
+    "app.bypass": Command(_app_bypass, "whether bypass mode uses all open apps or asks about each: all or ask", direct=True, fields=("apps",)),
     "app.forget": Command(_app_forget, "ask about one again", direct=True, fields=("id",)),
     "session.list": Command(_sessions, "every conversation, newest first", direct=True),
     "session.new": Command(_session_new, "start a fresh conversation"),

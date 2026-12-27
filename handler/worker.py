@@ -18,7 +18,7 @@ from functools import partial
 
 from urllib.parse import urlsplit
 
-from handler import cachelife, config, context, environment, faults, gate, peers, usage, version
+from handler import cachelife, compaction, computer, config, context, environment, faults, gate, peers, usage, version
 from handler.agent import compact, inline, stepname
 from handler.agent.main import compacting, failure, generate
 from tools.loader import registry
@@ -79,27 +79,6 @@ def _first_words(text: str) -> str:
     return line if len(line) <= 60 else ""
 
 
-def _size(text: str) -> float:
-    """`400k`, `250000`, `40%` -> a number. 0 when it is none of those.
-
-    A share comes back under 1 and a count comes back over it, which is the one
-    distinction the caller needs: one field means both, and which it means comes
-    off its size rather than from a second spelling of it.
-    """
-    s = (text or "").strip().lower().replace("_", "").replace(",", "")
-    try:
-        if s.endswith("%"):
-            v = float(s[:-1]) / 100
-            return v if 0 < v < 1 else 0
-        mult = 1
-        if s.endswith("k"): mult, s = 1_000, s[:-1]
-        elif s.endswith("m"): mult, s = 1_000_000, s[:-1]
-        v = float(s) * mult
-        return v if v >= 1 else 0
-    except ValueError:
-        return 0
-
-
 # The side jobs, as a sentence names them.
 SIDE_JOBS = {"vision": "images", "steps": "step names", "compactor": "chat summaries",
              "permission": "auto approvals"}
@@ -114,6 +93,7 @@ class Worker:
 
     def __init__(self, ipc, detached: bool = False):
         self.ipc = ipc
+        ipc.sees = lambda: config.can_see(self.settings["provider"])
         # `main.py --detached` is a worker **hosted** on a machine by something that
         # outlives any frontend (tmux, through `Host::hosted`). Nothing is attached to
         # it by definition - that is what detach means - so it may never stop to ask a
@@ -511,27 +491,29 @@ class Worker:
             if want in ("off", "never", "none"):
                 config.set_compact(0)
                 return "Automatic compaction is off. You can still run /compact yourself."
-            if want in ("auto", "default", "ratio"):
-                config.set_compact(None)
-                window = config.context_window(self.settings["provider"], self.settings.get("model", ""))
-                limit = compact.trigger({**self.settings, "effort": self.sess.effort})
-                if not limit:
+            if want in ("auto", "default", "ratio"): n = None
+            else:
+                try: n = compaction.limit(arg)
+                except ValueError as e: raise Refused(str(e))
+            config.set_compact(n)
+            first, later = compact.trigger(self.settings), compact.trigger(self.settings, again=True)
+            if n is None:
+                if not first:
                     return ("This model's context size is not known, so the chat is only compacted once it is too long "
                             "for the model. To compact sooner, set a size such as /compact 400k.")
                 # Say the actual rule rather than "automatic": on this window it is a
                 # number, and a number is what someone can check against /context.
-                share = round(compact.ratio(window) * 100) if window else 0
-                return f"Compacts automatically at {share}% of the context, {usage.amount(limit)} tokens with this model"
-            n = _size(want)
-            if not n: raise Refused(f"{arg} is not a size. Try 400k, 250000 or 40%.")
-            config.set_compact(n)
-            limit = compact.trigger({**self.settings, "effort": self.sess.effort})
-            # A count is a count; a share is a share. Formatted from what was typed, so
-            # "400k" is not echoed back as "400,000.0".
-            said = f"at {usage.amount(n)} tokens" if n > 1 else f"at {round(n * 100)}% of the context"
+                window = config.context_window(self.settings["provider"], self.settings.get("model", ""))
+                said = f"at {round(compact.ratio(window) * 100) if window else 0}% of the context"
+            else:
+                # A count is a count; a share is a share. Formatted from what was typed, so
+                # "400k" is not echoed back as "400,000.0".
+                said = f"at {usage.amount(n)} tokens" if n > 1 else f"at {round(n * 100)}% of the context"
             # The model's own limit can be under the one asked for.
-            here = f", {usage.amount(limit)} tokens with this model" if limit and limit != n else ""
-            return f"Compacts automatically {said}{here}"
+            here = f", {usage.amount(first)} tokens with this model" if first and first != n else ""
+            # The times after the first can have a limit of their own, which this leaves alone.
+            then = "" if later == first else f". After the first time, at {usage.amount(later)} tokens" if later else ". Only the first time"
+            return f"Compacts automatically {said}{here}{then}"
         if name == "context":
             r = context.report(self.sess, self.settings, self.ctx, messages=self.messages,
                                last=self.last_turn)
@@ -661,7 +643,7 @@ class Worker:
                 "session": self.sess.id}
 
     def turn(self, text: str, peer_tag: dict = None, attached: list = None,
-             policy: dict = None, voice: bool = False):
+             policy: dict = None, voice=False):
         """Run one turn, yielding `(envelope type, payload)` for what it produced.
 
         Events rather than envelopes: this has no id to answer on, and a caller with
@@ -811,7 +793,8 @@ class Worker:
         # The block itself still rides beside the message for the model; on a peer turn
         # the peer state already said all of it, and drawing it twice is a row nobody
         # can read.
-        for extra in (self.pending_note, *notes, docs, skill_block):
+        named = "" if peer_tag else computer.mentioned(text)
+        for extra in (self.pending_note, *notes, docs, skill_block, named):
             if not extra: continue
             self.sess.add_recall(extra)
             providers.append_user_text(self.messages[-1], extra)

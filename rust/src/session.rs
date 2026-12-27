@@ -449,11 +449,12 @@ impl Session {
     /// text (see `main.py`'s `chat` action): only the payload reaches the model,
     /// and the name is what `attachment_note` tells it the picture was called.
     pub fn chat(&mut self, text: &str, images: &[attach::Image]) -> Result<(), String> {
-        self.chat_as(text, images, false)
+        self.chat_as(text, images, false, None)
     }
 
-    /// The same, with whether the words were spoken, which the model is told.
-    pub fn chat_as(&mut self, text: &str, images: &[attach::Image], voice: bool) -> Result<(), String> {
+    /// The same, with whether the words were spoken, which the model is told, and what the
+    /// person pointed at meanwhile, as the voice helper gave it.
+    pub fn chat_as(&mut self, text: &str, images: &[attach::Image], voice: bool, pointed: Option<serde_json::Value>) -> Result<(), String> {
         // Only when this message starts a run. Sent into one already going, it
         // is a mid-turn message and the readouts belong to the round in flight:
         // clearing them there would blank a live rate every time you typed.
@@ -482,6 +483,9 @@ impl Session {
         let mut data = json!({ "text": text, "images": attached });
         if voice {
             data["voice"] = true.into();
+        }
+        if let Some(at) = pointed {
+            data["pointed"] = at;
         }
         self.worker.send(&Envelope::cmd(id, "chat", data))
     }

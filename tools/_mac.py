@@ -12,7 +12,7 @@ shows the picture the helper keeps writing to one file in the session's director
 import json, os, queue, re, shutil, subprocess, threading, time
 from pathlib import Path
 
-from handler import apps, faults, looks
+from handler import apps, computer, faults, looks
 
 ROOT = Path(__file__).resolve().parent.parent / "native" / "mac"
 
@@ -218,6 +218,7 @@ _unasked = set()    # the same, where it is used because the mode was one that d
 
 def ask(ctx, op: str, **args) -> dict:
     """One thing done in one app, in a window that the person is fine with."""
+    if why := computer.refusal(callable(ctx.get("ask_user") if hasattr(ctx, "get") else None)): raise RuntimeError(why)
     if op not in ("open", "look", "act", "show") or not args.get("app"): return HELPER.ask(ctx, op, **args)
     found = HELPER.ask(ctx, "whose", app=args.get("app"), window=args.get("window"))
     while _over(ctx, found):
@@ -274,9 +275,9 @@ def _plain(got: dict) -> str:
 def _silent(ctx, app: str) -> bool:
     """Whether the mode is one that lets it into this app without a question. Bypass is for not
     being asked, but what passwords and System Settings hold is asked about even so, as it does
-    for what cannot be undone."""
+    for what cannot be undone. The person can have it ask about every app."""
     mode = ctx.get("permissions") if hasattr(ctx, "get") else None
-    return mode == "off" or mode == "bypass" and apps.longer(app)
+    return mode == "off" or mode == "bypass" and apps.longer(app) and apps.bypass() == "all"
 
 
 def _over(ctx, found: dict) -> bool:
@@ -378,16 +379,26 @@ def drawings() -> str:
 _host = None        # the program this chat is in, once it is known
 
 
-def _above() -> set:
-    """Every process this one was started by, or none where no app is among them."""
+def _above() -> dict:
+    """Every process this one was started by, nearest first, and the app each is or nothing. Empty
+    where no app is among them."""
     listed = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=2).stdout
     parent = dict(line.split() for line in listed.splitlines() if len(line.split()) == 2)
-    at, out = str(os.getpid()), set()
+    at, out = str(os.getpid()), {}
     while at in parent and at not in out and at not in ("0", "1"):
-        out.add(at)
+        out[at] = subprocess.run(["lsappinfo", "find", f"pid={at}"], capture_output=True, text=True, timeout=1).stdout.strip()
         at = parent[at]
-    known = any(subprocess.run(["lsappinfo", "find", f"pid={p}"], capture_output=True, text=True, timeout=1).stdout.strip() for p in out)
-    return out if known else set()
+    return out if any(out.values()) else {}
+
+
+def terminal() -> str:
+    """The app this chat is in, by its name. It is the one macOS allows things for."""
+    try:
+        app = next((asn for asn in reversed(_above().values()) if asn), "")
+        said = subprocess.run(["lsappinfo", "info", "-only", "name", app], capture_output=True, text=True, timeout=1).stdout if app else ""
+        name = re.search(r'"([^"\n]+)"', said)
+        return name[1] if name else "the terminal"
+    except (OSError, subprocess.SubprocessError, ValueError): return "the terminal"
 
 
 def place() -> str:
