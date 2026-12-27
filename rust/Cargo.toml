@@ -17,11 +17,14 @@ path = "src/bin/cuacode-doctor.rs"
 # and neither is built into it -- the terminal one must not link a GUI
 # framework, and a GUI must not link a terminal library.
 [workspace]
-members = ["fastrs", "quik"]
+members = ["fastrs", "quik", "clovi", "term"]
 # Two trees live here and are local: the zeron checkout, and the viewport over it.
 # Neither is part of this repository, so neither is part of its workspace -- a
 # checkout without them has to resolve and build. Both are in .gitignore.
-exclude = ["zeron", "gui"]
+# `app` is in the repository and out of the workspace: its GPUI stack would land in
+# every `cargo test --workspace` and in this lock file. Out has to be said, or cargo
+# finds this root above it and refuses to build it at all.
+exclude = ["zeron", "gui", "app"]
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }

@@ -46,7 +46,7 @@ pub fn run(args: &[String]) -> i32 {
         "{:<8} {}",
         "commit",
         if version::COMMIT.is_empty() {
-            "unknown, this build had no git"
+            "unknown, built without git"
         } else {
             version::COMMIT
         }
@@ -55,7 +55,7 @@ pub fn run(args: &[String]) -> i32 {
         Some(dir) => {
             let branch =
                 version::git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
-            println!("{:<8} {}  branch {branch}", "tree", dir.display());
+            println!("{:<8} {}  branch {branch}", "folder", dir.display());
             println!(
                 "{:<8} {}",
                 "origin",
@@ -64,22 +64,22 @@ pub fn run(args: &[String]) -> i32 {
             );
         }
         None => println!(
-            "{:<8} not inside a checkout, so updates cannot be asked for",
-            "tree"
+            "{:<8} this is not a CuaCode checkout, so it cannot check for updates",
+            "folder"
         ),
     }
     match version::check() {
         News::Behind(n) => println!(
-            "{:<8} behind {n} {} - run cuacode doctor --upgrade",
+            "{:<8} {n} {} available. Run cuacode doctor --upgrade to install.",
             "updates",
             if n == 1 { "update" } else { "updates" }
         ),
-        News::Current => println!("{:<8} up to date with origin", "updates"),
-        News::Unknown(why) => println!("{:<8} cannot say: {why}", "updates"),
+        News::Current => println!("{:<8} up to date", "updates"),
+        News::Unknown(why) => println!("{:<8} could not check: {why}", "updates"),
     }
     match worker::worker_path() {
         Ok(path) => println!(
-            "{:<8} {} via {}",
+            "{:<8} {} ({})",
             "worker",
             path.display(),
             worker::python(&path)
@@ -88,13 +88,13 @@ pub fn run(args: &[String]) -> i32 {
         ),
         Err(why) => println!("{:<8} {why}", "worker"),
     }
-    println!("{:<8} {}", "state", crate::state_root().display());
+    println!("{:<8} {}", "data", crate::state_root().display());
 
     if !options.upgrade {
         return 0;
     }
     let Some(root) = root else {
-        eprintln!("cuacode: --upgrade needs a checkout; this binary is not inside one");
+        eprintln!("cuacode: --upgrade only works inside a CuaCode checkout");
         return 1;
     };
     println!();
@@ -104,7 +104,7 @@ pub fn run(args: &[String]) -> i32 {
     if let Err(code) = rebuild(&root) {
         return code;
     }
-    println!("\ndone - restart the app to run the new build");
+    println!("\nDone. Restart CuaCode to use the new version.");
     0
 }
 
@@ -133,9 +133,9 @@ fn print_help() {
          \n\
          Usage: cuacode doctor [--upgrade]\n\
          \n\
-         Print the build, checkout, update, worker, and state-root report.\n\
-         --upgrade fast-forwards the remote's default branch and rebuilds the\n\
-         frontends.\n\
+         Shows which build this is, whether updates are available, and where\n\
+         CuaCode keeps its files.\n\
+         --upgrade downloads the latest version and rebuilds the apps.\n\
          -h, --help shows this help."
     );
 }
@@ -202,13 +202,13 @@ fn rebuild_windows(root: &Path) -> Result<(), i32> {
         }
         if let Err(e) = std::fs::copy(&built, &next) {
             eprintln!(
-                "cuacode: could not stage {} as {}: {e}",
+                "cuacode: could not copy {} to {}: {e}",
                 built.display(),
                 next.display()
             );
             return Err(1);
         }
-        println!("staged the next doctor at {}", next.display());
+        println!("the new doctor is ready at {}", next.display());
     }
 
     // One package and one binary per call, which is the pairing every cargo
@@ -219,6 +219,13 @@ fn rebuild_windows(root: &Path) -> Result<(), i32> {
         dev_cmd.as_deref(),
         &rust,
         &["--release", "-p", "cuacode-quik", "--bin", "quik"],
+        None,
+    )?;
+    cargo_build(
+        &cargo,
+        dev_cmd.as_deref(),
+        &rust,
+        &["--release", "-p", "cuacode-clovi", "--bin", "clovi"],
         None,
     )?;
     cargo_build(
@@ -412,7 +419,7 @@ fn report_status(
     match result {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => {
-            eprintln!("cuacode: {program} exited {status}, stopping here");
+            eprintln!("cuacode: {program} failed ({status}), so the upgrade stopped. Fix the error above and run it again.");
             Err(1)
         }
         Err(e) => {

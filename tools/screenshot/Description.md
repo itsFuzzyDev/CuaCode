@@ -6,6 +6,7 @@ output:
   height: int
 active: True
 require_permissions: False
+platforms: [windows, linux]
 ---
 Takes a screenshot with a labeled pixel-coordinate grid overlaid.
 Grid lines are labeled with their (x,y) logical pixel position - use

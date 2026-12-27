@@ -1,0 +1,9 @@
+{"type": "status", "id": "s", "data": {"state": "session", "session_id": "20260101-090000-fx02", "provider": "anthropic", "model": "claude-opus-5-6", "effort": "high"}}
+{"type": "token", "id": "s", "data": {"state": "user", "token": "find the cheapest flight to Lisbon next Friday"}}
+{"type": "token", "id": "m", "data": {"state": "content", "status": "running", "token": "I will look it up in Safari."}}
+{"type": "token", "id": "m", "data": {"state": "tool_calls", "status": "tooling", "token": [{"name": "look", "args": {"app": "Safari"}}]}}
+{"type": "status", "id": "m", "data": {"state": "screen", "on": true, "app": "Safari", "window": "Flights to Lisbon", "file": "/tmp/cuacode-watch/screen.jpg", "w": 900, "h": 620}}
+{"type": "token", "id": "m", "data": {"state": "tool_output", "status": "tooling", "token": "look", "index": 1, "result": {"result": {"ok": true}}}}
+{"type": "token", "id": "m", "data": {"state": "tool_calls", "status": "tooling", "token": [{"name": "act", "args": {"app": "Safari", "steps": [{"click": "From"}, {"type": "Berlin"}, {"key": "return"}, {"wait": 1}]}}]}}
+{"type": "token", "id": "m", "data": {"state": "tool_output", "status": "tooling", "token": "act", "index": 2, "result": {"result": {"ok": true}}}}
+{"type": "token", "id": "m", "data": {"state": "thinking", "status": "running", "token": "The list is sorted by time. I should sort it by price before I read it."}}

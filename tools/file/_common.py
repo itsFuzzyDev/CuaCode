@@ -105,4 +105,4 @@ def stale(path: Path) -> str | None:
     try: st = path.stat()
     except OSError as e: return f"cannot stat {path}: {e}"
     if st.st_mtime_ns == prev["mtime_ns"] and st.st_size == prev["size"]: return None
-    return f"{path} changed on disk since you read it -- read it again first"
+    return f"{path} has changed since it was last read. Read it again first"

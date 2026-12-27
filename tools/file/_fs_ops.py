@@ -24,7 +24,7 @@ def delete(path: Path, args: dict, ctx=None) -> dict:
         # for a user who means it.
         try: path.rmdir()
         except OSError:
-            return {"error": f"{path} is a directory with contents -- "
+            return {"error": f"{path} is a folder with files in it. "
                              "delete its files first, or use the shell tool"}
         return {"deleted": str(path)}
     try: before = path.read_bytes()

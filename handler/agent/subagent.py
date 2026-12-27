@@ -120,17 +120,15 @@ def _settings(spec: AgentSpec, ctx=None):
 def _drive(spec, messages, settings, key, system, ctx, allow, extra, box, provider, budget):
     """One pass of the round loop. Returns (content, rounds, stopped).
 
-    These chunks stop here on purpose. `ctx["emit"]` is the parent's own chunk
-    outbox, so forwarding a subagent's round/assistant/done into it would have the
-    parent's turn loop count its rounds and write its records. A subagent reports
-    through the answer it returns, and a progress event would need its own wire.
+    These chunks stop here on purpose: a subagent reports through the answer it returns,
+    and a progress event would need its own wire.
     """
     from handler.agent.main import generate      # late: main imports the tool registry
 
     stop = ctx.get("cancelled") if isinstance(ctx, dict) else None
     if not callable(stop): stop = None
     gen = generate(API_KEY=key, ctx=ctx, messages=messages, settings=settings, system=system,
-                   cancelled=stop, allow=allow, extra=extra,
+                   cancelled=stop, allow=allow, extra=extra, owns_chat=False,
                    # Never the shared singleton: it carries per-turn state that
                    # the parent conversation is in the middle of using.
                    provider_obj=providers.new(provider))
@@ -223,5 +221,5 @@ def run(spec: AgentSpec, prompt: str, ctx=None, images: list = None) -> dict:
     if not spec.schema:
         return {**out, "output": content}
     if "value" not in box:
-        return {**out, "error": f"agent finished without calling {SUBMIT}", "text": content}
+        return {**out, "error": "the agent finished without returning a result", "text": content}
     return {**out, "output": box["value"]}

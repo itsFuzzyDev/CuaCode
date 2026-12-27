@@ -174,7 +174,7 @@ def is_read_only(command: str) -> tuple[bool, str]:
         line = line.strip()
         if not line or line.startswith("#"): continue
         segs = _segments(line)
-        if segs is None: return False, "cannot be parsed as a plain command"
+        if segs is None: return False, "this command could not be checked"
         for argv in segs:
             name = argv[0].rsplit("/", 1)[-1]
             if not _allowed_name(name): return False, f"{name} is not on the read-only list"
@@ -217,7 +217,7 @@ def destructive(command: str) -> str:
         segs = _segments(line)
         if segs is None:
             if re.search(r"\b(rm|dd|mkfs\w*|diskutil)\b", line):
-                return "cannot be read as one command, and it names a deleting one"
+                return "this command could not be checked, and it may delete files"
             continue
         for argv in segs:
             # `sudo rm -rf /` is the same call wearing a prefix: step over the

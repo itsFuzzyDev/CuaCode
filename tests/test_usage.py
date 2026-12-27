@@ -46,7 +46,7 @@ check("a session totals it", (session.get("in"), session.get("cache")) == (32152
 rep = {"sessions": 1, "unmeasured": 0, "since": "2026-10-08", "total": {**u._blank(), **session},
        "models": [{"name": "ollama deepseek-v4.1-flash", **session}], "days": [], "top": []}
 text = u.render(rep)
-check("the report shows the cached share", "cached input" in text and "99% of the prompt" in text, text)
+check("the report shows the cached share", "cached input" in text and "99% of the input" in text, text)
 check("and repeats it per model", "(99% cached)" in text, text)
 
 # Rounds recorded before the count existed say nothing rather than claiming none were cached.
@@ -76,7 +76,7 @@ check("under what ran it", both["srcs"]["digest"]["in"] == 8000, both.get("srcs"
 # conversation never held.
 check("and not as this conversation's context", both["peak"] == 16076, both)
 both_text = u.render({**rep, "total": {**u._blank(), **both}})
-check("the report says where the side rounds went", "side calls" in both_text and "digest" in both_text, both_text)
+check("the report says where the side rounds went", "side requests" in both_text and "digest" in both_text, both_text)
 
 # Rollups merge them, or a day-filtered answer would lose what the fan-out cost.
 rolled = u.rollup(metas=[{"id": "a", "usage": both}])

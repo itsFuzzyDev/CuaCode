@@ -8,7 +8,7 @@ permanent and in place, so the cached prefix ahead of a rewritten message still 
 # Left where the image was, not deleted: a model that sees the gap asks for a fresh
 # capture, one that finds a tool result it remembers as empty concludes the tool is broken.
 NOTE = ("[screenshot removed from the transcript -- only the most recent captures are kept. "
-        "Take a new screenshot if you need to see the screen.]")
+        "Take another if you need to see the screen.]")
 
 DEFAULT_KEEP = 2
 

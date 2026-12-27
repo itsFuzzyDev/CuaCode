@@ -14,8 +14,10 @@
 //! magic-byte sniff, the same three clipboard classes. A file the terminal
 //! refuses and the window accepts would be a bug report nobody can reproduce.
 
+use std::io::Read;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 
 /// The largest picture accepted, decoded.
 ///
@@ -29,7 +31,8 @@ pub const MAX_IMAGE: usize = 8 << 20;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Image {
     pub name: String,
-    pub b64: String,
+    /// Shared, because the message, the row it becomes and what draws it all hold it.
+    pub b64: Arc<str>,
 }
 
 impl Image {
@@ -39,8 +42,62 @@ impl Image {
     /// numbering them and the model numbering them differently is the one failure
     /// this feature cannot have.
     pub fn json(&self, ordinal: usize) -> serde_json::Value {
-        serde_json::json!({ "name": format!("image {ordinal}: {}", self.name), "b64": self.b64 })
+        serde_json::json!({ "name": format!("image {ordinal}: {}", self.name), "b64": &*self.b64 })
     }
+}
+
+/// Where the bytes of a picture in the chat are.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Source {
+    /// Nobody said.
+    #[default]
+    Unknown,
+    /// Here, as the base64 that was sent.
+    Held(Arc<str>),
+    /// In a file of base64, which is how a chat keeps them.
+    File(String),
+}
+
+/// A picture as the chat has it: what it is called, and where it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Shown {
+    pub name: String,
+    pub source: Source,
+}
+
+impl From<&Image> for Shown {
+    fn from(image: &Image) -> Shown {
+        Shown { name: image.name.clone(), source: Source::Held(image.b64.clone()) }
+    }
+}
+
+impl Shown {
+    /// The picture's bytes, when they can be had.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        self.first(MAX_IMAGE.div_ceil(3) * 4)
+    }
+
+    /// Its first bytes, which is where it says how big it is.
+    pub fn head(&self) -> Option<Vec<u8>> {
+        self.first(1 << 16)
+    }
+
+    fn first(&self, most: usize) -> Option<Vec<u8>> {
+        match &self.source {
+            Source::Unknown => None,
+            Source::Held(text) => unbase64(&text.as_bytes()[..text.len().min(most)]),
+            Source::File(path) => {
+                let mut text = Vec::new();
+                std::fs::File::open(path).ok()?.take(most as u64).read_to_end(&mut text).ok()?;
+                unbase64(&text)
+            }
+        }
+    }
+}
+
+/// What these are called, for where they are only said.
+pub fn names(images: &[Shown]) -> Vec<&str> {
+    images.iter().map(|i| i.name.as_str()).collect()
 }
 
 /// The image kinds any provider takes, by the magic bytes at the head of the
@@ -74,9 +131,9 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Image, String> {
         return Err(format!("{name} is not a png, jpeg, gif or webp"));
     }
     if bytes.len() > MAX_IMAGE {
-        return Err(format!("{name} is {} - the limit is {}", size(bytes.len()), size(MAX_IMAGE)));
+        return Err(format!("{name} is too big at {}. The limit is {}.", size(bytes.len()), size(MAX_IMAGE)));
     }
-    Ok(Image { name: name.to_string(), b64: base64(bytes) })
+    Ok(Image { name: name.to_string(), b64: base64(bytes).into() })
 }
 
 /// A file off disk. The only place one becomes an `Image`, so the cap and the
@@ -88,7 +145,7 @@ pub fn read_file(path: &str) -> Result<Image, String> {
     }
     if meta.len() as usize > MAX_IMAGE {
         return Err(format!(
-            "{} is {} - the limit is {}",
+            "{} is too big at {}. The limit is {}.",
             path,
             size(meta.len() as usize),
             size(MAX_IMAGE)
@@ -115,7 +172,7 @@ pub fn clipboard() -> Result<Image, String> {
     let found = windows_clipboard();
     #[cfg(all(unix, not(target_os = "macos")))]
     let found = unix_clipboard();
-    found.ok_or_else(|| "no image on the clipboard".to_string())
+    found.ok_or_else(|| "There is no image on the clipboard".to_string())
 }
 
 /// AppleScript because the pasteboard is: `pbpaste` deals in text and has no
@@ -265,7 +322,7 @@ pub fn size(n: usize) -> String {
 /// `crossterm`'s own base64 is behind its `osc52` feature and is a private
 /// dependency of that, and the workspace does not otherwise need one: a picture
 /// is the only thing here that is not JSON-shaped, and it is encoded once.
-fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -279,9 +336,48 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// [`base64`] back into what it was. Text cut short gives the bytes that were whole.
+fn unbase64(text: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut held) = (0u32, 0);
+    for &c in text.iter().filter(|c| !c.is_ascii_whitespace()) {
+        let six = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        (bits, held) = (bits << 6 | u32::from(six), held + 6);
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_the_same_from_the_message_and_from_the_chats_own_file() {
+        for whole in [b"f".to_vec(), b"fo".to_vec(), b"foo".to_vec(), (0..=255).collect()] {
+            assert_eq!(unbase64(base64(&whole).as_bytes()), Some(whole));
+        }
+        assert_eq!(unbase64(b"Zm9vYg"), Some(b"foob".to_vec()));
+        assert_eq!(unbase64(b"{not it}"), None);
+        let image = from_bytes("a.png", &png()).unwrap();
+        let file = std::env::temp_dir().join(format!("cuacode-shown-{}.b64", std::process::id()));
+        std::fs::write(&file, &*image.b64).unwrap();
+        let kept = Shown { name: "a.png".into(), source: Source::File(file.to_string_lossy().into_owned()) };
+        assert_eq!((kept.bytes(), Shown::from(&image).bytes()), (Some(png()), Some(png())));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!((kept.bytes(), Shown::default().bytes()), (None, None));
+    }
 
     fn png() -> Vec<u8> {
         let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -306,7 +402,7 @@ mod tests {
     fn a_png_is_an_image_and_a_pdf_is_not() {
         let image = from_bytes("shot.png", &png()).expect("a png is an image");
         assert_eq!(image.name, "shot.png");
-        assert_eq!(image.b64, base64(&png()));
+        assert_eq!(*image.b64, *base64(&png()));
         assert!(from_bytes("lie.png", b"%PDF-1.7").is_err(), "the extension is not the test");
     }
 

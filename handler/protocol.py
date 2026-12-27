@@ -1,6 +1,8 @@
-import json, queue, sys, threading, time, uuid
+import json, queue, re, sys, threading, time, uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
+
+from handler.session.store import heard
 
 
 @dataclass
@@ -46,12 +48,47 @@ class Envelope:
         return cls(type=type_, id=id_, data=data)
 
 
+def _is_command(env: Envelope) -> bool:
+    """Whether a chat message opens with one of the /commands the worker runs itself."""
+    from handler.agent import inline
+    said = inline.parse(str((env.data or {}).get("text") or ""))
+    return bool(said.blocking or said.parallel)
+
+
+def _said_from():
+    """Which app somebody was in when they spoke, or True where that is not known."""
+    if sys.platform != "darwin": return True
+    from tools import _mac
+    return _mac.place() or True
+
+
+def spoken(data: dict, sees: bool) -> dict:
+    """Put what the mouse was on while a message was said into it, and give what the model gets
+    besides the words, for the screen to show. The picture goes with the ones that were attached,
+    and only to a model that can see: nobody attached this one, so nobody is told it was not sent."""
+    voice, at = data.get("voice"), data.pop("pointed", None)
+    if not voice: return {}
+    if not isinstance(at, dict): return {"context": got} if (got := heard(voice)) else {}
+    # An app's own words, which must not read as the end of the block they are in.
+    clean = lambda s, n: " ".join(re.sub(r"[<>]", "", str(s)).split())[:n]
+    b64 = at.get("picture") if sees else None
+    data["voice"] = {"where": voice, "app": clean(at.get("app") or "an app", 40), "how": "circled" if at.get("how") == "circled" else "rested",
+                     "words": [w for w in (clean(w, 210) for w in (at.get("words") or [])[:40]) if w], "picture": bool(b64)}
+    got = heard(data["voice"])
+    if b64:
+        data["images"] = [*(data.get("images") or []), {"name": f"circled in {data['voice']['app']}.jpg", "b64": b64}]
+        got["picture"] = {"name": data["images"][-1]["name"], "b64": b64}
+    return {"context": got}
+
+
 class IPC:
     def __init__(self):
         self.inbox: queue.Queue[Envelope] = queue.Queue()
         self._lock = threading.Lock()
         self._pending: dict[str, Callable[[Envelope], None]] = {}
         self.terminal_info: dict = {}
+        # Whether the model takes pictures, which the worker knows.
+        self.sees: Callable[[], bool] = lambda: True
         self._cancel = threading.Event()
         # Handed straight to generate(), which clears it as it consumes it:
         # one press moves one call.
@@ -97,6 +134,8 @@ class IPC:
                 # Flagged on the reader thread: the main loop is blocked inside generate()
                 # for the whole run, and the envelope is still queued below for it.
                 action = (env.data or {}).get("action") if env.type == "cmd" else None
+                # Where they were when they said it, and not when it is read: that can be later.
+                if action == "chat" and env.data.get("voice"): env.data["voice"] = _said_from()
                 if action == "cancel": self._cancel.set()
                 # Same reason: anything meant to reach a call already in flight
                 # has to be flagged from the reader thread.
@@ -104,10 +143,20 @@ class IPC:
                 # A message typed mid-turn, not queued for the main loop, which would
                 # answer it as a second turn; the loop drains it between calls.
                 elif action == "chat" and self._running.is_set():
-                    with self._steer_lock: self._steer.append(env)
+                    # `command` says which wait it is in for: a command runs once the turn
+                    # is over, and words are read at the next round.
                     # Shaped like chat_received: an acknowledgement, not a state, since a
                     # `state` field would be folded into the snapshot and move a frontend.
-                    self.send("status", {"type": "chat_queued"}, id_=env.id)
+                    # Sent before it can be drained, so `chat_read` never overtakes it.
+                    with self._steer_lock:
+                        self.send("status", {"type": "chat_queued", "command": _is_command(env)}, id_=env.id)
+                        self._steer.append(env)
+                    continue
+                # Taken back by whoever typed it, which only works until it is read. No
+                # answer means it was too late, and `chat_read` is what says so.
+                elif action == "chat.recall":
+                    if self._recall(str((env.data or {}).get("id") or "")):
+                        self.send("status", {"type": "chat_recalled"}, id_=env.data["id"])
                     continue
 
                 # Answered here, not queued, since the point of these is to work mid-run.
@@ -161,19 +210,39 @@ class IPC:
         with self._steer_lock: left, self._steer = self._steer, []
         for env in left: self.inbox.put(env)
 
+    def message_waits(self) -> bool:
+        """Whether something was said that the turn has not read yet."""
+        with self._steer_lock: return any(not _is_command(e) for e in self._steer)
+
+    def _recall(self, id_: str) -> bool:
+        """Drop a waiting message, and say whether it was still there."""
+        with self._steer_lock:
+            kept = [e for e in self._steer if e.id != id_]
+            gone = len(kept) < len(self._steer)
+            self._steer = kept
+        return gone
+
     def take_steer(self) -> list[dict]:
-        """Everything typed since the last drain, oldest first, and clear.
+        """Every message typed since the last drain, oldest first. Commands stay: the model
+        would be handed one as words, so it waits for `end_run` and is run like any other.
 
         Handed to generate() as a callable so the loop asks at the one place a user message is legal for every provider,
         straight after a round's tool results. Messages, not strings: one with nothing but an attachment is still a message."""
-        with self._steer_lock: got, self._steer = self._steer, []
+        with self._steer_lock:
+            got = [e for e in self._steer if not _is_command(e)]
+            self._steer = [e for e in self._steer if _is_command(e)]
         out = []
         for e in got:
             d = e.data or {}
+            self.send("status", {"type": "chat_read", **spoken(d, self.sees())}, id_=e.id)
             text = d.get("text") or ""
             images = [a for a in (d.get("images") or []) if isinstance(a, dict) and a.get("b64")]
-            if text.strip() or images: out.append({"text": text, "images": images})
+            if text.strip() or images: out.append({"text": text, "images": images, **({"voice": d["voice"]} if d.get("voice") else {})})
         return out
+
+    def stop(self):
+        """What a cancel from the frontend does, for a Stop that is somewhere else on the screen."""
+        self._cancel.set()
 
     def cancelled(self) -> bool:
         """True once a cancel has arrived for the run in flight, or the frontend is gone.

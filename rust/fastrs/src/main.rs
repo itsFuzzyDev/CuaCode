@@ -53,7 +53,7 @@ use ratatui::{Frame, Terminal};
 use cuacode::attach;
 use cuacode::hosts::{self, Host};
 use cuacode::session::{self, Session, Snapshot};
-use cuacode::transcript::{Row, Transcript};
+use cuacode::transcript::{Mood, Row, Transcript};
 use cuacode::version;
 use cuacode::wire::{self, Event, State};
 use cuacode::worker::Target;
@@ -368,7 +368,7 @@ struct Ask {
 /// the keys out of their hands in the middle of a word is what makes a prompt feel
 /// thrown at them. The worker is blocked on the answer either way, so the wait costs
 /// nothing but the wait.
-const ASK_AFTER: Duration = Duration::from_millis(3500);
+const ASK_AFTER: Duration = Duration::from_secs(3);
 
 impl Ask {
     /// Whether this is a question the model asked rather than a permission.
@@ -605,6 +605,7 @@ impl App {
         app.log.rows.push(Row::Notice {
             head: format!("replay of {path}: there is no worker to send to"),
             hidden: 0,
+            mood: Mood::Info,
         });
         if let Ok(raw) = std::fs::read_to_string(path) {
             for line in raw.lines().filter(|l| !l.trim().is_empty()) {
@@ -1692,7 +1693,7 @@ impl App {
         // Drawn here and not sent to the worker: a live turn is never echoed
         // back, so this is the only chance to show what was asked. The row says
         // the pictures by name, the way a replayed one does.
-        self.log.say(&text, images.iter().map(|i| i.name.clone()).collect());
+        self.log.say(&text, images.iter().map(attach::Shown::from).collect());
         match &mut self.sess {
             Some(sess) => {
                 if let Err(e) = sess.chat(&text, &images) {
@@ -1797,7 +1798,7 @@ impl App {
     /// Something said in the conversation's own voice. The transcript's notice row
     /// is the vocabulary it already has, so nothing new is invented on screen.
     fn say(&mut self, note: String) {
-        self.log.rows.push(Row::Notice { head: note, hidden: 0 });
+        self.log.rows.push(Row::Notice { head: note, hidden: 0, mood: Mood::Warn });
     }
 
     /// The columns a panel's own code blocks have to fit in: the conversation
@@ -1914,7 +1915,7 @@ impl App {
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let cmd = k.modifiers.contains(KeyModifiers::SUPER);
         // Any key at all is someone at the keyboard, and the clock a held prompt
-        // waits on is this one: 3.5 seconds after the last of them, not before.
+        // waits on is this one: 3 seconds after the last of them, not before.
         self.since_key = Instant::now();
 
         // Leaving is available whatever else has the keyboard.
@@ -2639,6 +2640,7 @@ impl App {
             Err(e) => self.log.rows.push(Row::Notice {
                 head: format!("could not start a worker there: {e}"),
                 hidden: 0,
+                mood: Mood::Warn,
             }),
         }
     }
@@ -2821,7 +2823,9 @@ fn run(mut app: App) -> io::Result<()> {
             touched = false;
         }
 
-        let tick = frame_wait(said.map_or(Duration::MAX, |at| at.elapsed()), moving);
+        // An answer on its way is looked for as often as one arriving.
+        let owed = app.sess.as_ref().is_some_and(Session::expecting);
+        let tick = frame_wait(if owed { Duration::ZERO } else { said.map_or(Duration::MAX, |at| at.elapsed()) }, moving);
         if event::poll(Duration::from_millis(tick))? {
             match event::read() {
                 Ok(CEvent::Key(k)) if k.kind != crossterm::event::KeyEventKind::Release => {
@@ -3052,6 +3056,45 @@ fn ask_panel(asked: &Ask, inner: usize, room: usize) -> Vec<Line<'static>> {
     lines
 }
 
+/// The room a prompt's band takes: its width, its rows, and the height the
+/// conversation above it gives up.
+///
+/// The width is the widest thing it holds, up to a cap, because a two-line decision
+/// in a box as wide as the pane reads as a wall with a sentence in the corner of it.
+/// The height is the rows the wrapping produced after `ask_panel` fitted them to the
+/// pane, plus the border, never more than the pane can give while keeping a row of
+/// conversation and the blank row on each side of the band.
+fn prompt_band(asked: &Ask, pane: Rect) -> (u16, Vec<Line<'static>>, u16) {
+    let widest = |text: &str| text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
+    let mut want = 0;
+    for line in &asked.body {
+        want = want.max(line.to_string().chars().count());
+    }
+    for option in &asked.options {
+        // The lead a row draws before the text: `\u{276f} 1. `.
+        want = want.max(option.chars().count() + 5);
+    }
+    want = want.max(widest(&asked.question)).max(widest(&asked.detail));
+    // The hint under a typed answer is drawn only while there is one, and it is the
+    // widest thing in the box when it is: three wrapped rows of keys under a
+    // two-word question reads as a layout bug rather than as a long hint.
+    if asked.is_question() && asked.on_custom() && !asked.typed.is_empty() {
+        want = want.max(ANSWER_HINT.chars().count());
+    }
+    let width = (want.min(72) as u16 + 4)
+        .clamp(24, 72)
+        .min(pane.width.saturating_sub(4).max(1))
+        .max(1);
+    let inner = width.saturating_sub(2).max(1) as usize;
+    // The two rows of border, one blank row on each side of the band, and one row of
+    // conversation are not the panel's. A box taller than the rest loses its tail
+    // rather than eating the last of the transcript.
+    let room = pane.height.saturating_sub(5) as usize;
+    let lines = ask_panel(asked, inner, room);
+    let height = (lines.len() as u16 + 2).min(pane.height.saturating_sub(2)).max(2);
+    (width, lines, height)
+}
+
 fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let head = app.header();
@@ -3091,6 +3134,21 @@ fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(Paragraph::new(head), chunks[0]);
     }
 
+    // A prompt is a band under the conversation, not a panel laid over it. An
+    // overlay that cleared only its own box left the ends of every line it crossed
+    // showing on both sides -- one wrapped sentence in two pieces, a word cut at
+    // each edge -- which reads as the screen having lost a column. Measured before
+    // the paragraph is placed, so the transcript's own scroll counts the room the
+    // box took and its newest row stays above it. The blank row on either side of
+    // the band is what keeps the box off the conversation and off the rule.
+    let prompt = app.prompt.as_ref().map(|asked| prompt_band(asked, body));
+    let band = prompt.as_ref().map_or(0, |(_, _, height)| *height);
+    let air = if band > 0 { 2 } else { 0 };
+    let text = Rect {
+        height: body.height.saturating_sub(air + band).max(1),
+        ..body
+    };
+
     let pieces = view::pieces(
         &app.log.rows,
         &|i, row| app.shows(i, row),
@@ -3102,11 +3160,11 @@ fn draw(f: &mut Frame, app: &mut App) {
     );
     let Drawn { lines, spans } = view::draw(&pieces, body.width.max(1) as usize);
     app.spans = spans;
-    app.body_top = body.y;
+    app.body_top = text.y;
     app.body_width = body.width;
 
     let total = lines.len() as u16;
-    let height = body.height.max(1);
+    let height = text.height.max(1);
     let end = total.saturating_sub(height);
     if app.follow {
         app.scroll = end;
@@ -3116,7 +3174,7 @@ fn draw(f: &mut Frame, app: &mut App) {
         app.scroll = end;
         app.follow = true;
     }
-    f.render_widget(Paragraph::new(lines).scroll((app.scroll, 0)), body);
+    f.render_widget(Paragraph::new(lines).scroll((app.scroll, 0)), text);
 
     if let Some((top, bottom)) = rules {
         let rule = Line::from(Span::styled(
@@ -3178,41 +3236,14 @@ fn draw(f: &mut Frame, app: &mut App) {
     // built for typing. Drawn here rather than through `opened` because the keyboard
     // is answering it while it is up, and a panel that shared the scroll keys with
     // the answer would be fighting itself.
-    if let Some(asked) = app.prompt.as_ref() {
-        // As wide as what is in it, up to a cap: a two-line decision in a box that
-        // spans the pane reads as a wall with a sentence in the corner of it. The
-        // widest thing it holds is measured before the wrap, so the wrap inside can
-        // only make a row shorter and never push the border out. Never wider than the
-        // pane it sits in, or the panel runs off the edge of the screen.
-        let widest = |text: &str| text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
-        let mut want = 0;
-        for line in &asked.body {
-            want = want.max(line.to_string().chars().count());
-        }
-        for option in &asked.options {
-            // The lead a row draws before the text: `\u{276f} 1. `.
-            want = want.max(option.chars().count() + 5);
-        }
-        want = want.max(widest(&asked.question)).max(widest(&asked.detail));
-        // The hint under a typed answer is drawn only while there is one, and it is the
-        // widest thing in the box when it is: three wrapped rows of keys under a
-        // two-word question reads as a layout bug rather than as a long hint.
-        if asked.is_question() && asked.on_custom() && !asked.typed.is_empty() {
-            want = want.max(ANSWER_HINT.chars().count());
-        }
-        let width = (want.min(72) as u16 + 4)
-            .clamp(24, 72)
-            .min(body.width.saturating_sub(4).max(1))
-            .max(1);
-        let inner = width.saturating_sub(2).max(1) as usize;
-        // The height is the rows the wrapping actually produced, not an estimate
-        // off the option count: that estimate is what let a question of four
-        // wrapped lines push the answer row out of the bottom of its own box.
-        let lines = ask_panel(asked, inner, body.height.saturating_sub(2) as usize);
-        let height = (lines.len() as u16 + 2).min(body.height).max(2);
+    if let (Some((width, lines, height)), Some(asked)) = (prompt, app.prompt.as_ref()) {
+        // The band the layout took for it, under the conversation and above the rule.
+        // Nothing was drawn behind it, so its rows are its own: the box is as wide as
+        // what is in it, and the cells beside it are blank rather than the cut ends of
+        // lines it crossed.
         let popup = Rect {
             x: body.x + (body.width.saturating_sub(width)) / 2,
-            y: body.y + body.height.saturating_sub(height),
+            y: text.y + text.height + 1,
             width,
             height,
         };
@@ -3504,7 +3535,7 @@ mod tests {
         assert_eq!(frame_wait(Duration::MAX, false), STILL_MS);
     }
 
-    /// Let the pause a prompt is held for go by: the screen is what it is 3.5 seconds
+    /// Let the pause a prompt is held for go by: the screen is what it is 3 seconds
     /// after the last key, without the test sleeping for it.
     fn settle(app: &mut App) {
         app.since_key = Instant::now() - ASK_AFTER;
@@ -3681,7 +3712,7 @@ mod tests {
         assert_eq!(app.input, "half a sentence");
         let shown = frame_of(&mut app, 80, 24);
         assert!(!shown.contains("allow shell?"), "{shown}");
-        // 3.5 seconds after the last key, not before.
+        // 3 seconds after the last key, not before.
         app.since_key = Instant::now() - (ASK_AFTER - Duration::from_millis(100));
         assert!(!app.raise_ask(), "it came up early");
         assert!(app.prompt.is_none());
@@ -4893,6 +4924,84 @@ mod tests {
         let lines: Vec<String> = ask_panel(&many, 40, 20).iter().map(Line::to_string).collect();
         assert!(!lines.iter().any(|l| l.contains("one")), "the head of a long answer is drawn: {lines:?}");
         assert!(lines.iter().any(|l| l.contains("six")), "the caret's own row is not drawn: {lines:?}");
+    }
+
+    /// A prompt is a band under the conversation, not a panel laid over it.
+    ///
+    /// The complaint this pins: while a reply streamed under a permission panel,
+    /// the panel cleared only its own box and kept the rest of every line, so a
+    /// wrapped sentence showed half of itself on each side of the border. A
+    /// sentence in two pieces is the screen having lost a column, not a decision.
+    #[test]
+    fn a_prompt_takes_its_own_band_and_cuts_no_line_in_two() {
+        let mut app = App::new(None);
+        // A paragraph wide enough to reach both edges of the pane, which is what
+        // an overlay on it had words on the far side of its Clear to leave behind.
+        let talk = format!(
+            "{}THE-END",
+            "conversation words that fill the measure so a line crosses the edge. ".repeat(30)
+        );
+        app.feed(
+            wire::parse(
+                &serde_json::json!({
+                    "type": "token",
+                    "id": "a",
+                    "data": { "state": "user", "token": talk },
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        app.feed(
+            wire::parse(
+                &serde_json::json!({
+                    "type": "permission",
+                    "id": "q",
+                    "data": {
+                        "name": "shell",
+                        "args": { "command": "sed -n '110,150p' ~/.cuacode/config.json" },
+                        "note": "The command reads a configuration file in a hidden directory, which could contain credentials.",
+                    },
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        settle(&mut app);
+        let shown = frame_of(&mut app, 80, 24);
+        if std::env::var("SHOW_PROMPT_BAND").is_ok() {
+            println!("{shown}");
+        }
+
+        // The newest row of the conversation is above the band, not under it.
+        assert!(shown.contains("THE-END"), "the last row was covered:\n{shown}");
+        // The decision is whole: the reason and both answers.
+        assert!(shown.contains("credentials"), "the reason was cut:\n{shown}");
+        assert!(
+            shown.contains("1. allow") && shown.contains("2. refuse"),
+            "the answers are not whole:\n{shown}"
+        );
+
+        // And every row of the band is blank at both ends of the box. The box is 72
+        // cells in an 80-cell pane, so four cells at each edge are what the overlay
+        // filled with the cut ends of the lines it crossed.
+        let rows: Vec<&str> = shown.lines().collect();
+        let top = rows
+            .iter()
+            .position(|line| line.contains("shell("))
+            .expect("the panel's call is not drawn");
+        let bottom = rows
+            .iter()
+            .position(|line| line.contains("2. refuse"))
+            .expect("the panel's second answer is not drawn");
+        for line in &rows[top..=bottom] {
+            let left: String = line.chars().take(4).collect();
+            let right: String = line.chars().rev().take(4).collect();
+            assert!(
+                left.trim().is_empty() && right.trim().is_empty(),
+                "a cut line shows beside the panel: {line:?}\n{shown}"
+            );
+        }
     }
 
     /// A character typed at a question goes into the answer, not into a dead arm.

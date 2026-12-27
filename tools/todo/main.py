@@ -14,7 +14,7 @@ def _steps(args: dict) -> tuple[list, str]:
     if isinstance(raw, str): raw = [raw]
     if raw is None and args.get("task"): raw = [args["task"]]
     out = [str(s).strip() for s in (raw or []) if str(s).strip()]
-    if not out: return [], "steps required -- a list of short imperative lines"
+    if not out: return [], "steps is missing. Give a list of short lines, each saying what to do"
     return out, ""
 
 
@@ -46,7 +46,7 @@ def run(args: dict, ctx) -> dict:
             data["items"] = []
         room = state.MAX_ITEMS - len(data["items"])
         if room <= 0:
-            return {"error": f"list is full at {state.MAX_ITEMS} items -- close some, or clear and re-plan"}
+            return {"error": f"list is full at {state.MAX_ITEMS} items. Close some, or clear it and plan again"}
         added = [state.add(data, s) for s in steps[:room]]
         state.save(ctx, data)
         extra = {"added": [i["id"] for i in added]}
@@ -55,7 +55,7 @@ def run(args: dict, ctx) -> dict:
 
     item = state.find(data, args.get("id"))
     if action in ("start", "done", "drop", "note") and item is None:
-        return {"error": f"no todo with id {args.get('id')!r} -- call list to see them"}
+        return {"error": f"no todo with id {args.get('id')!r}. Call list to see them"}
 
     if action == "start":
         if item["state"] == state.DONE:
@@ -80,7 +80,7 @@ def run(args: dict, ctx) -> dict:
         # Spelled out as well as in the list: this is where the agent decides
         # what to do next.
         if out.get("next"): out["do_next"] = out["next"]["text"]
-        elif not out["open"]: out["do_next"] = "nothing left open -- report what was done"
+        elif not out["open"]: out["do_next"] = "nothing is left open. Report what was done"
         return out
 
     if action == "note":

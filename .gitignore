@@ -6,6 +6,7 @@ venv
 /bin/*
 !/bin/cuacode.cmd
 rust/target/
+native/mac/.build/
 .env
 rust/app/cuacode.app/
 docs/

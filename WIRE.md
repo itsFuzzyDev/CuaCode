@@ -44,7 +44,7 @@ The first line out is always:
 ```json
 {"type":"status","data":{"state":"ready","session_id":"20261106-103000-ab12",
   "mode":"ask","provider":"ollama","model":"deepseek-v4.1-flash","effort":"max",
-  "context_max":1048576}}
+  "own":[],"context_max":1048576}}
 ```
 
 Wait for it before sending anything. `state: ready` is not repeated.
@@ -61,12 +61,52 @@ There are four groups:
 
 - **a turn** — `chat`, plus `cancel`, `background`, `permission.mode`.
 - **the conversation** — `session.*`, `project.*`.
-- **settings** — `provider.*`, `model.list`, `vision.use`.
-- **the menus** — `command.list`, `skill.list`, `fs.list`, `dir.list`,
+- **settings** — `provider.*`, `model.list`, `vision.use`, and `helper.list` /
+  `helper.use`: which model looks at images, names steps, summarizes
+  the old parts of a compacted chat and approves.
+  `helper.use` takes `role`, `name` (the provider, blank for nobody) and `model`, or
+  `roles` to give several jobs to one model.
+  `compact.list` answers `compaction`: when a chat is compacted by itself, in every chat.
+  Each of its `rows` has a `key`: `first`, `again` for the times after that, or `keep`, which is
+  how much of the recent end stays as it was. `value` is what is set, `auto`, `same`, `off` or a
+  size such as `475k` or `40%`. `at` is the tokens that comes to with this model, 0 where nobody
+  knows, and `choices` is what to offer. `window` is the model's context, 0 where nobody knows.
+  `compact.set` takes a `key` and a `value`, answers the same, and holds from the next request
+  of a turn that is running.
+  `model.list` takes a provider's `name`, or none for the one in use. It is answered up to
+  three times: with the list from last time, with the provider's own, and once more when new
+  models have been looked up. All but the last have `more`. `info` has each model's `window`
+  and whether it `sees` images, `thinks` and has `tools`, each null or 0 when nobody knows.
+  `recent` is what this chat, all chats and the latest chats are on, `recommended` the best of
+  the others, `default` the model all chats are on, `efforts` the levels.
+  `cache_ends`, beside the settings, after every turn and as `{"state":"cache"}`, is when the
+  provider has probably let go of this chat's prompt, in seconds since 1970. It is 0 for a
+  chat under 100k tokens and where there is nothing to go by. See `handler/cachelife.py`.
+  `replied`, with it, is when the last reply of such a chat was, for one that is opened again.
+- **the menus** — `command.list`, `skill.list`, `fs.list`, `fs.find`, `dir.list`,
   `provider.list`, `session.list`, `tool.detail`, `context.report`,
   `usage.report`. These are `direct`: the loop is inside a turn for its whole
   length, so anything a person needs to draw *during* one is answered on the
-  reader thread instead. `--wire` prints `answers_mid_run` for each.
+  reader thread instead. `--wire` prints `answers_mid_run` for each. `fs.find` with
+  `ahead` is for a menu nobody has opened yet: it asks git and does not search the folder.
+
+### For one chat, or for all of them
+
+`provider.use`, `provider.set` with a `model`, `session.effort`, `permission.mode` and
+`helper.use` take a `scope`:
+
+- `"all"` writes `config.json`. Chats that are already open use it from their next turn. A
+  chat with its own value keeps that, except the chat the command came from, which drops it.
+- `"chat"` saves the value with this chat and leaves `config.json` alone. The chat still has
+  it when it is reopened. A new chat does not get it.
+
+A command with a `scope` is answered with a `notice` as well. The header fields carry `own`,
+a list of the settings this chat has for itself, out of `provider`, `model`, `effort` and
+`mode`. Each row of `helpers` has a true or false `own`.
+
+Without a `scope` the choice is for all chats and there is no notice. `permission.mode` is
+different: without a `scope` it covers every chat this worker opens until it exits, and
+`config.json` does not change.
 
 An action that is not in the table is answered, not ignored:
 
@@ -91,7 +131,13 @@ running.
 
 ## A turn
 
-Send `chat`. What comes back, in this order:
+Send `chat`. With `"voice": true` in its data the words were spoken, and the model is
+told so by a `[voice]` in front of them. `pointed` beside it is what the mouse was on
+meanwhile: `{"app", "how": "circled" | "rested", "words": [...], "picture": <base64 JPEG>}`,
+the last only for a circle. The model gets the words in a `<pointing>` block and the picture
+as an attachment, if it can see. `chat_read` answers with `context`, which is what the model did
+get: `{"where", "app", "how", "words", "picture": {"name", "b64"}}`, each only if there is one. A
+replayed `user` token has it too, with `picture` only `true`. A typed `answer` to a question can carry it too. What comes back, in this order:
 
 1. `status` — `{"type":"chat_received","status":"..."}` for a `chat` that is
    about to generate. A `/command` that answered the whole message instead gets
@@ -100,32 +146,51 @@ Send `chat`. What comes back, in this order:
    waits only for `done` sits on its timeout after every `/cwd`.
 2. `token` events, streamed:
    - `{"state":"notice"}` — a `/command`'s answer, or a runtime block put in
-     front of the model. `token` is the text.
+     front of the model. `token` is the text. With `compacted` it is what a compaction
+     did, live and on a replay: `used` tokens of the context before and `now` after, of
+     `window` (`now` is always an estimate, `used` only with `guess`), `freed` (tokens),
+     `said` (the person's messages kept),
+     `sections` and how many of them `failed` to be summarized, `before` and `after`
+     (records), the `note` the model goes on from, and `stale` when that note is an old one.
    - `{"state":"user"}` — only on a replay, never on a live turn: the client
-     drew the user's own line when it sent it.
+     drew the user's own line when it sent it. `voice` is set on one that was sent with it. `mid` is set on one that was sent
+     while the turn before it was still running.
+   - `{"state":"turn_end"}` — only on a replay, after each turn: `secs`, `tokens`
+     and `how` (`done`, `cancelled`, `error`, `max_rounds`, `deadline`). `how` is empty for a
+     chat written before endings were, and a figure that is not known is absent.
    - `{"state":"thinking"}`, `{"state":"content"}` — `token` is the text, and
      consecutive ones append. `thinking` is what the model reasoned, when the
-     provider reports it.
+     provider reports it, with `secs` on a replay.
    - `{"state":"tool_calls"}` — `token` is an array, in the provider's own
      dialect. Do not parse it; it is for drawing.
    - `{"state":"tool_output"}` — `token` is the tool's name, `index` is the
      ordinal of the call in this conversation (what `tool.detail` takes), and
      `result` is what a row says about it. The full result is in the
-     conversation, not on the wire: a tool declares its own `brief`.
+     conversation, not on the wire: a tool declares its own `brief`. An edit says
+     how many lines it `added` and `removed`.
    - `{"state":"background"}` — a call moved to a job. `token` is the job id.
    - `{"state":"peer"}` / `{"state":"peer_waiting"}` — another agent spoke,
      or a message is queued behind the round in flight.
    - `{"state":"step_name"}` — the worker's small model named a step of the run.
+     `of` is how its thought begins. A long thought gets one while it is still being
+     written, and another when it has moved on, so the last one for a thought counts.
+     When a conversation is reopened there is no such event: the name is on the
+     `thinking` it belongs to, as `name`.
 3. `status` events, alongside:
    - `{"state":"usage"}` — the round's counts. Absent counters stay absent.
-   - `{"state":"rate"}` — a live estimate while the model is generating.
+   - `{"state":"rate"}` — a live estimate while the model is generating, with
+     `thinking_tokens` and `reply_tokens` so far.
    - `{"state":"retry"}` — the request failed transiently and is being retried.
-   - `{"state":"compacting"}` — a fold is running, `stage` is `start` or `done`.
+   - `{"state":"compacting"}` — the conversation is being compacted. `stage` is `start`, then
+     `step` for each of its model calls that comes back (`step` of `steps`), then `done`.
+     `step` equals `steps` on a `done` that compacted, and is 0 on one that was stopped or
+     failed and changed nothing. `cancel` stops it.
    - `{"state":"session_title"}` — the conversation was named or renamed.
 4. Exactly one terminator:
    - `{"state":"done"}` — the model finished. `msg_count` is the history length.
    - `{"state":"cancelled"}` — the turn was stopped (`cancel`, or a budget).
-   - `{"state":"error"}` — the request failed or the turn raised.
+   - `{"state":"error"}` — the request failed or the turn raised. `token` is all of it and
+     `short` a word or two, such as `Rate limited`.
 
 All three carry `result`:
 
@@ -139,6 +204,43 @@ All three carry `result`:
 `done`, `cancelled`, `max_rounds`, `deadline`, `error`. A client that reads
 `result.text` and `result.stop` has the whole answer; a client that draws a
 transcript reads the tokens and ignores it.
+
+`context.report` and `usage.report` are answered during a turn too, with a `context` or
+`usage` event. `page` in it is the whole answer as rows to draw (`handler/page.py` has the
+shapes). `usage` can come twice: at once, and again when the provider has said what is left
+on the account.
+
+A `notice` has a `tone` when it is news: `good` for something done, `warn` for something that
+did not work or was left out. Without one it is neither.
+
+### The window the agent is using
+
+On a Mac a turn that uses an app says so, whenever the app or the window changes:
+
+```json
+{"type":"status","data":{"state":"screen","on":true,"app":"Safari","window":"Start Page",
+ "w":1200,"h":697,"file":"/Users/me/.cuacode/sessions/20261106-103000-ab12/screen.jpg"}}
+{"type":"status","data":{"state":"screen","on":false}}
+```
+
+`file` is a picture of that window with the agent's cursor in it, at most 1000 pixels wide. It
+is replaced, by a rename, up to five times a second while something is happening, so a reader
+looks at when it changed and reads it again. It can be missing at first and is gone after `on`
+is false. `w` and `h` are the window's own size. A turn that ends, or a worker that dies, means
+the same as `on: false`. None of this is stored or replayed, and a frontend that shows no
+picture can ignore it.
+
+### A `chat` sent while a turn is running
+
+It waits, and each step of that is a `status` event on its own id:
+
+- `{"type":"chat_queued","command":false}` - it is waiting. Words are read by the model at
+  its next round. With `"command":true` it opens with a `/command`, which runs once the turn
+  is over.
+- `{"type":"chat_read"}` - it was read, or its own turn is starting. Words the turn never
+  got to become the next turn, under the same id.
+- `{"type":"chat_recalled"}` - it was taken back by `{"action":"chat.recall","id":"<the
+  chat's id>"}`. One that has already been read gets no answer.
 
 ## The policy: what a program says about a run
 
@@ -167,9 +269,11 @@ just `text` gets an ordinary interactive turn.
 Both ceilings leave a conversation that can be resumed: send another `chat`, or
 `session.load` it later. Nothing is rewound.
 
-`text` also carries the inline commands: `/provider fr` switches provider and
-ends the turn with `status: idle` and no generation; `/usage` answers and the
-rest of the message still goes. `command.list` is the list.
+`text` can also open with inline commands: `/provider fr` switches provider and
+ends the turn with `status: idle` and no generation; `/provider fr -s` switches it for
+this chat only, which `/model`, `/effort` and `/vision` take too; `/usage` answers and the
+rest of the message still goes. A `/name` after any other word is prose and goes
+to the model as typed. `command.list` is the list.
 
 ## Permissions: the one request that blocks
 
@@ -221,11 +325,27 @@ box has no person attached by definition, and a gate there is a hang.
 Exit codes: `0` for `stop` or stdin closing, `2` for the removed
 `--detach <file>` flag.
 
+### Apps on a Mac
+
+Before the agent uses a window the person has open it asks, as a question like any other. An
+answer for longer than the chat is kept by the worker. `app.list` answers with
+`{"state":"apps","apps":[{"id":"org.mozilla.firefox","name":"Firefox","left":"5 hours left"}]}`,
+and `app.forget` with an `id` takes one back and answers the same. `bypass` in the
+answer is what bypass mode does about an app that is not in the list: `all` uses it, and `ask`
+asks. `app.bypass` with `apps` set to one of those changes it. `use` is computer use itself:
+`{"on":false,"missing":["Accessibility"],"who":"iTerm"}`, where `missing` is what macOS has to
+allow for `who` first, by its name in System Settings. `app.use` with `on` turns it on or off. With something
+missing it stays off, and macOS asks the person and opens the page for the first of them. All of them answer while a turn
+runs, and are an error anywhere but on a Mac. A question with `"typed": false` takes only the
+answers it lists. An answer to a question that was given out loud
+has `"voice": true`, whether it was picked or in words, and never lasts longer than the chat.
+
 ## What the wire does not carry
 
 - **Blobs.** An image's bytes live in `messages`, and on disk under the session's
   `blobs/`. A `tool_output` for an image says `{"n": 1}`; a replay names the
-  attachment and never sends its bytes.
+  attachment and never sends its bytes: `images` is `[{"name", "file"}]`, where `file` is
+  the base64 on the worker's own disk, left out when it is not there.
 - **Whole tool results.** A tool declares how much of its result a row needs
   (`Tool.brief`); the full one is in the conversation. `tool.detail` is how a
   client asks for one in full, and it is capped at 20k characters per string.

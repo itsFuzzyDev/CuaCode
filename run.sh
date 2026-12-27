@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # Run one frontend straight from source.
-#   ./run.sh            the quik TUI
+#   ./run.sh            the clovi TUI
 #   ./run.sh cuacode    run the GUI, building it if it is stale
 #   ./run.sh fastrs     the older terminal frontend
 #   ./run.sh --list     the frontends in this tree
 #   ./run.sh doctor     what this build is, and whether origin moved
+#   ./run.sh <unknown>  anything else is a typo: guessed at, and offered as a menu
 set -euo pipefail
 
 launch_dir="$PWD"      # where you ran this from, before either cd below
 cd "$(dirname "$0")"
+self="$PWD/$(basename "$0")"   # this script, absolute, now that the cd has landed in its directory
+
+# One output tree for every crate. `app` is outside the workspace, so cargo would
+# give it a target directory of its own and the paths below would miss it.
+export CARGO_TARGET_DIR="$PWD/rust/target"
 
 # The Rust frontends are the [[bin]] targets of the crates under rust/. Read
 # from the manifests rather than listed here too, so adding one is a single edit.
@@ -34,19 +40,37 @@ rust_bin_dir() {
     rust_frontends | awk -F: -v want="$1" '$2 == want && !seen { print $1; seen = 1 }'
 }
 
+# Every name this door answers to, one "name<TAB>what it is" per line, in the
+# order a person should see them. One list for both places it is printed: `--list`
+# and the answer to a name that does not exist. The frontends are read from the
+# manifests below, so a crate added later is offered without an edit here; the
+# ones named above them get a sentence, and anything else is described by the
+# crate it came from rather than by a guess.
+SAID=$'clovi\tchat in the terminal (the default)\nquik\tthe compact terminal chat\ncuacode\tchat in a window\nfastrs\tthe older terminal chat\ndoctor\tshow this version and check for updates\nschedule\trun agents on a schedule or from a webhook\n--usage\tshow how many tokens your chats have used\n--list\tshow this list'
+
+commands() {
+    printf '%s\n' "$SAID"
+    local entry name
+    for entry in $(rust_frontends); do
+        name="${entry#*:}"
+        # The doctor is offered under its own word, one line up.
+        if [ "$name" = cuacode-doctor ]; then continue; fi
+        if printf '%s\n' "$SAID" | cut -f1 | grep -qxF -- "$name"; then continue; fi
+        printf '%s\t%s\n' "$name" "built from ${entry%:*}"
+    done
+}
+
 # No argument means the TUI: the command is named after the app, so a bare
 # `cuacode` has to land in a conversation rather than print a usage error. The
 # list moved to --list, which is a question and exits 0.
-[ $# -eq 0 ] && set -- quik
+[ $# -eq 0 ] && set -- clovi
 
-if [ "$1" = "--list" ] || [ "$1" = "list" ]; then
-    echo "usage: ./run.sh <frontend> [args...]   anything else goes to the frontend"
-    echo "       ./run.sh <frontend> --resume     carry on with an earlier conversation"
-    echo "       ./run.sh --usage [--days N] [--json]"
-    echo "       ./run.sh schedule [command]      clock and webhook runs (--help first)"
-    echo "frontends:"
-    rust_frontends | awk -F: '$2 != "cuacode-doctor" { printf "  %s  (%s)\n", $2, $1 }'
-    echo "  doctor  (rust)       the build, the tree, and how far behind origin it is"
+if [ "$1" = "--list" ] || [ "$1" = "list" ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
+    echo "usage: cuacode                   start a chat in the terminal"
+    echo "       cuacode <name> [args...]  run one of the commands below"
+    echo "       cuacode <name> --resume   continue an earlier chat"
+    echo
+    commands | awk -F'\t' '{ printf "  %-9s  %s\n", $1, $2 }'
     exit 0
 fi
 
@@ -78,8 +102,8 @@ if [ -n "${CUACODE_WORKER:-}" ] && [ "${CUACODE_WORKER:-}" != "$PWD/main.py" ]; 
     # that was itself started inside another checkout -- and a silent trap in
     # a tree whose whole point is its own Python side. Say it rather than
     # quietly driving somebody else's worker.
-    echo "note: driving the worker at $CUACODE_WORKER, not this checkout's." >&2
-    echo "      unset CUACODE_WORKER to use $PWD/main.py" >&2
+    echo "Warning: CUACODE_WORKER is set, so this runs $CUACODE_WORKER instead of this checkout's own worker." >&2
+    echo "Run 'unset CUACODE_WORKER' first to use $PWD/main.py." >&2
 fi
 export CUACODE_WORKER="${CUACODE_WORKER:-$PWD/main.py}"
 
@@ -95,7 +119,7 @@ export CUACODE_CWD="${CUACODE_CWD:-$launch_dir}"
 if [ "$name" = "doctor" ]; then
     bin="rust/target/release/cuacode-doctor"
     [ "${OS:-}" = "Windows_NT" ] && bin="$bin.exe"
-    if [ ! -x "$bin" ] || [ -n "$(find rust/src rust/Cargo.toml -newer "$bin" -print -quit)" ]; then
+    if [ ! -x "$bin" ] || [ -n "$(find rust/src rust/term/src rust/Cargo.toml -newer "$bin" -print -quit)" ]; then
         (cd rust && cargo build --release --bin cuacode-doctor) >&2
     fi
     exec "$bin" "$@"
@@ -110,7 +134,7 @@ fi
 # needing one.
 sentinel="bin/.deps-ok"
 if [ ! -f "$sentinel" ] || [ requirements.txt -nt "$sentinel" ]; then
-    if ! "${CUACODE_PYTHON:-python3}" -c 'import openai' >/dev/null 2>&1; then
+    if ! "$(pick_python)" -c 'import openai' >/dev/null 2>&1; then
         ./install.sh || exit 1
     fi
     mkdir -p bin && touch "$sentinel"
@@ -126,17 +150,25 @@ fi
 
 crate="$(rust_bin_dir "$name")"
 if [ -n "$crate" ]; then
+    # The part that uses apps on a Mac. Built here and not on its first use, which would be in
+    # the middle of a chat. A chat works without it, so a failure is said and not fatal.
+    if [ "$(uname -s)" = Darwin ]; then
+        native/mac/build.sh >/dev/null || echo "Warning: CuaCode cannot use apps on this Mac until that builds." >&2
+    fi
     # Built on demand and exec'd from cargo's own output tree, so there is no
-    # second copy in bin/ to go stale. Rebuilt only when the crate moved past
-    # the binary: a cargo run with nothing to do still prints a line, and that
+    # second copy in bin/ to go stale. Rebuilt only when the crate or the shared
+    # half it links moved past the binary: a cargo run with nothing to do still prints a line, and that
     # line lands on top of a fullscreen UI.
     bin="rust/target/release/$name"
-    if [ ! -x "$bin" ] || [ -n "$(find "$crate/src" "$crate/Cargo.toml" -newer "$bin" -print -quit)" ]; then
+    if [ ! -x "$bin" ] || [ -n "$(find "$crate/src" "$crate/Cargo.toml" rust/src rust/term/src rust/Cargo.toml -newer "$bin" -print -quit)" ]; then
         (cd "$crate" && cargo build --release) >&2
     fi
     exec "$bin" "$@"
 fi
 
-echo "error: no such frontend: $name" >&2
-echo "       ./run.sh with no argument lists the ones in rust/" >&2
-exit 1
+# Not a frontend and not a verb: a name this door does not know, which is nearly
+# always a typo. It is said plainly, guessed at, and answered with the whole list
+# -- as a menu when somebody is there to pick from it. The table goes over in the
+# environment rather than being rebuilt over there, so this file stays the only
+# thing that knows which frontends exist.
+CUACODE_COMMANDS="$(commands)" CUACODE_RUN="$self" exec "$(pick_python)" -m handler.launcher "$name" "$@"

@@ -1,9 +1,14 @@
-import os
+import hashlib, json, os
 from pathlib import Path
 
 from handler import gate, usage
 from handler.agent import effort, providers
 from handler.session import blobs, replay, store
+
+
+def _digest(thinking: str) -> str:
+    return hashlib.sha1((thinking or "").strip().encode()).hexdigest()[:16]
+
 
 class Session:
     """One conversation, persisted as canonical records.
@@ -18,6 +23,7 @@ class Session:
         self._records = records   # committed, on disk, still blob-split
         self._pending = []        # this run, not yet committed
         self._mark = 0
+        self._told = (0, [], set())   # history() up to that many compactions
 
     @classmethod
     def create(cls, provider: str = "ollama", model: str = "", effort_level: str = "",
@@ -37,7 +43,7 @@ class Session:
     @classmethod
     def open(cls, sid: str) -> "Session":
         d = store.path(sid)
-        if not d.is_dir(): raise FileNotFoundError(f"no session {sid}")
+        if not d.is_dir(): raise FileNotFoundError(f"The chat {sid} could not be found. It may have been deleted.")
         return cls(sid, store.read_json(d / "meta.json"), store.read_jsonl(d / "messages.jsonl"))
 
     @property
@@ -47,20 +53,27 @@ class Session:
     def effort(self) -> str:
         """How hard the model should think in this conversation.
 
-        A property of the conversation, not of the account, like provider and model: reopening gets the
-        depth it was run at. Blank means the provider's own default."""
+        Blank means the provider's own default."""
         return self.meta.get("effort") or ""
 
-    def set_effort(self, level: str):
-        """Validated here, not at request time: a typo silently meaning "no
-        thinking" is worse than a rejected setting."""
-        level = level or ""
-        if level and level not in effort.LADDER:
-            raise ValueError(f"unknown effort: {level!r} (have {list(effort.LADDER)})")
-        self.meta["effort"] = level
-        # Same condition as set_provider: nothing is written before a round has
-        # committed, so an abandoned session leaves no directory.
+    @property
+    def own(self) -> dict:
+        """The settings chosen for this chat only: `provider` with `model`, `effort`, `mode` and
+        `helpers`. For a key that is not here the chat uses the config file."""
+        return self.meta.get("own") or {}
+
+    def set_own(self, own: dict):
+        self.meta["own"] = own
+        # Nothing is written before a round has committed, so an abandoned session
+        # leaves no directory.
         if self._records: store.write_json(self.dir / "meta.json", self.meta)
+
+    def runs_on(self, provider: str, model: str, level: str):
+        """What the next round is sent to. Records are canonical, so messages() rebuilds the
+        whole history in that provider's dialect, images and all.
+
+        In memory until the next commit: opening an old chat to read it is not a change to it."""
+        self.meta.update(provider=provider, model=model, effort=level)
 
     @property
     def blobs_dir(self) -> Path: return self.dir / "blobs"
@@ -84,7 +97,8 @@ class Session:
 
     # Every record is stamped when it happens, so no second field is needed.
     # replay only reads the keys it knows, so `ts` never reaches the provider.
-    def add_user(self, text: str, images: list = None, note: bool = False):
+    def add_user(self, text: str, images: list = None, note: bool = False,
+                 said: list = None, show: str = None, clock: str = "", voice: bool = False):
         # Asked before the record is appended, and at all because add_user also carries
         # runtime notices: a background job finishing must not name the conversation.
         first = not any(r.get("t") == "user" for r in self._records) and \
@@ -96,6 +110,11 @@ class Session:
         # conversation has to draw it as the notice it was, and as a plain `user`
         # record it read back as a line the person had typed.
         if note: rec["note"] = True
+        # What of a note the person did type, and what of it is the runtime's to show.
+        if said: rec["said"], rec["show"] = said, show or ""
+        # What the model was told the time was, so that a reopened chat sends the same words.
+        if clock: rec["clock"] = clock
+        if voice: rec["voice"] = voice
         # Attachments ([{"name": "shot.png", "b64": "..."}]) ride the turn they arrived
         # with, part of what the user said; base64 becomes a blob ref on the way to disk.
         if images: rec["images"] = list(images)
@@ -119,6 +138,11 @@ class Session:
         """
         if not cost: return
         self._pending.append({"t": "usage", "ts": store.now_iso(), "u": cost})
+
+    def add_end(self, how: str):
+        """How a turn ended, and by its `ts` when. For the screen that reopens this
+        conversation: nothing here is ever sent to a model."""
+        self._pending.append({"t": "end", "ts": store.now_iso(), "how": how})
 
     def add_recall(self, text: str):
         """A pointer block the runtime put in front of the model.
@@ -186,6 +210,17 @@ class Session:
         if usage: rec["u"] = usage
         self._pending.append(rec)
 
+    def name_step(self, thinking: str, name: str):
+        """Keep what a step was called, beside the records and not among them: the name
+        lands from another thread, after its round is on disk, and is for people only."""
+        if self.dir.exists():
+            store.append_jsonl(self.dir / "names.jsonl", [{"of": _digest(thinking), "name": name}])
+
+    def step_names(self):
+        """What to ask for the name of a thought, or "" when it was not given one."""
+        names = {r.get("of"): r.get("name") for r in store.read_jsonl(self.dir / "names.jsonl")}
+        return lambda thinking: names.get(_digest(thinking)) or ""
+
     def add_tool(self, name: str, result: dict):
         self._pending.append({"t": "tool", "ts": store.now_iso(), "name": name, "result": result})
 
@@ -209,12 +244,13 @@ class Session:
         # per later commit and counted it once per later commit (2026-10-09).
         self._pending.clear()
         self._mark = 0
+        past = self.past()
         self.meta.update(updated=store.now_iso(), records=len(self._records),
-                         turns=sum(1 for r in self._records if r.get("t") == "assistant"),
+                         turns=past.get("turns", 0) + sum(1 for r in self._records if r.get("t") == "assistant"),
                          read_files=gate.snapshot(),
                          # Rolled up here so a conversation is answered from the meta
                          # files alone; recomputed, so a rewound round takes its cost.
-                         usage=usage.of_records(self._records))
+                         usage=usage.plus(past.get("usage") or {}, usage.of_records(self._records)))
         store.write_json(self.dir / "meta.json", self.meta)
 
     def _split(self, rec: dict) -> dict:
@@ -241,6 +277,23 @@ class Session:
         provider wrote them, and they still carry the thinking and tool results the dialects drop."""
         return list(self._records) + list(self._pending)
 
+    def history(self) -> list[dict]:
+        """Every record since the first message, in the order it happened, for a screen.
+
+        records() is what the model has: after a compaction that is the summary with the
+        messages it kept behind it, though they were said before it was made."""
+        n = len(self.meta.get("compactions") or [])
+        if not n: return self.records()
+        if self._told[0] != n:
+            told = store.before_last_compaction(self.dir)
+            self._told = (n, told, {json.dumps(r, sort_keys=True, default=str) for r in told})
+        _, told, known = self._told
+        return told + [r for r in self.records() if json.dumps(r, sort_keys=True, default=str) not in known]
+
+    def save_shown(self):
+        """Write the records again, for what the compact record says about itself."""
+        store.write_jsonl(self.dir / "messages.jsonl", self._records)
+
     def messages(self) -> list[dict]:
         """Provider-shaped conversation history, system prompt excluded."""
         recs = [blobs.rehydrate(r, self.blobs_dir) for r in self._records]
@@ -254,31 +307,34 @@ class Session:
         exception: a deliberate lossy rewrite of the middle.
 
         Nothing is thrown away. The previous list is archived whole, under
-        `folds/<n>.jsonl`, and meta.json gets a `compactions` entry recording what
+        `archive/<n>.jsonl`, and meta.json gets a `compactions` entry recording what
         was folded, what it freed, and which archive holds the original -- so a
         fold can always be undone by hand and the session says so. Losing a user's
         history to save tokens would be a bad trade to make silently.
         """
         fold = fold or {}
+        past = self.past()          # before this one is among the archives it may read
         # Archive first, and only then replace: a crash between the two leaves the
         # full history on disk and a fold that never happened, which is the safe
         # failure. The other order loses the original.
         before = list(self._records) + list(self._pending)
-        n = len(self.meta.get("compactions") or []) + 1
-        archive = None
+        n, archive = self.next_archive()
         if before:
-            path = self.folds_dir / ("%02d.jsonl" % n)
-            store.write_jsonl(path, before)
-            archive = str(path.relative_to(self.dir))
+            store.write_jsonl(self.archive_dir / ("%02d.jsonl" % n), before)
+        else:
+            archive = None
         self._records = list(records)
         self._pending = []
-        self._mark = len(self._records)
+        self._mark = 0              # an index into pending, which is empty now
         # What happened, kept on the session rather than only in the summary: the
         # summary is what the model reads, this is what a person can check.
+        # What the folded rounds cost was spent all the same. Kept as a total, since the
+        # records it is added up from are only in the archive now.
+        self.meta["past"] = usage.plus(past, usage.past_of(store.dropped(before, self._records)))
         entry = {"ts": store.now_iso(), "n": n,
                  "records_before": len(before), "records_after": len(self._records),
                  "folded": fold.get("folded", 0), "freed": fold.get("freed", 0),
-                 "words": len(str(fold.get("summary") or "").split()),
+                 "words": len(str(fold.get("state") or "").split()),
                  "archive": archive}
         self.meta.setdefault("compactions", []).append(entry)
         self.meta["compacted"] = len(self.meta["compactions"])
@@ -286,24 +342,29 @@ class Session:
             store.write_jsonl(self.dir / "messages.jsonl", self._records)
             store.write_json(self.dir / "meta.json", self.meta)
 
+    def past(self) -> dict:
+        """What the rounds compacted away came to: {"usage", "turns"}. Worked out from the
+        archives, once, for a conversation compacted before this was kept."""
+        if self.meta.get("compactions") and "past" not in self.meta:
+            self.meta["past"] = usage.past_of(store.archived(self.dir, self.records()))
+        return self.meta.get("past") or {}
+
+    def spent(self) -> dict:
+        """What this conversation has cost, compacted rounds and uncommitted ones included."""
+        return usage.plus(self.past().get("usage") or {}, usage.of_records(self.records()))
+
+    def next_archive(self) -> tuple[int, str]:
+        """This fold's number, and the archive path it will write, relative to the
+        session. Asked before rewrite, because sections.json names the archive its
+        ranges point into and is written first."""
+        n = len(self.meta.get("compactions") or []) + 1
+        return n, "archive/%02d.jsonl" % n
+
     @property
-    def folds_dir(self) -> Path:
+    def archive_dir(self) -> Path:
         """Where the pre-fold history is archived. A path, not a mkdir: a session
         that never folded leaves no empty directory behind."""
-        return self.dir / "folds"
-
-    def set_model(self, model: str):
-        """Which model this conversation is on. Recorded so a reopened session can
-        say what wrote it."""
-        self.meta["model"] = model
-        if self._records: store.write_json(self.dir / "meta.json", self.meta)
-
-    def set_provider(self, name: str):
-        """Point the conversation at another provider. Records are canonical, so
-        messages() rebuilds the whole history in the new dialect, images and all."""
-        self.meta["provider"] = name
-        if self._records: store.write_json(self.dir / "meta.json", self.meta)
-
+        return self.dir / "archive"
 
 
 if __name__ == "__main__":

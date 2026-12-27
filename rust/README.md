@@ -20,6 +20,8 @@ rust/
         main.rs        keys, the frame, the turn's clock
         view.rs        what a row looks like in cells
         menu.rs        the `/`, `$` and `@` menus
+  clovi/  clovi        the default terminal frontend, with rules of its own in
+                       `clovi/AGENTS.md`
   quik/   quik         the compact terminal frontend, starting from fastrs's code
                        and drawn more tightly: one line a step, no air, a thought
                        named by a small model; the design is not settled yet
@@ -37,7 +39,8 @@ rust/
 ## Run them
 
 ```bash
-./run.sh fastrs          # terminal
+./run.sh                 # terminal, clovi, the default
+./run.sh fastrs          # terminal, the older one
 ./run.sh quik            # terminal, the compact one (`--print`/`--frame` preview it)
 ./run.sh cuacode         # the app
 ./build.sh fastrs        # just build one

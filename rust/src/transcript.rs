@@ -5,22 +5,39 @@
 //! fixture is for -- and a GUI frontend wanting the same shape does not have to
 //! re-derive it from the wire.
 
+use crate::attach::{Shown, Source};
+use std::collections::HashMap;
+use std::time::Instant;
+
 use serde_json::Value;
 
-use crate::wire::Event;
+use crate::steps;
+use crate::wire::{Compacted, Context, Event, Screen};
+
+/// What kind of news a notice is, which is what its colour says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mood {
+    /// Something that was asked for and was done.
+    Good,
+    #[default]
+    Info,
+    /// Something that did not work, or was left out.
+    Warn,
+}
 
 /// One thing in the transcript.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
-    /// What the user said. `images` are names only: the payloads never come
-    /// back on a replay, by design.
-    User { text: String, images: Vec<String> },
+    /// What the user said, and what was with it. A replay says where a picture is and
+    /// never sends it. `voice` is for words that were spoken, and `with` for what the model was
+    /// told besides them.
+    User { text: String, images: Vec<Shown>, voice: bool, with: Option<Box<Context>> },
     /// Runtime text the worker put in front of the model: recall pointers,
     /// project documentation, a finished background job, a skill body.
     /// Runtime text put in front of the model. A tagged block -- recall
     /// pointers, project docs, a skill body, the interrupt note -- keeps only
     /// its head line: the payload is for the model, not for the reader.
-    Notice { head: String, hidden: usize },
+    Notice { head: String, hidden: usize, mood: Mood },
     /// Two agents talking: a message that arrived from a peer, or one that went out
     /// to one. Its own row because neither half is the person's: a peer's words drawn
     /// as the user's line would be a lie, and folded into a notice they would read as
@@ -59,7 +76,7 @@ impl Row {
     /// nobody can read. The head line names the thing; a count says how much is
     /// behind it. The text itself is on the session's records, so nothing is
     /// lost by not drawing it.
-    fn notice(text: String) -> Row {
+    fn notice(text: String, mood: Mood) -> Row {
         let tagged = text.lines().any(|l| {
             let t = l.trim();
             t.starts_with('<') && t.ends_with('>') && t.len() > 2
@@ -74,7 +91,7 @@ impl Row {
         } else {
             (text.trim().to_string(), 0)
         };
-        Row::Notice { head, hidden }
+        Row::Notice { head: reworded(&head).unwrap_or(head), hidden, mood }
     }
 
     /// A peer row, from the head line the worker sent and whatever it hid.
@@ -90,6 +107,90 @@ impl Row {
     }
 }
 
+/// How a call came out. Read off the result once, because the row keeps only words
+/// and a frontend that has to say "failed" should not be reading them back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Ok,
+    /// Why, in a few words: `exit 1`, `timed out`, or the tool's own sentence.
+    Failed(String),
+    /// A person, or the permission model, said no.
+    Refused,
+    /// Esc landed while it was running.
+    Stopped,
+    /// Esc landed before it started. The worker answers these so the round stays
+    /// legal; nothing happened, so nothing is worth saying.
+    NeverRan,
+    Background,
+}
+
+/// What a result said that its row's one line does not keep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fact {
+    pub outcome: Outcome,
+    pub created: bool,
+    pub unchanged: bool,
+    /// Lines, and only when every one of them was counted.
+    pub added: Option<usize>,
+    pub removed: Option<usize>,
+    /// How much came back: `48 lines`, `4 matches`.
+    pub found: Option<(usize, &'static str)>,
+    /// What was done in an app, one for each step, as the Mac helper says it.
+    pub did: Vec<String>,
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    Done,
+    Stopped,
+    Failed,
+    /// The message was only a command, so nothing ran.
+    Command,
+    /// A reopened conversation whose records do not say.
+    Unknown,
+}
+
+/// What a turn cost, as far as anything measured it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct End {
+    pub how: How,
+    pub secs: Option<f64>,
+    /// Billed output tokens, and whether any part of the figure is an estimate.
+    pub tokens: Option<(i64, bool)>,
+    /// When that was, in seconds since 1970, when it was seen or written down.
+    pub at: Option<i64>,
+}
+
+/// One turn's stretch of rows.
+#[derive(Debug, Clone)]
+pub struct Span {
+    /// The message it answers. Usually the row at `from`; earlier when the message
+    /// was typed into the turn before and read only after that one ended.
+    pub user: Option<usize>,
+    pub from: usize,
+    pub until: Option<usize>,
+    pub end: Option<End>,
+    /// Running here and now, rather than read back from a record.
+    live: bool,
+    started: Option<Instant>,
+    billed: i64,
+    /// The round in flight, estimated. The provider's own count replaces it.
+    guess: i64,
+}
+
+impl Span {
+    /// Seconds so far, or `None` when this screen did not see it start.
+    pub fn secs(&self) -> Option<f64> {
+        self.started.map(|at| at.elapsed().as_secs_f64())
+    }
+
+    pub fn tokens(&self) -> Option<(i64, bool)> {
+        let n = self.billed + self.guess;
+        (n > 0).then_some((n, self.guess > 0))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Transcript {
     pub rows: Vec<Row>,
@@ -102,16 +203,89 @@ pub struct Transcript {
     /// typed mid-turn, a peer's message, a notice. Text that is still arriving
     /// belongs to the row it started in, wherever that row now sits.
     open: Option<usize>,
+    /// Rows before this one belong to turns that are over. A call there with no
+    /// result never ran: esc or a dropped link landed while it was being written,
+    /// and the worker threw it away without a word.
+    settled: usize,
+    /// Why the last turn that failed did, in a word or two, or empty when nobody said.
+    pub trouble: String,
+    /// Notes beside the rows rather than fields on them, because the frontends
+    /// destructure a row exhaustively and most of them want none of this.
+    facts: HashMap<usize, Fact>,
+    /// The whole text of a notice that is drawn as its head.
+    told: HashMap<usize, String>,
+    /// The notices a compaction left, and what each one did.
+    compacted: HashMap<usize, Compacted>,
+    /// What somebody was asked and what they answered, by the row that says both. No answer is
+    /// one that was turned down.
+    questions: HashMap<usize, (String, Option<String>)>,
+    /// When a thought began, and how long it had run at its last word.
+    thoughts: HashMap<usize, (Option<Instant>, f64)>,
+    spans: Vec<Span>,
+    /// Messages typed into a running turn, by the id they went out under. One the
+    /// turn never read comes back as a turn of its own, answered under that id.
+    typed: Vec<(usize, String)>,
+    /// What was sent while a turn ran and nobody has read yet, oldest first. No row until
+    /// it is read: a line in the chat says the model saw it there.
+    waiting: Vec<Waiting>,
+    /// The window the agent is working in, for as long as the turn that does it runs.
+    watched: Option<Screen>,
+    /// Where the newest round's calls start and how many there are. Two rounds with
+    /// no words between them sit side by side in `rows` and are still two rounds.
+    batch: (usize, usize),
+}
+
+/// A message or a command that was sent and has not been read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Waiting {
+    pub text: String,
+    /// What is attached.
+    pub images: Vec<Shown>,
+    /// The id it went out under, empty until it has.
+    pub id: String,
+    /// Whether it waits for the turn to end rather than for the next step.
+    pub command: bool,
+    pub voice: bool,
+}
+
+/// An attachment as the worker tells of it. One without a name is not one.
+fn shown(image: &crate::wire::ImageRef) -> Option<Shown> {
+    let source = image.file.clone().map_or(Source::Unknown, Source::File);
+    Some(Shown { name: image.name.clone()?, source })
 }
 
 impl Transcript {
     /// Fold one event in. Returns whether it drew anything.
     pub fn apply(&mut self, ev: &Event) -> bool {
+        let moved = self.keep_waiting(ev);
+        self.keep_time(ev);
+        let told = self.keep_context(ev);
+        let drew = self.fold(ev) || moved || told;
+        match (ev.env.kind.as_str(), ev.state(), ev.status()) {
+            ("token", "done", _) => self.close(How::Done),
+            ("token", "cancelled", _) => self.close(How::Stopped),
+            ("token", "error", "error") => self.close(How::Failed),
+            ("status", _, "idle") => self.close(How::Command),
+            _ if ev.env.id == "worker-exit" => self.close(How::Failed),
+            _ => {}
+        }
+        drew
+    }
+
+    fn fold(&mut self, ev: &Event) -> bool {
         match (ev.env.kind.as_str(), ev.state()) {
             ("token", "user") => {
-                let images = ev.payload.images.iter().filter_map(|i| i.name.clone()).collect();
+                let images = ev.payload.images.iter().filter_map(shown).collect();
+                // One typed into a turn that was running, which is where it still belongs.
+                if ev.env.data.get("mid").is_some() {
+                    self.typed.push((self.rows.len(), String::new()));
+                    self.rows.push(Row::User { text: ev.token_text(), images, voice: ev.payload.voice, with: ev.payload.context.clone().map(Box::new) });
+                    return true;
+                }
                 self.next_block();
-                self.rows.push(Row::User { text: ev.token_text(), images });
+                self.close(How::Unknown);
+                self.begin(Some(self.rows.len()), false, None);
+                self.rows.push(Row::User { text: ev.token_text(), images, voice: ev.payload.voice, with: ev.payload.context.clone().map(Box::new) });
                 true
             }
             ("token", "notice") => {
@@ -120,10 +294,29 @@ impl Transcript {
                 // here put a line between that call and the one after it. It stays on
                 // the records, where the model reads it.
                 let text = ev.token_text();
-                if text.trim_start().starts_with("todo:") && text.contains("<todo_status>") {
+                let head = text.trim_start();
+                // The second is how chats saved before the wording changed have it.
+                if (head.starts_with("To-do list:") || head.starts_with("todo:")) && text.contains("<todo_status>") {
                     return false;
                 }
-                self.rows.push(Row::notice(text));
+                // Said the same way now and when the chat is opened again, by which time
+                // the worker's own sentence about it is gone.
+                if let Some(did) = &ev.payload.compacted {
+                    self.compacted.insert(self.rows.len(), did.clone());
+                    let short = did.stale || did.failed.is_some_and(|n| n > 0);
+                    self.note(steps::compacted(did), if short { Mood::Warn } else { Mood::Good });
+                    return true;
+                }
+                let mood = match ev.env.data.get("tone").and_then(Value::as_str) {
+                    Some("good") => Mood::Good,
+                    Some("warn") => Mood::Warn,
+                    _ => Mood::Info,
+                };
+                let row = Row::notice(text.clone(), mood);
+                if matches!(row, Row::Notice { hidden, .. } if hidden > 0) {
+                    self.told.insert(self.rows.len(), text);
+                }
+                self.rows.push(row);
                 true
             }
             ("token", "peer") => {
@@ -132,6 +325,16 @@ impl Transcript {
             }
             ("token", "thinking") => {
                 self.push_text(ev.token_text(), true);
+                if let (Some(at), Some(secs)) = (self.open, ev.env.data.get("secs").and_then(Value::as_f64)) {
+                    self.thoughts.insert(at, (None, secs));
+                }
+                if let Some(at) = self.open.filter(|_| !ev.status().is_empty()) {
+                    // To the last word of it, not to whatever comes next: a model
+                    // writing out a whole file is silent for as long as it takes, and
+                    // that is not thinking.
+                    let (since, secs) = self.thoughts.entry(at).or_insert((Some(Instant::now()), 0.0));
+                    *secs = since.map_or(*secs, |since| since.elapsed().as_secs_f64());
+                }
                 true
             }
             ("token", "content") => {
@@ -150,11 +353,34 @@ impl Transcript {
             // moment it was typed mid-turn.
             ("token", "done" | "cancelled") => {
                 self.next_block();
+                // Also when no turn was being kept, which is how a replay ends.
+                self.settled = self.rows.len();
                 false
             }
             ("token", "tool_output") => {
                 self.result(ev);
                 true
+            }
+            // A reopened turn's ending, off its records: how, how long and how much, each
+            // only when they say.
+            ("token", "turn_end") => {
+                self.next_block();
+                let how = match ev.env.data.get("how").and_then(Value::as_str) {
+                    Some("done" | "max_rounds") => How::Done,
+                    Some("cancelled" | "deadline") => How::Stopped,
+                    Some("error") => How::Failed,
+                    _ => How::Unknown,
+                };
+                let secs = ev.env.data.get("secs").and_then(Value::as_f64);
+                let tokens = ev.env.data.get("tokens").and_then(Value::as_i64).map(|n| (n, false));
+                let until = self.rows.len();
+                if let Some(span) = self.spans.last_mut().filter(|s| s.end.is_none()) {
+                    let at = ev.env.data.get("at").and_then(Value::as_i64);
+                    span.end = Some(End { how, secs, tokens, at });
+                    span.until = Some(until);
+                    self.settled = until;
+                }
+                false
             }
             // A name for a step, from the worker's small model. It arrives after
             // the step it names, which is why it carries the thought's opening
@@ -167,6 +393,17 @@ impl Transcript {
                 let text = ev.payload.error.clone().unwrap_or_else(|| ev.token_text());
                 self.next_block();
                 self.rows.push(Row::Error(text));
+                // Only a turn's own failure ends it. A side command that failed says
+                // so with no `status`, while the call in flight still owes a result.
+                if ev.env.kind == "token" && ev.status() == "error" {
+                    self.trouble = ev.payload.short.clone().unwrap_or_default();
+                    self.settled = self.rows.len();
+                }
+                true
+            }
+            // Only of a turn that runs here. One that comes late is about nothing.
+            ("status", "screen") => {
+                self.watched = ev.data_as::<Screen>().filter(|s| s.on && self.running().is_some());
                 true
             }
             _ => false,
@@ -235,6 +472,17 @@ impl Transcript {
         }
     }
 
+    /// Give the newest thought its name, for a frontend that was handed the two together.
+    pub fn name_thought(&mut self, called: &str) {
+        let newest = self.rows.iter_mut().rev().find_map(|row| match row {
+            Row::Thinking { name, .. } => Some(name),
+            _ => None,
+        });
+        if let Some(name) = newest {
+            *name = Some(called.to_string());
+        }
+    }
+
     /// The row the worker is writing into right now, for a frontend drawing the
     /// live dot. Not the newest row: a line typed mid-turn sits below it.
     pub fn open_row(&self) -> Option<usize> {
@@ -248,18 +496,248 @@ impl Transcript {
     /// acknowledgement that carries no text. So the line is the frontend's to
     /// draw, at the moment it is typed, or it does not appear at all.
     ///
-    /// `images` is what the row says was attached to it: the names, never the
-    /// payloads, because a replay has no pictures to draw and a row that carried
-    /// megabytes to say "a picture was here" would be the wrong shape of thing.
-    ///
     /// It does not close the message being written. A line typed while a turn is
     /// streaming is a message *to* that turn, not the end of it: bumping here
     /// stranded the thought in flight, which could no longer be extended and was
     /// redrawn as finished with a second one starting under it. The seam that
     /// stops two answers merging is the turn ending (`done`), and a replayed user
     /// turn still closes the message before it.
-    pub fn say(&mut self, text: &str, images: Vec<String>) {
-        self.rows.push(Row::User { text: text.to_string(), images });
+    pub fn say(&mut self, text: &str, images: Vec<Shown>) {
+        self.say_as(text, images, false);
+    }
+
+    fn say_as(&mut self, text: &str, images: Vec<Shown>, voice: bool) {
+        let at = self.rows.len();
+        if self.running().is_some() {
+            self.typed.push((at, String::new()));
+        } else {
+            self.close(How::Unknown);
+            self.begin(Some(at), true, Some(Instant::now()));
+        }
+        self.rows.push(Row::User { text: text.to_string(), images, voice, with: None });
+    }
+
+    /// Draw what was just sent: a line of the chat, or something waiting when a turn is
+    /// still running and has yet to read it.
+    pub fn send(&mut self, text: &str, images: Vec<Shown>) {
+        self.send_as(text, images, false);
+    }
+
+    /// The same for words that may have been spoken.
+    pub fn send_as(&mut self, text: &str, images: Vec<Shown>, voice: bool) {
+        if self.running().is_some() || !self.waiting.is_empty() {
+            self.waiting.push(Waiting { text: text.to_string(), images, id: String::new(), command: false, voice });
+        } else {
+            self.say_as(text, images, voice);
+        }
+    }
+
+    /// Something this screen says for itself.
+    pub fn note(&mut self, said: impl Into<String>, mood: Mood) {
+        self.rows.push(Row::Notice { head: said.into(), hidden: 0, mood });
+    }
+
+    /// Write down a question and what was sent back for it, which is the reply to the worker.
+    pub fn asked(&mut self, question: &str, reply: &Value) {
+        let said = ["choice", "answer"].iter().find_map(|key| reply.get(key)?.as_str()).map(str::trim).filter(|said| !said.is_empty());
+        self.questions.insert(self.rows.len(), (question.trim().to_string(), said.map(str::to_string)));
+        self.note(format!("{} {}", question.trim(), said.unwrap_or("Not answered")).trim(), Mood::Info);
+    }
+
+    /// The question a row is about, and the answer to it.
+    pub fn question(&self, row: usize) -> Option<(&str, Option<&str>)> {
+        self.questions.get(&row).map(|(question, said)| (question.as_str(), said.as_deref()))
+    }
+
+    pub fn waiting(&self) -> &[Waiting] {
+        &self.waiting
+    }
+
+    /// The newest thing waiting, when it can be taken back into the message. One with an
+    /// image cannot: only the image's name is kept here.
+    pub fn recallable(&self) -> Option<&Waiting> {
+        self.waiting.last().filter(|w| w.images.is_empty() && !w.id.is_empty())
+    }
+
+    /// The words of a message the worker says it has given back, which stops it waiting.
+    pub fn recalled(&mut self, ev: &Event) -> Option<String> {
+        if ev.env.data.get("type").and_then(Value::as_str) != Some("chat_recalled") {
+            return None;
+        }
+        let at = self.waiting.iter().position(|w| w.id == ev.env.id)?;
+        Some(self.waiting.remove(at).text)
+    }
+
+    /// The last `send` did not go out.
+    pub fn unsent(&mut self) {
+        self.waiting.retain(|w| !w.id.is_empty());
+    }
+
+    /// What the worker says about the messages that are waiting. Returns whether one moved.
+    fn keep_waiting(&mut self, ev: &Event) -> bool {
+        if ev.env.id == "worker-exit" {
+            // Nobody is left to read them, and the words should not go with it.
+            let any = !self.waiting.is_empty();
+            while !self.waiting.is_empty() {
+                self.arrive(0);
+            }
+            return any;
+        }
+        let Some(at) = self.waiting.iter().position(|w| !w.id.is_empty() && w.id == ev.env.id) else { return false };
+        match ev.env.data.get("type").and_then(Value::as_str) {
+            Some("chat_queued") => match ev.env.data.get("command").and_then(Value::as_bool) {
+                Some(command) => self.waiting[at].command = command,
+                // An older worker on another computer, which never says when it reads one.
+                None => self.arrive(at),
+            },
+            Some("chat_read") => self.arrive(at),
+            _ if matches!(ev.status(), "running" | "tooling") => self.arrive(at),
+            _ => return false,
+        }
+        true
+    }
+
+    /// What the model got along with a message that was just read. Never guessed at here: it is the
+    /// worker's to know, down to whether that model takes pictures.
+    fn keep_context(&mut self, ev: &Event) -> bool {
+        if ev.env.data.get("type").and_then(Value::as_str) != Some("chat_read") {
+            return false;
+        }
+        let Some(context) = &ev.payload.context else { return false };
+        let at = self.typed.iter().rev().find(|(_, id)| *id == ev.env.id).map(|(row, _)| *row);
+        let at = at.or_else(|| self.rows.iter().rposition(|row| matches!(row, Row::User { .. })));
+        let Some(Row::User { images, voice: true, with, .. }) = at.and_then(|at| self.rows.get_mut(at)) else { return false };
+        if let (Some(name), Some(b64)) = (context.picture["name"].as_str(), context.picture["b64"].as_str()) {
+            images.push(Shown { name: name.into(), source: Source::Held(b64.into()) });
+        }
+        // The bytes are with the pictures now.
+        let picture = Value::Bool(!context.picture.is_null());
+        *with = Some(Box::new(Context { picture, ..context.clone() }));
+        true
+    }
+
+    /// Put a waiting message in the chat, where it was read.
+    fn arrive(&mut self, at: usize) {
+        let Waiting { text, images, id, voice, .. } = self.waiting.remove(at);
+        self.say_as(&text, images, voice);
+        self.sent_as(&id);
+    }
+
+    /// The id the last `send` or `say` went to the worker under.
+    pub fn sent_as(&mut self, id: &str) {
+        if let Some(last) = self.waiting.last_mut() && last.id.is_empty() {
+            last.id = id.to_string();
+            return;
+        }
+        let last = self.rows.len().checked_sub(1);
+        if let Some((row, slot)) = self.typed.last_mut() && Some(*row) == last {
+            *slot = id.to_string();
+        }
+    }
+
+    /// The turns, oldest first.
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
+
+    /// The turn running now.
+    pub fn running(&self) -> Option<&Span> {
+        self.spans.last().filter(|s| s.live && s.end.is_none())
+    }
+
+    /// The window the agent is working in now, which is what there is to watch.
+    pub fn watched(&self) -> Option<&Screen> {
+        self.watched.as_ref()
+    }
+
+    /// Whether this message was typed into a turn that was already running, and is
+    /// still part of it.
+    pub fn said_mid_turn(&self, row: usize) -> bool {
+        self.typed.iter().any(|(at, _)| *at == row)
+    }
+
+    /// All of a notice whose row keeps only the head of it.
+    pub fn told(&self, row: usize) -> &str {
+        self.told.get(&row).map_or("", String::as_str)
+    }
+
+    /// What the compaction this notice is about did.
+    pub fn compacted(&self, row: usize) -> Option<&Compacted> {
+        self.compacted.get(&row)
+    }
+
+    pub fn fact(&self, row: usize) -> Option<&Fact> {
+        self.facts.get(&row)
+    }
+
+    /// How long a thought ran, when anything measured it.
+    pub fn thought_secs(&self, row: usize) -> Option<f64> {
+        self.thoughts.get(&row).map(|(_, secs)| *secs)
+    }
+
+    /// The call running now, and its place in the round: `(row, 2, 3)`.
+    pub fn calling(&self) -> Option<(usize, usize, usize)> {
+        self.running()?;
+        let (from, of) = self.batch;
+        (from.max(self.settled)..(from + of).min(self.rows.len()))
+            .find(|&i| matches!(self.rows[i], Row::Tool { result: None, .. }))
+            .map(|i| (i, i - from + 1, of))
+    }
+
+    fn begin(&mut self, user: Option<usize>, live: bool, started: Option<Instant>) {
+        let from = self.rows.len();
+        self.spans.push(Span { user, from, until: None, end: None, live, started, billed: 0, guess: 0 });
+    }
+
+    /// End the open turn, if there is one. A turn read back from a record has no
+    /// ending here: the worker's `done` after a replay is about the replay.
+    fn close(&mut self, how: How) {
+        let until = self.rows.len();
+        let Some(span) = self.spans.last_mut().filter(|s| s.end.is_none()) else { return };
+        let how = if span.live { how } else { How::Unknown };
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
+        span.end = Some(End { how, secs: span.secs(), tokens: span.tokens(), at: span.live.then(now).flatten() });
+        span.until = Some(until);
+        self.settled = until;
+        // The worker says when it stops, but not when it dies.
+        self.watched = None;
+    }
+
+    /// The clock and the token count of the turn an event belongs to, opening one
+    /// when the worker started it without this screen: a message it had queued, a
+    /// peer's, or a box that was already at work.
+    fn keep_time(&mut self, ev: &Event) {
+        if ev.env.kind == "token"
+            && matches!(ev.status(), "running" | "tooling")
+            && self.running().is_none()
+        {
+            self.close(How::Unknown);
+            let queued = self.typed.iter().position(|(_, id)| !id.is_empty() && *id == ev.env.id);
+            let user = queued.map(|i| self.typed.remove(i).0);
+            // Words or a call out of nowhere is a turn joined halfway, and its start
+            // is not known.
+            let seen = user.is_some() || matches!(ev.state(), "peer" | "notice");
+            self.begin(user, true, seen.then(Instant::now));
+        }
+        let Some(span) = self.spans.last_mut().filter(|s| s.live && s.end.is_none()) else { return };
+        // The provider's count arrives once a round. `done` says the last one again,
+        // so it is not read.
+        match (ev.env.kind.as_str(), ev.state()) {
+            ("status", "usage") => {
+                if let Some(n) = ev.payload.out_tokens {
+                    span.billed += n;
+                    span.guess = 0;
+                }
+            }
+            ("status", "rate") => {
+                let halves = [ev.payload.think_tokens, ev.payload.reply_tokens].into_iter().flatten().sum();
+                let n = ev.payload.out_tokens.unwrap_or(halves);
+                if n > 0 {
+                    span.guess = n;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The tool_calls token is the one payload that is not a string, and its
@@ -282,6 +760,7 @@ impl Transcript {
             }
             return;
         }
+        self.batch = (self.rows.len(), calls.len());
         for call in calls {
             let parsed = call_args(&call);
             let args = parsed.as_ref().map(describe_args).unwrap_or_default();
@@ -298,21 +777,23 @@ impl Transcript {
     /// The result lands on the call it answers: the oldest unanswered one of
     /// the same name, which is what makes a replayed round read in the order it
     /// happened rather than as a pile of results at the end.
+    ///
+    /// Of this turn's calls only. An unanswered call from a turn that was stopped
+    /// is never going to be answered, and it used to take the next turn's result.
     fn result(&mut self, ev: &Event) {
         let name = ev.token_text();
         let index = ev.payload.index;
         let summary = ev.payload.result.as_ref().map(brief).unwrap_or_default();
-        // Two passes, not a chained `or_else`: the second closure borrows the
-        // rows again, and the first borrow would still be alive.
-        let slot = self
-            .rows
+        let fact = ev.payload.result.as_ref().map(|r| read_fact(&name, r));
+        let live = &self.rows[self.settled..];
+        let slot = live
             .iter()
             .position(|row| matches!(row, Row::Tool { name: n, result: None, .. } if *n == name))
-            .or_else(|| {
-                self.rows
-                    .iter()
-                    .position(|row| matches!(row, Row::Tool { result: None, .. }))
-            });
+            .or_else(|| live.iter().position(|row| matches!(row, Row::Tool { result: None, .. })))
+            .map(|i| i + self.settled);
+        if let Some(fact) = fact {
+            self.facts.insert(slot.unwrap_or(self.rows.len()), fact);
+        }
         match slot {
             Some(i) => {
                 if let Row::Tool { result, index: slot_index, .. } = &mut self.rows[i] {
@@ -336,6 +817,84 @@ impl Transcript {
             _ => None,
         })
     }
+}
+
+/// The head of a notice in a chat saved before the worker's wording changed, said the way
+/// the worker says it now. None for a head that is already that.
+fn reworded(head: &str) -> Option<String> {
+    let (kind, rest) = head.split_once(": ").unwrap_or((head, ""));
+    let n = rest.split(' ').next().unwrap_or("");
+    let many = |one: &str, more: &str| if n == "1" { one.to_string() } else { more.to_string() };
+    Some(match kind {
+        "recall" if rest.contains("memor") => format!("{n} related {} found", many("memory", "memories")),
+        "recall" => format!("{n} related {} found", many("chat", "chats")),
+        "project docs" => format!("{n} project {} not read yet", many("doc", "docs")),
+        "skill loaded" => format!("Loaded the skill {rest}"),
+        "todo" => format!("To-do list: {rest}"),
+        "the user sent this while you were working" => "Message sent while the agent was working".into(),
+        "stopped -- the partial turn above was kept" => "The last reply was stopped, and what it had done so far was kept".into(),
+        _ => return None,
+    })
+}
+
+/// A result read for what a frontend decides on, whichever shape it came in.
+///
+/// Tools answer one level down, as `{"result": {...}}`, and report their own errors
+/// down there too, so a failure is looked for in both places. The worker's own two
+/// sentences for a call that esc cut off are the only thing that tells them apart.
+fn read_fact(name: &str, result: &Value) -> Fact {
+    let inner = result.get("result").filter(|v| v.is_object()).unwrap_or(result);
+    let word = |v: &Value| v.get("error").and_then(Value::as_str).map(str::to_string);
+    let yes = |key: &str| inner.get(key) == Some(&Value::Bool(true));
+    let code = inner.get("exit_code").or_else(|| inner.get("code")).and_then(Value::as_i64);
+    let outcome = match word(result).or_else(|| word(inner)) {
+        Some(e) if e.starts_with("denied by the user") => Outcome::Refused,
+        Some(e) if e.contains("while this call was running") => Outcome::Stopped,
+        Some(e) if e.contains("before this call ran") => Outcome::NeverRan,
+        Some(e) => Outcome::Failed(first_line(&e)),
+        None if yes("timeout") => Outcome::Failed("timed out".into()),
+        None if yes("cancelled") => Outcome::Stopped,
+        None if code.is_some_and(|c| c != 0) => Outcome::Failed(format!("exit {}", code.unwrap_or(0))),
+        // The `background` tool answers with a job too, and that one moved nothing.
+        None if name != "background"
+            && inner.get("job").is_some()
+            && inner.get("state").and_then(Value::as_str) == Some("running") =>
+        {
+            Outcome::Background
+        }
+        None => Outcome::Ok,
+    };
+    let number = |key: &str| inner.get(key).and_then(Value::as_u64).map(|n| n as usize);
+    let (added, removed) = match (number("added"), number("removed")) {
+        (Some(a), Some(r)) => (Some(a), Some(r)),
+        _ => inner.get("diff").and_then(Value::as_str).and_then(count_diff).unzip(),
+    };
+    let length = |key: &str| inner.get(key).and_then(Value::as_array).map(Vec::len);
+    let found = if let Some(n) = length("matches") {
+        Some((n, "match"))
+    } else if let Some(n) = number("count") {
+        Some((n, "match"))
+    } else if let Some(n) = length("entries") {
+        Some((n, "entry"))
+    } else if let Some(n) = number("lines") {
+        Some((n, "line"))
+    } else {
+        inner.get("content").and_then(Value::as_str).map(|c| (c.lines().count(), "line"))
+    };
+    let did = inner.get("did").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    Fact { outcome, created: yes("created"), unchanged: yes("unchanged"), added, removed, found, did }
+}
+
+/// Lines added and removed in a unified diff, or nothing when the worker cut it:
+/// half a count reads as a whole one.
+fn count_diff(diff: &str) -> Option<(usize, usize)> {
+    if diff.lines().last().is_some_and(|l| l.starts_with("... ")) {
+        return None;
+    }
+    // The first two lines are the file names, which open with the same marks.
+    let body = diff.lines().skip(2);
+    let count = |mark: char| body.clone().filter(|l| l.starts_with(mark)).count();
+    Some((count('+'), count('-')))
 }
 
 /// A call's name, whichever dialect spelled it.
@@ -638,6 +1197,37 @@ mod tests {
         wire::parse(line).unwrap()
     }
 
+    #[test]
+    fn a_window_is_watched_until_the_worker_or_the_end_of_the_turn_says_otherwise() {
+        let on = |app: &str| ev(&format!(r#"{{"type":"status","id":"m","data":{{"state":"screen","on":true,"app":"{app}","window":"Start","file":"/x/screen.jpg","w":900,"h":620}}}}"#));
+        let app = |t: &Transcript| t.watched().map(|s| s.app.clone());
+        let mut t = Transcript::default();
+        t.apply(&on("Safari"));
+        assert_eq!(app(&t), None, "no turn runs here, as in a chat that is opened again");
+        for end in [
+            r#"{"type":"status","id":"m","data":{"state":"screen","on":false}}"#,
+            r#"{"type":"token","id":"m","data":{"state":"done","status":"done","token":"done"}}"#,
+            r#"{"type":"token","id":"m","data":{"state":"cancelled","status":"cancelled"}}"#,
+            r#"{"type":"token","id":"m","data":{"state":"error","status":"error","token":"no"}}"#,
+            r#"{"type":"status","id":"worker-exit","data":{"state":"error","error":"gone"}}"#,
+        ] {
+            t.say("go", Vec::new());
+            assert_eq!(app(&t), None);
+            t.apply(&on("Safari"));
+            t.apply(&on("Notes"));
+            // Neither the work in it nor an error beside it is the end of it.
+            t.apply(&ev(r#"{"type":"token","id":"m","data":{"state":"thinking","status":"running","token":"hm"}}"#));
+            t.apply(&ev(r#"{"type":"status","id":"x","data":{"state":"error","error":"no such session"}}"#));
+            assert_eq!(app(&t).as_deref(), Some("Notes"), "{end}");
+            assert_eq!(t.watched().unwrap().file.as_deref(), Some(std::path::Path::new("/x/screen.jpg")));
+            t.apply(&ev(end));
+            assert_eq!(app(&t), None, "{end}");
+            t.apply(&ev(r#"{"type":"token","id":"m","data":{"state":"done","status":"done","token":"done"}}"#));
+            t.apply(&on("Safari"));
+            assert_eq!(app(&t), None, "it came after the turn, {end}");
+        }
+    }
+
     /// A step name arrives after the step and is put on the thought it names. The
     /// handle is the thought's own opening words, because a block id belongs to the
     /// frontend's fold and the worker has never seen one.
@@ -687,6 +1277,37 @@ mod tests {
     }
 
     #[test]
+    fn a_call_from_a_stopped_turn_does_not_take_the_next_turns_result() {
+        let call = r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"shell","args":{"command":"ls"}}]}}"#;
+        let answer = r#"{"type":"token","id":"b","data":{"state":"tool_output","token":"shell","index":0,"result":{"result":{"exit_code":0}}}}"#;
+        for end in [
+            r#"{"type":"token","id":"a","data":{"state":"cancelled","status":"cancelled","token":"cancelled"}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"error","status":"error","token":"connection lost"}}"#,
+        ] {
+            let mut t = Transcript::default();
+            for line in [call, end, call, answer] {
+                t.apply(&ev(line));
+            }
+            let answered: Vec<bool> = t
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Tool { result, .. } => Some(result.is_some()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(answered, vec![false, true], "after {end}");
+        }
+        // A side command that fails mid-turn ends nothing: the call still gets its own.
+        let mut t = Transcript::default();
+        for line in [call, r#"{"type":"status","id":"c","data":{"state":"error","error":"no such session"}}"#, answer] {
+            t.apply(&ev(line));
+        }
+        assert!(matches!(&t.rows[0], Row::Tool { result: Some(_), .. }));
+        assert_eq!(t.rows.len(), 2);
+    }
+
+    #[test]
     fn a_bulky_result_is_measured_not_printed() {
         let mut t = Transcript::default();
         t.apply(&ev(r#"{"type":"token","id":"a","data":{"state":"tool_calls","token":[{"name":"shell","args":{}}]}}"#));
@@ -711,8 +1332,8 @@ mod tests {
         assert_eq!(
             t.rows,
             vec![
-                Row::Notice { head: "recall: 3 memories outside this scope".into(), hidden: 5 },
-                Row::Notice { head: "provider -> ollama".into(), hidden: 0 },
+                Row::Notice { head: "3 related memories found".into(), hidden: 5, mood: Mood::Info },
+                Row::Notice { head: "provider -> ollama".into(), hidden: 0, mood: Mood::Info },
             ]
         );
     }
@@ -724,6 +1345,7 @@ mod tests {
     fn the_todo_note_is_not_a_row_of_its_own() {
         let mut t = Transcript::default();
         t.apply(&ev(r#"{"type":"token","id":"a","data":{"state":"notice","token":"todo: 2/7 done, 5 open, in progress: Improve the namer's input\n\n<todo_status>\n2/7 done, 5 open, in progress: Improve the namer's input.\nYou have not touched the list in a while. Update it with the todo tool if you have\nmoved on, or clear it if it no longer describes what you are doing.\n</todo_status>"}}"#));
+        t.apply(&ev(r#"{"type":"token","id":"a","data":{"state":"notice","token":"To-do list: 2 of 7 done, in progress: Improve the input\n\n<todo_status>\n2/7 done\n</todo_status>"}}"#));
         assert!(t.rows.is_empty(), "{:?}", t.rows);
     }
 

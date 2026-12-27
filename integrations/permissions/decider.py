@@ -96,10 +96,10 @@ def decide(ctx, tool, name, args, preview, tail):
                                 provider=provider or None, model=model or None),
                       prompt, ctx=ctx)
         if r.get("error"):
-            return False, "permission gate failed (%s)" % r["error"]
+            return False, "The model that checks tool calls failed, so it did not approve this one. The error was: %s" % r["error"]
         got = r.get("output") or {}
         allow = bool(got.get("allow"))
         reason = str(got.get("reason") or ("allowed" if allow else "denied"))
         return allow, _short(reason, 200)
     except Exception as e:
-        return False, "permission gate failed: %s" % e
+        return False, "The model that checks tool calls failed, so it did not approve this one. The error was: %s" % e

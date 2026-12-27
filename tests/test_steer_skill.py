@@ -30,6 +30,7 @@ _skill.mkdir(parents=True)
 (_skill / "SKILL.md").write_text("---\nname: demo\ndescription: for the test\n---\n\n"
                                  "DEMO BODY: say the word before doing anything else.\n")
 
+from handler import computer
 from handler.agent import main as agent_main
 from handler.agent import providers as registry
 
@@ -149,6 +150,17 @@ check("a message with no skill stays prose",
 _, seen = drive([{"text": "$nosuchskill hello", "images": []}])
 check("an unknown $name does nothing", "$nosuchskill hello" in said(seen[-1])
       and "skill loaded" not in said(seen[-1]))
+
+# 5. "computer use" in the words is told to the model beside them, on this seam as on a turn of
+#    its own, and once. Words that only look like it, or that are quoted, are not.
+events, seen = drive([{"text": "try Computer Use, and $demo", "images": []}, {"text": "computer-use", "images": []}])
+check("computer use mid-turn is told once", said(seen[-1]).count("<computer_use>") == 1 and "DEMO BODY" in said(seen[-1]))
+check("the frontend is told it was mentioned",
+      any(computer.HEAD in (e.get("show") or "") for e in events if e.get("type") == "notice"))
+for text, is_ in (("use computer use.", True), ("(computer use)", True), ("COMPUTER USE", True), ("computer users", False),
+                  ("a supercomputer use", False), ("see docs/computer-use.md", False), ("computer-use/main.py", False),
+                  ("> computer use\n\nwhat is this?", False), ("> it said\n\ncomputer use", True), ("", False), (None, False)):
+    check(f"mentioned in {text!r}: {is_}", bool(computer.mentioned(text)) == is_)
 
 print()
 if FAILS:

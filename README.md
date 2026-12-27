@@ -4,7 +4,8 @@ An AI agent that runs on your computer and actually uses it.
 
 It reads and writes files, runs commands, opens apps, clicks, types, and takes
 screenshots. You watch it work in a terminal or in a window, and you can stop it
-any time.
+any time. On a Mac it uses apps behind your windows, with a cursor of its own, so
+you can keep working.
 
 ![CuaCode running in a terminal](demo.png)
 
@@ -219,11 +220,12 @@ get asked. It never fails open.
 
 | Name | What it is |
 | --- | --- |
-| `quik` | The terminal one. Small, one row per thing, and the default. |
+| `clovi` | The terminal one, and the default. The chat shows what has happened and the pill shows what is running. |
+| `quik` | The compact terminal one. One row per thing. |
 | `fastrs` | The bigger terminal one. Long tool runs fold into one row you can open. |
 | `cuacode` | A window, with your projects and their chats down the side. |
 
-All three can also drive a worker on another machine over ssh, which is what
+All of them can also drive a worker on another machine over ssh, which is what
 this calls a box. Add one to `~/.cuacode/hosts.json` and it shows up in front of
 you, with that machine's own chats and memory.
 

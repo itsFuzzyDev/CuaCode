@@ -4,7 +4,7 @@
 The thing being pinned: compaction rewrites messages.jsonl. If that is a plain
 overwrite then a fold silently destroys the conversation it folded -- and a bad
 summary is unrecoverable. So the previous list is written whole to
-`folds/NN.jsonl` before anything is replaced, and meta.json gains a `compactions`
+`archive/NN.jsonl` before anything is replaced, and meta.json gains a `compactions`
 entry naming that archive.
 
 This runs against the real Session class on a temp directory, so it is the actual
@@ -70,7 +70,7 @@ check("messages.jsonl now holds the folded list", len(after) == 2, len(after))
 check("and it contains the summary", after[1].get("t") == "compact", after[1].get("t"))
 
 # 2. Nothing was destroyed: the archive holds every original record, in order.
-archives = sorted(sess.folds_dir.glob("*.jsonl")) if sess.folds_dir.exists() else []
+archives = sorted(sess.archive_dir.glob("*.jsonl")) if sess.archive_dir.exists() else []
 check("an archive was written", len(archives) == 1, archives)
 saved = store.read_jsonl(archives[0]) if archives else []
 check("the archive holds every record that was folded away", len(saved) == len(before),
@@ -94,7 +94,7 @@ check("and how the conversation shrank",
 # 4. A second fold archives again rather than overwriting the first.
 mid = sess.records()
 sess.rewrite(mid[:1], fold={"folded": 1, "freed": 100, "summary": "second"})
-archives2 = sorted(sess.folds_dir.glob("*.jsonl"))
+archives2 = sorted(sess.archive_dir.glob("*.jsonl"))
 check("a second fold gets its own archive", len(archives2) == 2, archives2)
 meta2 = store.read_json(sess.dir / "meta.json")
 check("and its own meta entry", len(meta2.get("compactions") or []) == 2, meta2.get("compactions"))
@@ -126,6 +126,42 @@ joined = json.dumps(one.messages())
 check("a fold is visible to a reopened conversation", "SUMMARY HERE" in joined, joined[:300])
 check("and is marked as a fold, not as something the person said",
       "<compacted>" in joined, joined[:300])
+
+# 6. What was compacted away was still paid for, and still happened.
+from handler import usage
+paid = Session.create(provider="ollama", model="m", effort_level="high")
+paid.add_user("first")
+for i in range(6):
+    paid.add_assistant("", "a%d" % i, [], usage={"in": 100 * (i + 1), "out": 10, "model": "m", "provider": "ollama"})
+paid.commit()
+bill, rows = dict(paid.meta["usage"]), paid.records()
+paid.rewrite([{"t": "compact", "ts": store.now_iso(), "text": "x"}] + rows[-2:], fold={"folded": 5, "state": "one two"})
+check("its cost is still in the total", paid.spent() == bill, (paid.spent(), bill))
+check("and the note's length is on the entry", paid.meta["compactions"][0]["words"] == 2, paid.meta["compactions"])
+paid.add_assistant("", "more", [], usage={"in": 50, "out": 5, "model": "m", "provider": "ollama"})
+paid.commit()
+meta = store.read_json(paid.dir / "meta.json")
+check("a later round adds to it",
+      (meta["usage"]["in"], meta["usage"]["rounds"], meta["usage"]["peak"], meta["turns"]) == (2150, 7, 600, 7), meta["usage"])
+# One compacted before any of that was kept has it worked out from the archive, once.
+short = {**meta, "usage": usage.of_records(paid.records()), "turns": 3}
+short.pop("past")
+store.write_json(paid.dir / "meta.json", short)
+rep = next(m for m in usage.rollup(metas=[short])["top"])
+check("an older one gets its cost back in the report", rep["in"] == 2150, rep)
+check("and keeps it", store.read_json(paid.dir / "meta.json")["usage"]["in"] == 2150)
+store.write_json(paid.dir / "meta.json", short)
+check("and when it is opened", Session.open(paid.id).spent()["in"] == 2150, Session.open(paid.id).spent())
+
+# 7. A round that dies after a compaction is taken back whole. The mark counted from the
+#    old list, so half a round stayed, with calls nothing had answered.
+paid.add_assistant("", "half a round", [{"function": {"name": "shell", "arguments": {}}}])
+paid.rewrite(paid.records()[:2], fold={})
+paid.add_assistant("", "half a round", [{"function": {"name": "shell", "arguments": {}}}])
+paid.rewind()
+paid.commit()
+check("half a round after a compaction does not reach the disk",
+      "half a round" not in (paid.dir / "messages.jsonl").read_text())
 
 print()
 if FAILS:

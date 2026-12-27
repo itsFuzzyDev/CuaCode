@@ -75,7 +75,7 @@ def _fetch(url: str) -> tuple:
                       max_redirects=MAX_REDIRECTS, headers={"User-Agent": UA}) as c:
         with c.stream("GET", url) as r:
             if r.status_code >= 400:
-                raise ValueError(f"{r.status_code} {r.reason_phrase} from {r.url}")
+                raise ValueError(f"the site answered {r.status_code} {r.reason_phrase}".rstrip())
             ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
             if ctype and not any(ctype.startswith(t) for t in TEXTUAL):
                 raise ValueError(f"not a readable page: content-type {ctype}")
@@ -118,7 +118,7 @@ def _markdown(html: str, url: str) -> str:
         # an empty result costs a refetch, so retry with recall favored.
         md = trafilatura.extract(html, output_format="markdown", url=url, favor_recall=True,
                                  include_links=True, include_tables=True)
-    if not md: raise ValueError("nothing extractable on the page (js-rendered, or not an article)")
+    if not md: raise ValueError("no readable text was found on the page. It may need JavaScript, or not be an article")
     # Images become alt text: the model cannot follow an image url to anything
     # it can see.
     md = _IMG.sub(lambda m: f"[image: {m.group(1)}]" if m.group(1) else "[image]", md)
@@ -132,18 +132,17 @@ def run(args: dict, ctx) -> dict:
     if u.scheme not in ("http", "https") or not u.hostname:
         return {"error": "url must be absolute and http(s), e.g. https://example.com/page"}
     if _private(u.hostname) and os.environ.get("CUACODE_ALLOW_PRIVATE_FETCH") != "1":
-        return {"error": f"{u.hostname} resolves to a private or local address; refusing to fetch it"}
+        return {"error": f"{u.hostname} is a private or local address, so it was not fetched"}
 
     try:
         text, ctype, final = _fetch(url)
     except Exception as e:
-        return {"error": f"fetching {url}: {e}"}
+        return {"error": str(e) or type(e).__name__}
 
     if ctype.startswith("text/html") or ctype.startswith("application/xhtml") or not ctype:
         try: body = _markdown(text, final)
         except Exception as e:
-            return {"error": f"turning {final or url} into markdown: {e} - "
-                              "ask for it with mode text to read the page raw"}
+            return {"error": str(e) or type(e).__name__}
     else:
         body = text                                  # already plain text, json or xml
 
@@ -159,5 +158,5 @@ def run(args: dict, ctx) -> dict:
         # The page was fetched either way, so hand back the markdown rather than
         # making the caller fetch it again.
         return {"website": final, "output": body, "truncated": truncated,
-                "note": f"digest failed ({r['error']}), returning the full page instead"}
+                "note": f"the page could not be summarized ({r['error']}), so this is the full page"}
     return {"website": final, "output": r["output"], "truncated": truncated, "rounds": r["rounds"]}

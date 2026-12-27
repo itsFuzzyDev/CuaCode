@@ -8,6 +8,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
+# One output tree for every crate, the one run.sh starts binaries from. `app` is
+# outside the workspace and would otherwise build into a directory of its own.
+export CARGO_TARGET_DIR="$PWD/rust/target"
+
 # Frontends are the [[bin]] targets of the crates under rust/.
 rust_frontends() {
     # One "dir:bin" per frontend: the crate directory relative to the repo
@@ -32,6 +36,9 @@ rust_bin_dir() {
 }
 
 mkdir -p bin
+
+# The part that uses apps on a Mac. The frontends do not need it to build.
+if [ "$(uname -s)" = Darwin ]; then native/mac/build.sh >/dev/null || echo "did not build: native/mac" >&2; fi
 
 keep_going=0
 args=()

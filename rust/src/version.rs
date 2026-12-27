@@ -10,6 +10,7 @@
 //! and draw nothing until it answers, and `cuacode doctor` runs it on the spot
 //! and prints the whole of what it found.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -24,6 +25,10 @@ pub const COMMIT: &str = env!("CUACODE_COMMIT");
 /// Long enough for a fetch over a slow line, short enough that a frontend's
 /// thread is never left holding a question nobody will answer.
 const LIMIT: Duration = Duration::from_secs(8);
+
+/// What ssh is allowed to do when neither the environment nor the checkout chose
+/// a command for it: fail rather than ask on /dev/tty, over the running screen.
+const SSH_GUARD: &str = "ssh -oBatchMode=yes -oConnectTimeout=10";
 
 /// What origin said, in the three shapes a screen can act on.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,10 +97,10 @@ fn ask() -> News {
     };
     let (branch, tip) = match parse_symref(&said) {
         Some(parsed) => parsed,
-        None => return News::Unknown(format!("{remote} said nothing about its head")),
+        None => return News::Unknown(format!("{remote} did not name a default branch")),
     };
     let Some(head) = git(&root, &["rev-parse", "HEAD"]).ok() else {
-        return News::Unknown("this checkout has no head to compare".into());
+        return News::Unknown("this checkout has no commits yet".into());
     };
     if head == tip {
         return News::Current;
@@ -107,7 +112,7 @@ fn ask() -> News {
     }
     let target = format!("{remote}/{branch}");
     match git(&root, &["rev-list", "--count", &format!("HEAD..{target}")]) {
-        Err(_) => News::Unknown(format!("{target} is not a ref here")),
+        Err(_) => News::Unknown(format!("git could not compare this checkout with {target}")),
         Ok(count) => match count.parse::<usize>() {
             Ok(0) => News::Current,
             Ok(n) => News::Behind(n),
@@ -140,7 +145,7 @@ pub fn upstream(root: &Path) -> Result<(String, String), String> {
         .ok_or_else(|| "this checkout has no remote to ask".to_string())?;
     let said = git(root, &["ls-remote", "--symref", &remote, "HEAD"])?;
     let (branch, _) = parse_symref(&said)
-        .ok_or_else(|| format!("{remote} said nothing about its head"))?;
+        .ok_or_else(|| format!("{remote} did not name a default branch"))?;
     Ok((remote, branch))
 }
 
@@ -178,50 +183,65 @@ fn parse_symref(said: &str) -> Option<(String, String)> {
     Some((branch?, tip?))
 }
 
-/// The checkout this binary belongs to: the nearest `.git` above the working
-/// directory, then above the binary itself. The binary first would be wrong for
-/// a checkout being run from a build inside it, and the directory first would be
-/// wrong for an installed binary launched from anywhere.
+/// The checkout this binary belongs to: the nearest one of ours above the binary itself,
+/// then above the working directory for a binary that was put somewhere else.
+///
+/// The nearest `.git` is not enough. A binary started inside another project would then
+/// ask that project for news, and an update would be merged into it.
 pub fn root() -> Option<PathBuf> {
-    let mut from = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        from.push(cwd);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let exe = exe.canonicalize().unwrap_or(exe);
-        if let Some(dir) = exe.parent() {
-            from.push(dir.to_path_buf());
-        }
-    }
-    for start in from {
-        for dir in start.ancestors() {
-            if dir.join(".git").exists() {
-                return Some(dir.to_path_buf());
-            }
-        }
-    }
-    None
+    let exe = std::env::current_exe().ok().map(|exe| exe.canonicalize().unwrap_or(exe));
+    [exe, std::env::current_dir().ok()].into_iter().flatten().find_map(|from| above(&from))
+}
+
+fn above(from: &Path) -> Option<PathBuf> {
+    let ours = |dir: &&Path| [".git", "main.py", "rust/Cargo.toml"].iter().all(|name| dir.join(name).exists());
+    from.ancestors().find(ours).map(Path::to_path_buf)
 }
 
 /// Run one git command in `dir`. The last line of stderr is the reason, because
 /// git puts the useful sentence last and the rest of a failed command is context
 /// nobody reads on one line.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .args(args)
+    let mut cmd = Command::new("git");
+    cmd.args(args)
         .current_dir(dir)
         // A repo that wants a password must fail rather than sit on a prompt no
         // one is looking at.
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
+        // Nor sit on a line that went quiet halfway through a fetch.
+        .env("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
+        .env("GIT_HTTP_LOW_SPEED_TIME", "30")
+        .stdin(Stdio::null());
+    let inherited = std::env::var_os("GIT_SSH_COMMAND");
+    if let Some(ssh) = ssh_command(dir, inherited.as_deref()) {
+        cmd.env("GIT_SSH_COMMAND", ssh);
+    }
+    let out = cmd.output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stderr);
         let why = text.trim().lines().last().unwrap_or("").to_string();
         return Err(if why.is_empty() { format!("git {} failed", args[0]) } else { why });
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The GIT_SSH_COMMAND this checkout should use, or None when the person already
+/// chose one in the environment or in core.sshCommand.
+fn ssh_command(dir: &Path, inherited: Option<&OsStr>) -> Option<&'static str> {
+    if inherited.is_some() || config_ssh_command(dir) {
+        return None;
+    }
+    Some(SSH_GUARD)
+}
+
+fn config_ssh_command(dir: &Path) -> bool {
+    let out = Command::new("git")
+        .args(["config", "--get", "core.sshCommand"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    matches!(out, Ok(out) if out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty())
 }
 
 #[cfg(test)]
@@ -242,6 +262,22 @@ mod tests {
     fn the_checkout_is_found() {
         let root = root().expect("no checkout above the crate");
         assert!(root.join("rust").is_dir(), "found {} which is not the tree", root.display());
+    }
+
+    /// Another project with a `.git` of its own is not this one, however near it is.
+    #[test]
+    fn another_project_is_not_the_checkout() {
+        let base = std::env::temp_dir().join(format!("cuacode-root-{}", std::process::id()));
+        let inner = base.join("inner/deep");
+        std::fs::create_dir_all(base.join("inner/.git")).unwrap();
+        std::fs::create_dir_all(&inner).unwrap();
+        assert_eq!(above(&inner), None);
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+        std::fs::create_dir_all(base.join("rust")).unwrap();
+        std::fs::write(base.join("main.py"), "").unwrap();
+        std::fs::write(base.join("rust/Cargo.toml"), "").unwrap();
+        assert_eq!(above(&inner), Some(base.clone()));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The remote choice is what makes an upgrade ignore a fork the branch
@@ -309,6 +345,34 @@ mod tests {
             upstream(&checkout),
             Ok(("origin".to_string(), "main".to_string()))
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// ssh must fail rather than ask on the terminal, unless the person already
+    /// set a command of their own in the environment or in the checkout's config.
+    #[test]
+    fn ssh_is_batched_unless_the_person_chose_a_command() {
+        assert_eq!(ssh_command(Path::new("."), None), Some(SSH_GUARD));
+        assert_eq!(ssh_command(Path::new("."), Some(OsStr::new("ssh -i mykey"))), None);
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("cuacode-ssh-{stamp}"));
+        std::fs::create_dir_all(&base).unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&base)
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init", "-q", "."]);
+        assert_eq!(ssh_command(&base, None), Some(SSH_GUARD));
+        run(&["config", "core.sshCommand", "ssh -i /tmp/personalkey"]);
+        assert_eq!(ssh_command(&base, None), None);
         let _ = std::fs::remove_dir_all(&base);
     }
 

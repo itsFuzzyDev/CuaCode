@@ -3,17 +3,22 @@
 //! The worker is Python and speaks line-delimited JSON; everything here is a
 //! consumer of that. `wire` is the format, `worker` is the process, `session`
 //! is the conversation's state, `transcript` is the conversation as rows,
+//! `steps` is those rows as turns, with everything between two answers on one line,
 //! `attach` is a picture on its way into a message, `code` is a fenced line read as
 //! the tones a terminal draws code in, `console` is the console's input mode kept
 //! the way a frontend needs it, `hosts` is the other machines a worker can
 //! run on, and `version` is which build this is and whether origin has moved past it.
 
 pub mod attach;
+pub mod cache;
 pub mod code;
 pub mod console;
 pub mod doctor;
 pub mod hosts;
+pub mod models;
 pub mod session;
+pub mod setting;
+pub mod steps;
 pub mod transcript;
 pub mod version;
 pub mod wire;

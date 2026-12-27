@@ -330,7 +330,7 @@ else {
 # --- done --------------------------------------------------------------------
 Write-Host
 Say "done"
-Write-Host "  run it:           cuacode          (or .\bin\quik.cmd from this checkout)"
+Write-Host "  run it:           cuacode          (or .\bin\cuacode.cmd from this checkout)"
 Write-Host "  doctor:           cuacode doctor   (build, checkout, updates, worker)"
 Write-Host "  api keys/models:  $env:USERPROFILE\.cuacode\config.json, written on first launch"
 if (-not $build) { Write-Host "  build later:      .\install.ps1     (drop --no-build)" }

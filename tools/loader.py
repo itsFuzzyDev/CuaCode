@@ -1,4 +1,6 @@
-import json, os, yaml, importlib.util
+import copy
+import functools
+import json, os, platform, yaml, importlib.util
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Callable
@@ -86,10 +88,17 @@ def brief_body(*keys: str):
         return {"result": row}
     return brief
 
+@functools.lru_cache(maxsize=4096)
+def _meta(block: str):
+    # The one in C reads the same YAML ten times as fast, where it was built.
+    return yaml.load(block, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+
 def parse_frontmatter(text: str) -> tuple[dict, str]:
+    """Every memory, skill and agent file is read again each turn, hundreds of them and
+    hardly one changed, so what a block says is remembered by its text."""
     if not text.startswith("---"): return {}, text.strip()
     _, meta_block, body = text.split("---", 2)
-    return yaml.safe_load(meta_block) or {}, body.strip()
+    return copy.deepcopy(_meta(meta_block)), body.strip()
 
 def _load_main(path: Path):
     spec = importlib.util.spec_from_file_location(f"tools.{path.parent.name}.main", path)
@@ -105,6 +114,9 @@ def load_tools(tools_dir="tools") -> dict[str, Tool]:
         missing = [f.name for f in (desc_f, schema_f, main_f) if not f.exists()]
         if missing: raise RuntimeError(f"{folder.name}: missing {missing}")
         meta, body = parse_frontmatter(desc_f.read_text(encoding="utf-8"))
+        # A tool that is for some systems says which, by the name Python has for them. A Mac is
+        # worked in the background with look and act, and the others by the pointer.
+        if meta.get("platforms") and platform.system().lower() not in meta["platforms"]: continue
         mod = _load_main(main_f)
         if not hasattr(mod, "run"): raise RuntimeError(f"{folder.name}: main.py has no run()")
         # Options that only exist at runtime (installed subagents, workflows)
@@ -212,7 +224,7 @@ def wire_result(registry: dict, name: str, result: dict) -> dict:
 
 def dispatch(registry: dict[str, Tool], name: str, args: dict, ctx=None) -> dict:
     tool = registry.get(name)
-    if not tool: return {"error": f"unknown tool: {name}"}
+    if not tool: return {"error": f"there is no tool called {name}"}
     # Checked against the schema before the handler, so a missing field comes
     # back as a sentence instead of a KeyError. Defaults stay unfilled: the
     # handler's own args.get() owns what absent means.

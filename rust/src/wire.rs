@@ -10,6 +10,8 @@
 //! a measurement rather than as a silence, so the absence has to survive the
 //! parse as an absence.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -77,6 +79,40 @@ impl Token {
     }
 }
 
+/// What a compaction did, as the worker counted it. A figure it did not send is absent.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Compacted {
+    /// Tokens, near enough.
+    pub freed: Option<i64>,
+    /// Tokens in the context before and after, and how many fit.
+    pub used: Option<i64>,
+    pub now: Option<i64>,
+    pub window: Option<i64>,
+    /// `used` is an estimate too.
+    pub guess: bool,
+    pub sections: Option<i64>,
+    /// Sections nobody could summarize.
+    pub failed: Option<i64>,
+    /// The note the model carries on from, in markdown.
+    pub note: String,
+    /// The note is the one from the compaction before: a new one could not be written.
+    pub stale: bool,
+}
+
+/// The window the agent works in, behind the person's own: a `status` with `state: screen`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Screen {
+    pub on: bool,
+    pub app: String,
+    /// The window's title.
+    pub window: Option<String>,
+    /// A picture of it on the worker's own disk, replaced whole as the window changes. It
+    /// may not be there yet.
+    pub file: Option<PathBuf>,
+}
+
 /// The scalar payload keys, flattened. Everything the worker has ever sent is
 /// optional, because it sends what it has and nothing else.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -89,6 +125,9 @@ pub struct Payload {
     pub token: Option<Value>,
     #[serde(default)]
     pub error: Option<String>,
+    /// What went wrong with a turn in a word or two. The whole of it is the `token`.
+    #[serde(default)]
+    pub short: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
     #[serde(default)]
@@ -105,6 +144,12 @@ pub struct Payload {
     pub context_used: Option<i64>,
     #[serde(rename = "context_max", default)]
     pub context_max: Option<i64>,
+    /// When the provider probably lets go of this chat's prompt, in seconds since 1970.
+    #[serde(default)]
+    pub cache_ends: Option<i64>,
+    /// When the last reply of a long chat was.
+    #[serde(default)]
+    pub replied: Option<i64>,
     #[serde(default)]
     pub phase: Option<String>,
     #[serde(rename = "out_tokens", default)]
@@ -125,6 +170,12 @@ pub struct Payload {
     pub tps_est: Option<bool>,
     #[serde(default)]
     pub images: Vec<ImageRef>,
+    /// The words were spoken.
+    #[serde(default)]
+    pub voice: bool,
+    /// What went to the model along with them.
+    #[serde(default)]
+    pub context: Option<Context>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -137,6 +188,9 @@ pub struct Payload {
     pub mode: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The settings this chat has for itself, by their names here.
+    #[serde(default)]
+    pub own: Option<Vec<String>>,
     /// Who a `peer_waiting` says is waiting. Absent when the worker carried no
     /// name, which stays absent rather than becoming an empty one here.
     #[serde(rename = "peer_name", default)]
@@ -156,6 +210,14 @@ pub struct Payload {
     pub folded: Option<i64>,
     #[serde(default)]
     pub freed: Option<i64>,
+    /// How many of the calls a compaction makes have come back, and of how many.
+    #[serde(default)]
+    pub step: Option<i64>,
+    #[serde(default)]
+    pub steps: Option<i64>,
+    /// On the notice a compaction leaves: what it did, for a frontend to say its own way.
+    #[serde(default)]
+    pub compacted: Option<Compacted>,
     #[serde(default)]
     pub result: Option<Value>,
 }
@@ -167,6 +229,28 @@ pub struct Payload {
 pub struct ImageRef {
     #[serde(default)]
     pub name: Option<String>,
+    /// The file its base64 is in, on the worker's own disk.
+    #[serde(default)]
+    pub file: Option<String>,
+}
+
+/// What a model got besides the words of a spoken message, as the worker that told it says.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Context {
+    /// Where they were: `in Safari`, `at this chat`.
+    #[serde(rename = "where", default)]
+    pub place: String,
+    /// The app the mouse was in, empty where it pointed at nothing.
+    #[serde(default)]
+    pub app: String,
+    /// `circled`, or `rested`.
+    #[serde(default)]
+    pub how: String,
+    #[serde(default)]
+    pub words: Vec<String>,
+    /// The picture itself where it was just sent, and only that there is one on a replay.
+    #[serde(default)]
+    pub picture: serde_json::Value,
 }
 
 /// One worker line, both ways round.

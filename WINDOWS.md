@@ -51,6 +51,7 @@ at another interpreter, and it wins over the checkout's environment.
 
 ```powershell
 cd rust
+cargo build --release -p cuacode-clovi --bin clovi
 cargo build --release -p cuacode-quik --bin quik
 cargo build --release -p cuacode-fastrs --bin fastrs
 cargo build --release -p cuacode-rs --bin cuacode-doctor
@@ -60,13 +61,13 @@ cd ..
 One `--bin` per cargo call: several in one call is the bug `doctor --upgrade`
 had to be fixed for. The GPUI app crate is not on the Windows path yet.
 
-The binaries are written to `rust\target\release\quik.exe` and
-`rust\target\release\fastrs.exe`. The doctor binary is written to
-`rust\target\release\cuacode-doctor.exe`.
+The binaries are written to `rust\target\release\clovi.exe`,
+`rust\target\release\quik.exe` and `rust\target\release\fastrs.exe`. The doctor
+binary is written to `rust\target\release\cuacode-doctor.exe`.
 
-`quik` is the compact terminal frontend. `fastrs` is the larger one. Both use
-the same worker and the same session files. The remaining commands assume you
-are back at the repository root.
+`clovi` is the default terminal frontend. `quik` is the compact one. `fastrs`
+is the larger one. All three use the same worker and the same session files.
+The remaining commands assume you are back at the repository root.
 
 ## Launch from source
 
@@ -85,8 +86,8 @@ $env:PATH = "$PWD\bin;$env:PATH"
 cuacode
 ```
 
-With no arguments the launcher starts `quik`. Diagnostics do not open a
-terminal UI:
+With no arguments the launcher starts `clovi`. `cuacode quik` starts quik
+instead. Diagnostics do not open a terminal UI:
 
 ```powershell
 cuacode doctor

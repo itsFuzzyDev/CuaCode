@@ -227,12 +227,12 @@ def _definition(folder: Path) -> tuple[Path, dict, str]:
             chosen = mds[0]
         elif len(tomls) > 1:
             names = ", ".join(p.name for p in tomls)
-            raise ValueError(f"more than one .toml and no job.toml ({names})")
+            raise ValueError(f"there is more than one .toml file ({names}). Name the job's file job.toml")
         elif len(mds) > 1:
             names = ", ".join(p.name for p in mds)
-            raise ValueError(f"more than one .md and no job.md ({names})")
+            raise ValueError(f"there is more than one .md file ({names}). Name the job's file job.md")
         else:
-            raise ValueError("no job.toml, job.md, or lone .toml/.md")
+            raise ValueError("there is no job file. Add a job.toml or a job.md")
     if chosen.suffix == ".toml":
         return chosen, _read_toml(chosen), ""
     if chosen.suffix in (".md", ".markdown"):
@@ -375,7 +375,7 @@ def load_job(folder: Path) -> dict:
         raise ValueError(f"folder name {name!r} must be letters, digits, '.', '_' or '-'")
     definition, raw, body = _definition(folder)
     if raw.get("name") not in (None, "") and str(raw["name"]) != name:
-        raise ValueError(f"{definition.name} says name = {raw['name']!r}; the folder name is the name")
+        raise ValueError(f"{definition.name} calls this job {raw['name']!r}, but a job is always named after its folder. Remove that line or rename the folder")
     when = _when_from(raw)
     try:
         kind, value = parse_when(when) if when else ("manual", None)
@@ -1039,6 +1039,9 @@ class Run:
             raise RuntimeError("the worker did not become ready" + _stderr_tail(errs))
 
         self._send("terminal", {"cwd": str(cwd), "term_program": "cuacode-schedule"}, id_="terminal")
+        reuse = self._reusable_session()
+        if reuse and self._load_session(reuse, lines, record, errs):
+            self._emit(f"continuing {reuse}, it only just finished")
         chat_id = self._send("cmd", {"action": "chat", "text": prompt, "policy": policy}, id_="chat")
 
         hard = (job["max_seconds"] or 3600) + 60
@@ -1151,6 +1154,56 @@ class Run:
         record["error"] = "no ready line within 30s" + _stderr_tail(errs)
         return False
 
+    # How long after a run finishes its conversation is worth picking back up.
+    # The provider's prompt cache is the point: same opening context, a fraction
+    # of the cost, and nothing is gained by starting a fresh one immediately.
+    REUSE_SECONDS = 300
+
+    def _reusable_session(self) -> str:
+        """The conversation this job's last run left behind, if it is still fresh."""
+        try:
+            st = load_state().get("jobs", {}).get(self.job["name"]) or {}
+        except Exception:
+            return ""
+        sid = str(st.get("last_session") or "")
+        if not sid:
+            return ""
+        try:
+            age = time.time() - float(st.get("last_finished_ts") or 0)
+            limit = float(self.job.get("session_reuse") or self.REUSE_SECONDS)
+        except (TypeError, ValueError):
+            return ""
+        if limit <= 0 or age > limit:
+            return ""
+        try:
+            return sid if (store.path(sid) / "meta.json").is_file() else ""
+        except ValueError:
+            return ""
+
+    def _load_session(self, sid: str, lines: Queue, record: dict, errs: list[str]) -> bool:
+        """Reopen a conversation on the worker.
+
+        Waits for the `done` marker session.load ends with, so the chat that
+        follows lands in the loaded conversation instead of racing the replay.
+        A failure is not fatal: the chat starts a new conversation as it always did.
+        """
+        self._send("cmd", {"action": "session.load", "id": sid}, id_="load")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            line = _get(lines, min(0.5, max(0.0, deadline - time.monotonic())))
+            if line is _MISSING:
+                continue
+            event = self._decode(line)
+            self._write(event)
+            data = event.get("data") or {}
+            if event.get("type") == "token" and str(data.get("state")) == "done":
+                return True
+            if event.get("type") == "error":
+                self._emit(f"could not reopen {sid}: {data.get('message') or data}")
+                return False
+        self._emit(f"reopening {sid} took too long, carrying on without it")
+        return False
+
     def _name_session(self, sid: str, job: dict) -> None:
         """Give the conversation the job's name in front of whatever it was called.
 
@@ -1174,6 +1227,9 @@ class Run:
             store.rename_session(sid, title[:80], "agent")
         except (OSError, ValueError):
             pass
+        # Marked, never deleted: the picker hides job conversations, and
+        # `cuacode schedule sessions` still prints every one to resume by id.
+        store.mark_scheduled(sid, job["name"], self.id)
 
 
 _MISSING = object()
@@ -1341,6 +1397,7 @@ class Daemon:
             st["last_run"] = record.get("finished") or store.now_iso()
             st["last_status"] = record.get("status") or "error"
             st["last_session"] = record.get("session") or ""
+            st["last_finished_ts"] = time.time()
             st["last_text"] = one_line(record.get("text") or record.get("error") or "", 400)
             save_state(self.state)
         self.publish({"kind": "finished", "job": record["job"], "run": record["id"],
@@ -1704,7 +1761,7 @@ def cmd_list(args) -> int:
     for error in errors:
         print(f"! {error}")
     if not jobs:
-        print("(no job folders yet; `schedule new <name>` makes one)")
+        print("There are no jobs yet. Run `cuacode schedule new <name>` to make one.")
     return 0
 
 
@@ -1712,14 +1769,14 @@ def cmd_status(args) -> int:
     data = scheduler_settings()
     state = _state()
     if _systemd_active():
-        print(f"scheduler: running (systemd)  http://{data['bind']}:{data['port']}")
+        print(f"The scheduler is running at http://{data['bind']}:{data['port']} (systemd)")
     else:
         pid = _pid()
         if pid and _alive(pid):
-            print(f"scheduler: running (pid {pid})  http://{data['bind']}:{data['port']}")
+            print(f"The scheduler is running at http://{data['bind']}:{data['port']} (pid {pid})")
         else:
-            print("scheduler: not running  (`./run.sh schedule start` starts it)")
-    print(f"log:       {log_path()}")
+            print("The scheduler is not running. Start it with `cuacode schedule start`.")
+    print(f"Its log is {log_path()}")
     jobs, errors = _jobs()
     if jobs:
         print()
@@ -1749,8 +1806,8 @@ def cmd_run(args) -> int:
         print(record["text"])
     elif record.get("error"):
         print(record["error"], file=sys.stderr)
-    print(f"\nrun {record['id']}  status={record['status']}  "
-          f"session={record.get('session') or '-'}  {record.get('duration')}s")
+    print(f"\nRun {record['id']} ended with status {record['status']} after {record.get('duration')}s. "
+          f"Chat: {record.get('session') or 'none'}")
     return 0 if record.get("status") in ("done", "max_rounds") else 1
 
 
@@ -1785,7 +1842,7 @@ def cmd_hook(args) -> int:
         print(json.dumps(answer, indent=2), file=sys.stderr)
         return 1
     except urllib.error.URLError as e:
-        raise ValueError(f"no scheduler at {url}: {e.reason}  (is it running?)")
+        raise ValueError(f"Could not reach the scheduler at {url}: {e.reason}. Start it with `cuacode schedule start`.")
     if answer.get("text"):
         print(answer["text"])
     print(json.dumps(answer, indent=2))
@@ -1811,6 +1868,28 @@ def _same_secret(given: str, secret: str) -> bool:
         return False
 
 
+def cmd_sessions(args) -> int:
+    """The conversations the jobs made, which the picker leaves out.
+
+    They are ordinary sessions on disk; this is only the way to find one by name
+    so `cuacode --resume <id>` can open it.
+    """
+    rows = [m for m in store.list_sessions() if store.is_scheduled(m)]
+    if getattr(args, "job", None):
+        rows = [m for m in rows if str(m.get("scheduled") or "") == args.job]
+    if not rows:
+        print("There are no scheduled chats yet.")
+        return 0
+    print(f"{'when':<17} {'job':<14} {'session':<23} title")
+    for m in rows:
+        when = str(m.get("created") or "")[:16].replace("T", " ")
+        job = str(m.get("scheduled") or "-")
+        title = one_line(str(m.get("title") or ""), 64)
+        print(f"{when:<17} {job:<14} {str(m.get('id') or ''):<23} {title}")
+    print(f"\n{len(rows)} chat{'' if len(rows) == 1 else 's'}. Open one with: cuacode quik --resume <id>")
+    return 0
+
+
 def cmd_runs(args) -> int:
     rows = []
     for p in runs_dir().glob("*.json"):
@@ -1822,7 +1901,7 @@ def cmd_runs(args) -> int:
     rows.sort(key=lambda r: (r.get("started") or "", r.get("id") or ""), reverse=True)
     rows = rows[:max(args.n, 1)]
     if not rows:
-        print("(no runs yet)")
+        print("There are no runs yet.")
         return 0
     print(f"{'when':<16} {'job':<18} {'trigger':<10} {'status':<10} {'took':<6} session")
     for r in rows:
@@ -1888,7 +1967,7 @@ def _event_line(event: dict) -> str:
 def cmd_logs(args) -> int:
     path = log_path()
     if not path.exists():
-        print(f"(no log yet at {path})")
+        print(f"There is no log yet at {path}.")
         return 0
     with open(path, errors="replace") as handle:
         lines = handle.readlines()[-max(args.n, 1):]
@@ -1917,8 +1996,8 @@ def cmd_watch(args) -> int:
     try:
         response = urllib.request.urlopen(url, timeout=3600)
     except urllib.error.URLError as e:
-        raise ValueError(f"no scheduler at {url}: {e.reason}  (is it running?)")
-    print(f"watching {url}  (ctrl-c to stop)", flush=True)
+        raise ValueError(f"Could not reach the scheduler at {url}: {e.reason}. Start it with `cuacode schedule start`.")
+    print(f"Watching {url}. Press ctrl+c to stop.", flush=True)
     try:
         for raw in response:
             line = raw.decode("utf-8", "replace").strip()
@@ -2198,9 +2277,9 @@ def cmd_start(args) -> int:
         except OSError:
             pass
         return 1
-    print(f"started scheduler (pid {proc.pid})")
-    print(f"log:  {log_path()}")
-    print("stop: ./run.sh schedule stop")
+    print(f"The scheduler has started (pid {proc.pid}).")
+    print(f"Its log is {log_path()}")
+    print("Stop it with `cuacode schedule stop`.")
     return 0
 
 
@@ -2269,12 +2348,12 @@ def main(argv=None) -> int:
     sub.add_parser("daemon", help="run the scheduler and webhook server in the foreground")
     sub.add_parser("start", help="start the scheduler in the background")
     sub.add_parser("stop", help="stop the background scheduler")
-    sub.add_parser("status", help="is it running, and what is next")
-    sub.add_parser("list", help="every job folder, its trigger and its last run")
-    runs = sub.add_parser("runs", help="recent run records")
+    sub.add_parser("status", help="whether it is running, and what runs next")
+    sub.add_parser("list", help="list the jobs, what starts them and their last run")
+    runs = sub.add_parser("runs", help="list recent runs")
     runs.add_argument("-n", type=int, default=20, help="how many (default 20)")
     runs.add_argument("--job", default="", help="only this job")
-    show = sub.add_parser("show", help="one run in full, and the tail of its wire log")
+    show = sub.add_parser("show", help="show one run in full, with its last events")
     show.add_argument("id", help="run id, or a unique prefix")
     logs = sub.add_parser("logs", help="the scheduler's own log")
     logs.add_argument("-n", type=int, default=50, help="lines to show (default 50)")
@@ -2289,15 +2368,17 @@ def main(argv=None) -> int:
     hook.add_argument("--token", default="", help="override the job's secret")
     watch = sub.add_parser("watch", help="follow webhooks and runs live")
     watch.add_argument("--json", action="store_true", help="one JSON object per line")
-    secret = sub.add_parser("secret", help="print a webhook job's token")
+    secret = sub.add_parser("secret", help="show a webhook job's token")
     secret.add_argument("job")
     new = sub.add_parser("new", help="create a job folder and its job.toml")
     new.add_argument("name")
-    edit = sub.add_parser("edit", help="open a job's definition file in $EDITOR")
+    edit = sub.add_parser("edit", help="open a job's file in $EDITOR")
     edit.add_argument("job")
     sub.add_parser("service", help="print the systemd user unit")
     sub.add_parser("install-service", help="install, enable and start the systemd user unit")
     sub.add_parser("uninstall-service", help="stop and remove the systemd user unit")
+    sess = sub.add_parser("sessions", help="chats that jobs started (not in the main chat list)")
+    sess.add_argument("job", nargs="?", help="only this job")
 
     args = parser.parse_args(argv)
     if not args.cmd:
@@ -2308,6 +2389,7 @@ def main(argv=None) -> int:
         "run": cmd_run, "hook": cmd_hook, "watch": cmd_watch, "secret": cmd_secret,
         "new": cmd_new, "edit": cmd_edit, "service": cmd_service,
         "install-service": cmd_install_service, "uninstall-service": cmd_uninstall_service,
+        "sessions": cmd_sessions,
     }
     try:
         return table[args.cmd](args)

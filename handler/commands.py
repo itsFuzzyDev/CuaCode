@@ -12,16 +12,17 @@ The split that makes this readable is the other half of the change: a handler
 does the wire half (read the envelope, reply to it) and `handler/worker.py` does
 the conversation half. Nothing here owns a turn, and nothing there knows an id.
 """
-import os, sys, time
+import os, platform, re, subprocess, sys, threading, time
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
-from handler import config, context, peers, usage
-from handler.agent import inline, providers
+from handler import account, apps, cachelife, compaction, computer, config, context, looks, models, page as pages, peers, usage
+from handler.agent import compact, inline, providers
 from handler.agent.background import JOBS
 from tools.loader import registry
+from handler.protocol import spoken
 from handler.session import store
-from handler.worker import terminal_ctx
+from handler.worker import Refused, terminal_ctx
 from integrations.memory import naming
 from tools.loader import wire_result
 
@@ -92,6 +93,24 @@ def fs_listing(root: str, sub: str = "") -> dict:
     return {"dir": rel, "entries": entries[:200]}
 
 
+_PEER_BLOCK = re.compile(r"^\s*<peer_message\b[^>]*>\n?(.*?)\n?</peer_message>\s*$", re.S)
+
+
+def _peer_text(text: str) -> str:
+    """What the peer said, without the tag the model reads it inside. A peer that
+    started a turn is recorded as the rendered block; one that arrived mid-turn is
+    recorded as the words alone, and older records can be either."""
+    m = _PEER_BLOCK.match(text)
+    return m.group(1) if m else text
+
+
+def _attached(w, image: dict) -> dict:
+    """An attachment as a frontend is told of it: its name, and the file with its base64."""
+    out, ref = {"name": image.get("name") or "image"}, image.get("b64")
+    if isinstance(ref, dict) and (f := w.sess.blobs_dir / f"{ref.get('$blob')}.b64").is_file(): out["file"] = str(f)
+    return out
+
+
 def replay(w, env):
     """Re-send a reopened conversation as the same events the live run sent, so a
     frontend redraws it with the code it already has. Nothing here carries a
@@ -99,9 +118,49 @@ def replay(w, env):
     """
     p = providers.get(w.sess.provider)
     tools_seen = 0
-    for r in w.sess.records():
+    turn = None
+    named = w.sess.step_names()
+    # Asked for once: what every tool offers is worked out anew each time.
+    tools = registry()
+
+    def close():
+        """What the turn just replayed cost. Its ending is there when a record says it:
+        conversations from before that record existed have the figures and no word."""
+        nonlocal turn
+        if turn and turn["rounds"]:
+            took, ended = store.seconds_between(turn["from"], turn["to"]), store.unix(turn["to"])
+            w.ipc.reply(env, "token", {"state": "turn_end", "how": turn["how"],
+                                       **({"secs": took} if took is not None else {}),
+                                       **({"at": ended} if ended is not None else {}),
+                                       **({"tokens": turn["out"]} if turn["out"] else {})})
+        turn = None
+
+    for r in w.sess.history():
         t = r.get("t")
-        if t == "user":
+        if t == "user" and not r.get("note"):
+            close()
+            turn = {"from": r.get("ts"), "to": r.get("ts"), "out": 0, "rounds": 0, "how": ""}
+        elif turn and t in ("assistant", "tool", "end"):
+            turn["to"] = r.get("ts") or turn["to"]
+        if t == "end":
+            if turn: turn["how"] = r.get("how") or ""
+            close()
+        elif t == "compact":
+            # With no archive to read, the first turn's ending is gone, and a later turn must
+            # not be charged for its time or tokens.
+            if not w.sess.meta.get("compactions"): turn = None
+            w.ipc.reply(env, "token", {"state": "notice", "token": "Earlier messages were compacted",
+                                       **({"compacted": r["shown"]} if r.get("shown") else {})})
+        elif t == "peer":
+            w.ipc.reply(env, "token", {"state": "peer", "token":
+                "Message from %s\n%s" % (r.get("from_name") or "?", _peer_text(r.get("text") or ""))})
+        elif t == "user" and r.get("said"):
+            kept = iter(r.get("images") or [])
+            for m in r["said"]:
+                w.ipc.reply(env, "token", {"state": "user", "token": m.get("text") or "", "mid": True, **_aloud(m),
+                                           "images": [_attached(w, {**next(kept, {}), "name": n}) for n in m.get("images") or []]})
+            if r.get("show"): w.ipc.reply(env, "token", {"state": "notice", "token": r["show"]})
+        elif t == "user":
             # A record the worker marked as a note is runtime text it put in front of the
             # model, not a line the person typed: drawn as the notice it was, or a
             # reopened conversation puts words in their mouth. The tag in the text is
@@ -111,17 +170,24 @@ def replay(w, env):
             if r.get("note") or "<todo_status>" in text:
                 w.ipc.reply(env, "token", {"state": "notice", "token": text})
                 continue
-            # Names, never payloads: shipping the base64 back puts megabytes on the wire.
-            data = {"state": "user", "token": r.get("text", "")}
+            # Where they are, never payloads: shipping the base64 back puts megabytes on the wire.
+            data = {"state": "user", "token": r.get("text", ""), **_aloud(r)}
             if r.get("images"):
-                data["images"] = [{"name": i.get("name") or "image"} for i in r["images"]]
+                data["images"] = [_attached(w, i) for i in r["images"]]
             w.ipc.reply(env, "token", data)
         elif t == "recall":
             # Shown, not hidden: runtime text put in front of the model is the user's to see.
             w.ipc.reply(env, "token", {"state": "notice", "token": r.get("text", "")})
         elif t == "assistant":
+            cost = r.get("u") or {}
+            if turn:
+                turn["rounds"] += 1
+                turn["out"] += cost.get("out") or 0
             if r.get("thinking"):
-                w.ipc.reply(env, "token", {"state": "thinking", "token": r["thinking"]})
+                secs = {"secs": cost["think_secs"]} if cost.get("think_secs") else {}
+                name = named(r["thinking"])
+                w.ipc.reply(env, "token", {"state": "thinking", "token": r["thinking"], **secs,
+                                           **({"name": name} if name else {})})
             if r.get("content"):
                 w.ipc.reply(env, "token", {"state": "content", "token": r["content"]})
             if r.get("calls"):
@@ -132,9 +198,40 @@ def replay(w, env):
                 "state": "tool_output", "token": name,
                 # The same brief a live turn sent, or reopening a conversation draws a
                 # build log the turn itself had reduced to a byte count.
-                "result": wire_result(registry(), name, r.get("result", {})),
+                "result": wire_result(tools, name, r.get("result", {})),
                 "index": tools_seen})
             tools_seen += 1
+    close()
+
+
+# How much of a tree the `@` menu is handed, and how long it is worth waiting for one.
+FIND_MOST, FIND_SECS = 20_000, 2.0
+
+
+def find_paths(root: str, walk: bool = True) -> list:
+    """Every file under `root` and the folders they are in, nearest first, for a menu
+    that filters by typing. What git ignores stays out, and what it has not been told
+    about yet is in: the file the agent made a moment ago is the likeliest one wanted.
+    `walk=False` asks git and nothing else.
+    """
+    root = os.path.realpath(root or os.getcwd())
+    files = []
+    try:
+        got = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                             cwd=root, capture_output=True, timeout=FIND_SECS)
+        if got.returncode == 0:
+            files = [f for f in got.stdout.decode("utf-8", "replace").split("\0") if f]
+    except (OSError, subprocess.TimeoutExpired): pass
+    if not files and walk:
+        until = time.monotonic() + FIND_SECS
+        for here, dirs, names in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "target", "__pycache__")]
+            rel = os.path.relpath(here, root)
+            files += [n if rel == "." else os.path.join(rel, n) for n in names if not n.startswith(".")]
+            if len(files) >= FIND_MOST or time.monotonic() > until: break
+    files = [f.replace(os.sep, "/") for f in files]
+    folders = {f[:i + 1] for f in files for i, c in enumerate(f) if c == "/"}
+    return sorted({*files, *folders}, key=lambda p: (p.rstrip("/").count("/"), not p.endswith("/"), p.lower()))[:FIND_MOST]
 
 
 # ---- handlers ----
@@ -151,15 +248,25 @@ def _terminal(w, env):
     w.ctx["session"] = w.sess
 
 
+def _aloud(rec: dict) -> dict:
+    """That a message was spoken, and what went to the model along with the words."""
+    if not rec.get("voice"): return {}
+    return {"voice": True, **({"context": got} if (got := store.heard(rec["voice"])) else {})}
+
+
 def _chat(w, env):
     data = env.data or {}
+    # One that waited for the last turn to end is told it is being answered now, which is
+    # when a frontend moves it from what is waiting into the chat.
+    w.ipc.reply(env, "status", {"type": "chat_read", **spoken(data, bool(data.get("pointed")) and w.ipc.sees())})
     # A peer message that took this door reads as one from the moment the turn is
     # built, not after: it has no user record, so the peer record is the only thing
     # the model's turn is filed under.
     for kind, payload in w.turn(data.get("text", ""),
                                 peer_tag=data.get("peer") or None,
                                 attached=data.get("images") or [],
-                                policy=data.get("policy") or None):
+                                policy=data.get("policy") or None,
+                                voice=data.get("voice") or False):
         w.ipc.reply(env, kind, payload)
 
 
@@ -185,25 +292,49 @@ def _background(w, env):
     w.ipc.reply(env, "status", {"state": "background_ack"})
 
 
+def _jobs(state: str = "all") -> list:
+    # Whether the model has heard that it finished, for a frontend about to close the
+    # worker: a result nobody has read goes with it.
+    return [{**j.brief(), "reported": j.reported} for j in JOBS.list(state)]
+
+
 def _background_list(w, env):
-    w.ipc.reply(env, "jobs", {"jobs": [j.brief() for j in JOBS.list(env.data.get("state") or "all")]})
+    w.ipc.reply(env, "jobs", {"jobs": _jobs(env.data.get("state") or "all")})
 
 
 def _background_kill(w, env):
     jid = env.data.get("job", "")
     w.ipc.reply(env, "jobs", {"killed": JOBS.kill(jid), "job": jid,
-                              "jobs": [j.brief() for j in JOBS.list()]})
+                              "jobs": _jobs()})
 
 
 def _permission_mode(w, env):
     mode = (env.data.get("mode") or "ask").lower()
-    if mode not in config.MODES: mode = "ask"
-    # A detached worker keeps `off`: a gate here would wait for a person who is not
-    # attached and cannot be, which is the hang the flag exists to prevent. The reply
-    # carries what was actually set, so no screen shows a mode that nothing honours.
-    if w.detached: mode = "off"
-    w.mode = mode
-    w.ipc.reply(env, "status", {"state": "permission", "mode": mode})
+    if (here := _here(env)) is not None:
+        _said(w, env, w.choose_mode(mode, here))
+    else:
+        # A program set this for the worker it started. It covers every chat the worker
+        # opens, and is not written to the config.
+        w.standing_mode = mode if mode in config.MODES else "ask"
+        w.sess.set_own({k: v for k, v in w.sess.own.items() if k != "mode"})
+        w.settle()
+    # What was actually set, so no screen shows a mode that nothing honours.
+    w.ipc.reply(env, "status", {"state": "permission", "mode": w.mode, "own": w.own_names()})
+
+
+def _here(env):
+    """Who a choice is for: True for this chat only, False for all chats, None when the
+    envelope has no scope."""
+    scope = env.data.get("scope")
+    if scope is None: return None
+    if scope not in ("chat", "all"): raise ValueError(f"scope is chat or all, not {scope!r}")
+    return scope == "chat"
+
+
+def _said(w, env, notice: str):
+    """Show the choice in the chat, when the envelope had a scope."""
+    if _here(env) is not None:
+        w.ipc.reply(env, "token", {"state": "notice", "token": notice, "tone": "good"})
 
 
 def _detail(w, env):
@@ -214,14 +345,27 @@ def _detail(w, env):
     w.ipc.reply(env, "detail", tool_detail(w.sess, want))
 
 
+def _aside(w, env, kind: str, what: str, build):
+    """Answer off the main loop and off the reader thread, so a report opens during a reply
+    and a `cancel` is not kept waiting behind it."""
+    def run():
+        try: w.ipc.reply(env, kind, build())
+        except Exception as e:
+            w.ipc.reply(env, "status", {"state": "error", "error": f"Could not work out {what}. The error was: {e}"})
+    threading.Thread(target=run, daemon=True).start()
+
+
 def _context_report(w, env):
     # Read off the prompt, the tool schemas and the history in memory: the readout
     # itself costs no tokens.
-    try:
-        w.ipc.reply(env, "context", context.report(w.sess, w.settings, w.ctx,
-                                                   messages=w.messages, last=w.last_turn))
-    except Exception as e:
-        w.ipc.reply(env, "status", {"state": "error", "error": f"context.report: {e}"})
+    def build():
+        # A copy, because a reply that is running goes on adding to it.
+        rep = context.report(w.sess, w.settings, w.ctx, messages=list(w.messages), last=dict(w.last_turn))
+        limit = compact.trigger(w.settings, again=bool(w.sess.meta.get("compactions")))
+        about = cachelife.said(w.cache_now())
+        rows = context.page(rep, limit) + ([pages.GAP, pages.say(about, "quiet")] if about else [])
+        return {**rep, "compact_at": limit, "page": rows}
+    _aside(w, env, "context", "what is using the context", build)
 
 
 def _usage_report(w, env):
@@ -229,10 +373,17 @@ def _usage_report(w, env):
     # conversations cost a hundred small json reads.
     try: days = int(env.data.get("days") or 0)
     except (TypeError, ValueError): days = 0
-    rep = usage.rollup(days)
-    # This conversation's own, including the rounds not yet committed.
-    rep["session"] = {"id": w.sess.id, **(usage.of_records(w.sess.records()) or {})}
-    w.ipc.reply(env, "usage", rep)
+
+    def build():
+        rep = usage.rollup(days)
+        # This conversation's own, including the rounds not yet committed.
+        rep["session"] = {"id": w.sess.id, **w.sess.spent()}
+        rows = usage.page(rep)
+        # At once with what is on disk, and again when the provider has answered.
+        active = w.settings.get("provider") or ""
+        if (now := account.standing(active)) is not None: w.ipc.reply(env, "usage", {**rep, "page": now + rows})
+        return {**rep, "page": account.page(active) + rows}
+    _aside(w, env, "usage", "what your chats have used", build)
 
 
 def _commands(w, env):
@@ -252,6 +403,18 @@ def _files(w, env):
     w.ipc.reply(env, "files", fs_listing(_session_root(w), env.data.get("dir", "")))
 
 
+def _find(w, env):
+    # On a thread of its own: this is asked mid-turn, on the thread that also hears a
+    # cancel, and a big tree must not make esc wait.
+    root = _session_root(w)
+    # `ahead` is a frontend getting ready for an `@` nobody has typed. Git answers that in no
+    # time; walking a home folder for it would be slow, and has the system ask the person
+    # for permission to look in there.
+    ahead = bool(env.data.get("ahead"))
+    threading.Thread(target=lambda: w.ipc.reply(env, "found", {"paths": find_paths(root, walk=not ahead)}),
+                     daemon=True).start()
+
+
 def _dirs(w, env):
     # `/cwd`'s menu: the directories anywhere on this machine, because choosing one
     # is leaving the directory the conversation is in.
@@ -269,7 +432,8 @@ def _providers_payload() -> dict:
 
 
 def _sessions(w, env):
-    w.ipc.reply(env, "sessions", {"sessions": store.list_sessions(), "active": w.sess.id})
+    w.ipc.reply(env, "sessions", {"sessions": store.list_sessions(
+        include_scheduled=store.scheduled_visible()), "active": w.sess.id})
 
 
 # ---- projects: directories the user promoted, persisted in projects.json ----
@@ -319,27 +483,23 @@ def _project_move(w, env):
 # ---- providers ----
 
 def _provider_use(w, env):
-    w.settings = config.settings(config.use(env.data.get("name", "")))
-    # Records are canonical, so the history rebuilds in the new dialect and the
-    # model comes with the provider.
-    w.sess.set_provider(w.settings["provider"])
-    w.sess.set_model(w.settings.get("model", ""))
-    w.messages = w.sess.messages()
+    _said(w, env, w.choose_provider(env.data.get("name", ""), bool(_here(env))))
     w.ipc.reply(env, "status", {"state": "provider", **w.settings_fields(),
                                 "msg_count": len(w.messages)})
 
 
 def _provider_set(w, env):
     data = env.data
-    name = data.get("name", "")
-    config.update(name, model=data.get("model"), key=data.get("api_key"),
-                  vision=data.get("vision"), params=data.get("params"),
-                  effort_map=data.get("effort_map"), model_params=data.get("model_params"))
+    name, model, here = data.get("name", ""), data.get("model"), _here(env)
+    # A model chosen for a chat, or for all of them, rather than an entry being written.
+    if model and (here is not None or name == w.settings["provider"]):
+        _said(w, env, w.choose_model(model, bool(here), name))
+        model = None
+    rest = {"key": data.get("api_key"), **{k: data.get(k) for k in ("vision", "params", "effort_map", "model_params")}}
+    if model or any(v is not None for v in rest.values()): config.update(name, model=model, **rest)
     if name == w.settings.get("provider"):
-        w.settings = config.settings()
-        if data.get("model"): w.sess.set_model(data["model"])
-        # A model swap can turn vision off, and a history holding screenshots fails
-        # every request after. Records keep the blobs.
+        # `vision` may have changed, and the history has the images or not depending on it.
+        w.settle()
         w.messages = w.sess.messages()
         w.ipc.reply(env, "status", w.settings_fields())
     # Reply from listing(), never the request: echoing env.data puts the key in the log.
@@ -347,61 +507,71 @@ def _provider_set(w, env):
 
 
 def _model_list(w, env):
-    # Asked of the provider, not kept in a table here: the catalogs rotate. A
-    # provider that will not answer says so.
+    # Asked of the provider, not kept in a table here: the catalogs rotate.
     name = env.data.get("name") or w.settings["provider"]
-    p = providers.new(name)
-    p.setup(config.api_key(name))
-    found = p.models() if hasattr(p, "models") else None
-    known = config.entry(name)
-    w.ipc.reply(env, "models", {
-        "provider": name, "models": found or [],
-        "listed": found is not None,
-        "active": config.model_for(name),
-        # What is already known, so the picker can mark a blind model without asking
-        # the provider once per row.
-        "blind": sorted({m for m, caps in (known.get("model_caps") or {}).items()
-                         if "vision" not in caps} | set(known.get("blind_models") or []))})
+    providers.get(name)          # raises on unknown
+    _aside(w, env, "models", f"which models {name} has",
+           lambda: models.listing(name, lambda early: w.ipc.reply(env, "models", {**early, "more": True})))
 
 
 def _vision_use(w, env):
     # A role, not a provider setting: set here rather than through provider.set.
     # Validated on the spot, or it fails later in a tool call.
-    config.set_vision_helper(env.data.get("name", ""), env.data.get("model"))
+    w.choose_helper(["vision"], env.data.get("name", ""), env.data.get("model") or "")
     w.ipc.reply(env, "providers", _providers_payload())
+
+
+def _helpers(w, env):
+    mine = w.sess.own.get("helpers") or {}
+    w.ipc.reply(env, "helpers", {"helpers": [{**h, "own": h["role"] in mine} for h in config.helpers()]})
+
+
+def _helper_use(w, env):
+    # `roles` gives several jobs to one model, as one choice.
+    roles = env.data.get("roles") or [env.data.get("role", "")]
+    _said(w, env, w.choose_helper(roles, env.data.get("name", ""), env.data.get("model", ""), bool(_here(env))))
+    _helpers(w, env)
+
+
+def _compaction(w, env):
+    w.ipc.reply(env, "compaction", compaction.listed(w.settings, bool(w.sess.meta.get("compactions"))))
+
+
+def _compaction_set(w, env):
+    try: compaction.put(env.data.get("key") or "", str(env.data.get("value") or ""))
+    except ValueError as e: raise Refused(str(e))
+    _compaction(w, env)
 
 
 # ---- sessions ----
 
 def _session_fields(w) -> dict:
     return {"state": "session", "session_id": w.sess.id, **w.settings_fields(),
-            "msg_count": len(w.messages)}
+            **w.context_fields(context.last_measured(w.sess.records())), "msg_count": len(w.messages)}
 
 
 def _session_effort(w, env):
-    # Session state, not provider state: the depth belongs to this conversation and
-    # travels with it on reload.
-    effort = env.data.get("effort", "")
-    # Refused rather than approximated: every other rung lands on the nearest thing
-    # the model has, but "off" has to mean off.
-    if reason := config.effort_block(effort):
-        w.ipc.reply(env, "status", {"state": "error", "error": reason})
-        return
-    w.sess.set_effort(effort)
-    # ...and remembered as the level the next conversation opens on.
-    config.set_default_effort(w.sess.effort)
+    _said(w, env, w.choose_effort(env.data.get("effort", ""), bool(_here(env))))
     w.ipc.reply(env, "status", {"state": "effort", "effort": w.sess.effort,
-                                "session_id": w.sess.id})
+                                "session_id": w.sess.id, "own": w.own_names()})
 
 
 def _session_cwd(w, env):
     # Where the next conversation stands, said as a notice because it is the answer
     # to a question someone asked by typing a directory into a picker.
     notice = w.set_cwd_here(env.data.get("path") or "")
-    w.ipc.reply(env, "token", {"state": "notice", "token": notice})
+    w.ipc.reply(env, "token", {"state": "notice", "token": notice,
+                               "tone": "good" if notice.startswith("Now working") else "warn"})
+
+
+def _wipe():
+    """What this chat drew on the screen goes with it. Not imported for it: nothing was drawn then."""
+    mac = sys.modules.get("tools._mac")
+    if mac: mac.clear()
 
 
 def _session_new(w, env):
+    _wipe()
     w.new_session()
     w.ipc.reply(env, "status", _session_fields(w))
     # Saying the empty name is the point: the frontend is showing the one that just went.
@@ -409,11 +579,13 @@ def _session_new(w, env):
 
 
 def _session_load(w, env):
+    _wipe()
     w.load_session(env.data.get("id", ""))
     # Status first, so a frontend can clear what it was showing before the replayed
     # conversation starts arriving.
     w.ipc.reply(env, "status", _session_fields(w))
     w.announce_title(env)
+    cachelife.prepare(lambda: w.ipc.send("status", {"state": "cache", **w.cache_fields()}))
     replay(w, env)
     w.ipc.reply(env, "token", {"state": "done", "token": "done", "status": "done",
                                "msg_count": len(w.messages)})
@@ -438,7 +610,8 @@ def _session_pin(w, env):
     on = bool(env.data.get("on", True))
     if sid == w.sess.id: w.sess.set_pinned(on)
     else: store.pin_session(sid, on)
-    w.ipc.reply(env, "sessions", {"sessions": store.list_sessions(), "active": w.sess.id})
+    w.ipc.reply(env, "sessions", {"sessions": store.list_sessions(
+        include_scheduled=store.scheduled_visible()), "active": w.sess.id})
 
 
 def _session_rename(w, env):
@@ -446,7 +619,7 @@ def _session_rename(w, env):
     # back later: the auto title never overwrites a chosen one.
     sid = env.data.get("id", "")
     title = (env.data.get("title") or "").strip()
-    if not title: raise ValueError("a name needs something in it")
+    if not title: raise ValueError("Type a name for the chat first.")
     if sid == w.sess.id:
         w.sess.set_title(title, "user")
         w.announce_title(env)
@@ -454,6 +627,40 @@ def _session_rename(w, env):
         title = store.rename_session(sid, title)
         w.ipc.reply(env, "status", {"state": "session_title", "title": title,
                                     "source": "user", "session_id": sid})
+
+
+def _apps(w, env):
+    # Only a Mac has them: elsewhere the agent has the pointer and no windows of its own.
+    if platform.system() != "Darwin": raise ValueError("Apps are only allowed one by one on a Mac.")
+    w.ipc.reply(env, "status", {"state": "apps", "apps": apps.listed(), "bypass": apps.bypass(), "looks": looks.read(),
+                                "use": computer.state()})
+
+
+def _app_forget(w, env):
+    apps.forget(env.data.get("id") or "")
+    _apps(w, env)
+
+
+def _app_bypass(w, env):
+    apps.set_bypass(env.data.get("apps") or "")
+    _apps(w, env)
+
+
+def _app_use(w, env):
+    if platform.system() != "Darwin": raise ValueError("Computer use is only turned on and off on a Mac.")
+    if not isinstance(env.data.get("on"), bool): raise ValueError("Choose on or off.")
+    computer.turn(env.data["on"])
+    _apps(w, env)
+
+
+def _app_look(w, env):
+    if platform.system() != "Darwin": raise ValueError("Apps are only used in the background on a Mac.")
+    key = env.data.get("key") or ""
+    looks.step(key)
+    _apps(w, env)
+    from tools import _mac
+    # A size and a colour are for the eye, so it is shown. Nobody waits for that.
+    threading.Thread(target=_mac.look, args=(key.startswith("cursor"),), daemon=True).start()
 
 
 def _shrink(value, limit: int = 20_000):
@@ -470,13 +677,13 @@ def _shrink(value, limit: int = 20_000):
 def tool_detail(session, index: int) -> dict:
     """One call in full, arguments and result, read from the records."""
     calls, results = [], []
-    for r in session.records():
+    for r in session.history():
         if r.get("t") == "assistant": calls.extend(r.get("calls") or [])
         elif r.get("t") == "tool": results.append(r)
     if not 0 <= index < len(results):
         # Not "error": that key means a failed envelope everywhere else, and a call
         # that was rewound away is absent, not broken.
-        return {"index": index, "total": len(results), "unavailable": "no such call"}
+        return {"index": index, "total": len(results), "unavailable": "This step is no longer in the chat"}
     rec = results[index]
     # Positional, since every call yields one tool record in order, but checked by
     # name so a drifted history shows no arguments rather than another call's.
@@ -505,23 +712,36 @@ TABLE = {
                     fields=("text", "images", "peer", "policy")),
     "stop": Command(_stop, "kill background work, commit, and exit"),
     "cancel": Command(_cancel, "stop the run in flight (the flag is set on the reader thread)"),
-    "background": Command(_background, "move the call in flight to a background job"),
+    "background": Command(_background, "move the running command to the background"),
     "background.list": Command(_background_list, "every job, or those in `state`", fields=("state",)),
     "background.kill": Command(_background_kill, "end one job", fields=("job",)),
-    "permission.mode": Command(_permission_mode, "ask | auto | bypass | off", fields=("mode",)),
+    "permission.mode": Command(_permission_mode, "ask | auto | bypass | off", fields=("mode", "scope")),
     "tool.detail": Command(_detail, "one call in full: args and result", direct=True, fields=("index",)),
-    "context.report": Command(_context_report, "what the context window is full of"),
-    "usage.report": Command(_usage_report, "tokens and rounds over `days`", fields=("days",)),
+    "context.report": Command(_context_report, "what the context window is full of", direct=True),
+    "usage.report": Command(_usage_report, "tokens and rounds over `days`", direct=True, fields=("days",)),
     "command.list": Command(_commands, "the inline /commands", direct=True),
     "skill.list": Command(_skills, "installed skills the user may load", direct=True),
     "fs.list": Command(_files, "one directory for the @ menu", direct=True, fields=("dir",)),
+    "fs.find": Command(_find, "every file in the project, for the @ menu", direct=True),
     "dir.list": Command(_dirs, "one directory for the /cwd menu", direct=True, fields=("dir",)),
     "provider.list": Command(_providers, "providers, their models and whether they can see", direct=True),
-    "model.list": Command(_model_list, "what a provider says it offers", fields=("name",)),
-    "provider.use": Command(_provider_use, "point the conversation at another provider", fields=("name",)),
+    "model.list": Command(_model_list, "what a provider says it offers", direct=True, fields=("name",)),
+    "provider.use": Command(_provider_use, "point the conversation at another provider", fields=("name", "scope")),
     "provider.set": Command(_provider_set, "write a provider's settings",
-                            fields=("name", "model", "api_key", "vision", "params", "effort_map", "model_params")),
+                            fields=("name", "model", "api_key", "vision", "params", "effort_map", "model_params", "scope")),
     "vision.use": Command(_vision_use, "name the provider that looks at pictures", fields=("name", "model")),
+    "helper.list": Command(_helpers, "which model does each side job", direct=True),
+    "helper.use": Command(_helper_use, "give a side job to a model, or take it back with no name",
+                          fields=("role", "roles", "name", "model", "scope")),
+    "compact.list": Command(_compaction, "when a chat is compacted by itself, and how much of it stays", direct=True),
+    # Answered during a turn, which is when somebody sees that the limit is near. The turn
+    # reads it before its next request.
+    "compact.set": Command(_compaction_set, "set one of those: first, again or keep", direct=True, fields=("key", "value")),
+    "app.list": Command(_apps, "apps the agent may use for longer than one chat (macOS)", direct=True),
+    "app.use": Command(_app_use, "turn computer use on or off; it stays off until macOS allows it", direct=True, fields=("on",)),
+    "app.look": Command(_app_look, "the next choice for how the agent looks on the screen: cursor_size, cursor_color or announce", direct=True, fields=("key",)),
+    "app.bypass": Command(_app_bypass, "whether bypass mode uses all open apps or asks about each: all or ask", direct=True, fields=("apps",)),
+    "app.forget": Command(_app_forget, "ask about one again", direct=True, fields=("id",)),
     "session.list": Command(_sessions, "every conversation, newest first", direct=True),
     "session.new": Command(_session_new, "start a fresh conversation"),
     "session.load": Command(_session_load, "reopen one, then replay it", fields=("id",)),
@@ -529,7 +749,7 @@ TABLE = {
     "session.archive": Command(_session_archive, "move one out of every listing", fields=("id",)),
     "session.pin": Command(_session_pin, "pin or unpin one", fields=("id", "on")),
     "session.rename": Command(_session_rename, "name one by hand", fields=("id", "title")),
-    "session.effort": Command(_session_effort, "how hard this conversation thinks", fields=("effort",)),
+    "session.effort": Command(_session_effort, "how hard this conversation thinks", fields=("effort", "scope")),
     "session.cwd": Command(_session_cwd, "where the next conversation stands", fields=("path",)),
     "project.list": Command(_project_list, "promoted directories, pins, names and icons"),
     "project.add": Command(_project_add, "promote a directory", fields=("dir",)),
@@ -561,7 +781,8 @@ def _answer(w, env, handler):
     except SystemExit:
         raise
     except Exception as e:
-        w.ipc.reply(env, "status", {"state": "error", "error": f"{action or 'command'}: {e}"})
+        said = str(e) if isinstance(e, Refused) else f"That did not work. {e}"
+        w.ipc.reply(env, "status", {"state": "error", "action": action, "error": said})
 
 
 def serve(w):

@@ -1,8 +1,10 @@
 import os, re, socket, ssl, time
+from pathlib import Path
 from tools.loader import dispatch, registry, visible, wire_result
 from tools._parser.ToProvider import to_provider
 from handler.agent import compact, effort, images, interrupt, providers
-from handler import faults
+from handler.session import store
+from handler import computer, faults, usage
 from handler.agent.background import JOBS
 from handler import peers
 
@@ -21,8 +23,8 @@ def _open(p, provider: str, model: str, messages: list, tools: list, system: str
         if config.is_image_rejection(str(e)):
             config.learn_blind(provider, model)
             raise RuntimeError(
-                f"{model} cannot accept images. Recorded, so the next turn will offer "
-                f"describe_image instead of the screenshot tools.") from e
+                f"{model} cannot see images. CuaCode will leave them out "
+                f"from your next message on.") from e
         learned = effort.learn(str(e), params)
         if learned is None: raise
         fixed, dropped = learned
@@ -113,6 +115,26 @@ def _overflow(e) -> bool:
     if code not in (400, 422): return False
     text = str(e).lower()
     return any(w in text for w in _OVERFLOW_WORDS)
+
+
+# What went wrong in a word or two, by the code a provider refused with.
+_SHORT = {401: "API key refused", 402: "Out of credit", 403: "Access refused", 404: "Model not found",
+          408: "Timed out", 429: "Rate limited", 504: "Timed out", 529: "Provider overloaded"}
+
+
+def failure(e) -> tuple:
+    """(short, full) for a request that failed: one for a status line, one for the chat."""
+    full = (str(e).strip() or type(e).__name__)
+    text, code = full.lower(), _status_of(e)
+    if "no api key" in text: short = "No API key"
+    elif _overflow(e): short = "Chat too long"
+    elif code in _SHORT: short = _SHORT[code]
+    elif code >= 500: short = "Provider error"
+    elif code: short = "Request refused"
+    elif isinstance(e, TimeoutError) or "timed out" in text or "timeout" in text: short = "Timed out"
+    elif _transient(e): short = "No connection"
+    else: short = "Reply failed"
+    return short, full[0].upper() + full[1:]
 
 
 def _transient(e) -> bool:
@@ -213,11 +235,13 @@ def _tail(messages, limit: int = 6) -> str:
         if t: parts.append("%s: %s" % (role, t[:400]))
     return "\n\n".join(parts)[:3000]
 
-def _call_fn(reg: dict, name: str, args: dict, ctx, token: interrupt.Token):
+def _call_fn(reg: dict, name: str, args: dict, ctx, token: interrupt.Token, vision: bool = True):
     """The dispatch, with everything bound now rather than when the thread gets
     to it: a detached call outlives the loop iteration that started it, so free
     variables read at run time would be the next call's."""
     cctx = interrupt.ctx_with(ctx, token)
+    # Whether the model of this call takes pictures: a subagent's can differ from the chat's.
+    if cctx is not None and cctx is not ctx: cctx["vision"] = vision
     return lambda: dispatch(reg, name, args, ctx=cctx)
 
 # How often a round reports the rate it is generating at: often enough to read
@@ -252,77 +276,116 @@ def _finished_note() -> str:
 TODO_STALE = 4
 
 
-def _compact_now(messages: list, used: int, limit: int, ctx=None) -> str:
-    """Fold this conversation down to its target, in place. "" when nothing was folded.
-
-    Two lists have to move together and only one of them is here. `messages` is the
-    provider-shaped history generate() is about to send, and the caller holds a
-    reference to it -- rebinding it would leave main.py sending the old one next
-    turn. So it is rewritten in place with a slice assignment, and the records the
-    session keeps are told separately, because the records are what the next reload
-    is built from and they still hold the full original.
-
-    The session is reached through ctx, not imported: this module is also the
-    subagent loop, which runs for a caller with no session at all, and a subagent
-    folding a conversation nobody owns would be writing to disk on behalf of a
-    parent it cannot see.
-    """
+def _compact_plan(used: int, limit: int, ctx=None) -> tuple:
+    """The session a compaction would rewrite, and what it would do to it. The second
+    is empty when there is nothing worth compacting. Reads only, so the loop can ask
+    first and say what is coming before the wait starts."""
     from handler.agent import compact as c
-    # Read off ctx, where the worker puts it, and fall back to the live session for
-    # a call made outside a turn. Not the other way round: a test, a subagent or a
-    # future frontend that starts its own loop has no global to inherit, and a fold
-    # that quietly did nothing because of that would look like a fold that failed.
+    # Read off ctx, where the worker puts it, and fall back to the live session for a
+    # call made outside a turn.
     sess = ctx.get("session") if hasattr(ctx, "get") else None
     if sess is None:
         from integrations.memory import naming
         sess = naming.live()
-    if sess is None: return ""
-    records = sess.records()
-    steps = c.plan(records, used=used, limit=limit)
-    if not steps: return ""
-    # A fold is a model call, and one takes as long as it takes: seconds on a long
-    # middle. The frontend is told before the wait starts, because a screen that
-    # just stops for no stated reason reads as a hang, and this is the one pause in
-    # a turn where the worker is blocked on something the person cannot see.
-    emit = ctx.get("emit") if hasattr(ctx, "get") else None
-    if callable(emit):
-        try: emit({"type": "compacting", "stage": "start", "folded": steps["folded"],
-                   "freed": steps["freed"]})
-        except Exception as e:
-            # The screen will sit on whatever it had while a model call runs, with
-            # nothing saying what the wait is for. Said, so a fold that looks like a
-            # hang has a reason on the log.
-            faults.note("a fold's start event", e, "the screen shows no fold in progress")
+    if sess is None: return None, {}
+    return sess, c.plan(sess.records(), used=used, limit=limit, keep=c.keep()) or {}
+
+
+def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop=None):
+    """Compact this conversation, in place, yielding `compacting` chunks as it goes.
+
+    Returns what happened as {"text", "shown"}, or None when there was nothing worth
+    doing. Raises compact.Unwritten, with nothing changed, when it was stopped or the
+    note could not be written. `must` is for a conversation the provider has already
+    refused: it cannot go on as it is, so it is compacted without a note.
+
+    `messages` is the list the caller goes on sending, so it is rewritten in place, from
+    the records, which are what a reload is built from.
+    """
+    from handler import context, gate
+    from handler.agent import compact as c
+    sess, steps = _compact_plan(used, limit, ctx)
+    if not steps: return None
+    records, jobs = sess.records(), len(steps["sections"]) + 1
+    what = {"folded": steps["folded"], "freed": steps["freed"], "of": jobs}
+    yield {"type": "compacting", "stage": "start", "done": 0, **what}
+    # If this fails the notice says how much was freed instead.
+    was = None
+    try: was = context.size(sess, messages, ctx)
+    except Exception as e: faults.note("the size of the context", e, "the notice says how much was freed instead")
     try:
-        got = c.summarize(records[steps["start"]:steps["end"]], steps["words"], ctx=ctx)
-    finally:
-        # Whatever happened, and especially if it raised: the frontend's state is not
-        # allowed to be left saying "compacting" because a provider went away.
-        if callable(emit):
-            try: emit({"type": "compacting", "stage": "done"})
-            except Exception as e:
-                # A frontend left saying "compacting" draws a spinner forever.
-                faults.note("a fold's done event", e, "the frontend may still show it as running")
-    if "error" in got:
-        # Reported, not raised: the conversation still works, it is just still long,
-        # and the next round will try again with a slightly different figure.
-        return f"could not compress: {got['error']}"
-    steps["summary"] = got["summary"]
-    # Rebuild the provider messages from the folded records rather than editing the
-    # list: the fold removes assistant/tool groups, and the only thing that knows
-    # how to turn a record list back into this dialect is replay.
-    # Read before the fold: fold() slices `records` in place, so a length taken
-    # after it is the count that went out, not the one that came in.
-    before = len(records)
-    sess.rewrite(c.fold(records, steps), fold=steps)
-    messages[:] = sess.messages()
-    # The transcript's mark. Says what it did, how much it saved, and -- because it
-    # is the thing a person will want when a summary reads wrong -- that the
-    # original is still on disk.
-    saved = f"{steps['freed']:,} chars freed"
-    after = len(records)
-    return (f"compacted {before} records to {after} \u00b7 {saved} \u00b7 "
-            f"the original is in folds/ on this session")
+        n, archive = sess.next_archive()
+        old = c.load_sections(sess.dir)
+        # Left by a compaction that died before the session was rewritten: they point into
+        # the archive this one is about to write.
+        before = [s for s in old["sections"] if s.get("archive") != archive]
+        went = records[steps["start"]:steps["end"]]
+        past = c.earlier(sess.dir, before) + went
+        spoken = c.said(past)
+        # Said once, where the replay puts it as the request under way.
+        if steps["request"] and spoken and spoken[-1] == steps["request"]: spoken.pop()
+        room = c.said_room(steps["target"])
+        who = {"provider": getattr(sess, "provider", "") or "", "model": sess.meta.get("model") or ""}
+        work = c.write(records, steps, old["state"], c.said_text(c.said(past + records[steps["end"]:]), room)[0],
+                       ctx=ctx, who=who, must=must, stop=stop)
+        while True:
+            try: done = next(work)
+            except StopIteration as over:
+                note, wrote = over.value
+                break
+            yield {"type": "compacting", "stage": "step", "done": done, **what}
+        sections = before + [c.entry(len(before) + i, got, archive, a, b, records[a:b])
+                             for i, (got, (a, b)) in enumerate(zip(wrote, steps["sections"]), 1)]
+        state = note.get("state") or old["state"]
+        kept = records[steps["end"]:]
+        steps["state"] = state
+        asked, kept_said = c.said_text(spoken, room)
+        steps["text"] = c.record_text(
+            state, sections, asked, c.plan_text(sess.dir), c.changed_files(past),
+            c.skills_text(past, c._share(steps["target"], c.SKILL_SHARE, c.SKILL_MOST)))
+        failed = sum("error" in got for got in wrote)
+        # Four characters to a token, which is the estimate the rest of this uses.
+        shown = {"before": len(records), "after": len(kept) + 1,
+                 "freed": round(steps["freed"] / 4), "sections": len(wrote), "failed": failed,
+                 "said": kept_said + bool(steps["request"]), "note": state, "stale": "error" in note, "n": n}
+        steps["shown"] = shown
+        # Sections first, so a crash between the two leaves sections nobody points at
+        # rather than a conversation pointing at sections that are not there.
+        c.save_sections(sess.dir, {"state": state, "sections": sections})
+        sess.rewrite(c.fold(records, steps["end"], steps), fold=steps)
+        messages[:] = sess.messages()
+        if was:
+            # The record has this same dict, and is written again for a reopened chat.
+            shown.update(context.shrunk(was, messages))
+            sess.save_shown()
+        # A file whose text went with the old messages has to be read again before it is
+        # edited, whatever the model thinks it remembers.
+        base = (ctx.get("cwd") if hasattr(ctx, "get") else "") or str(Path.home())
+        seen = c.still_read(kept, base)
+        for path in list(gate.read_files):
+            if path not in seen: gate.forget(path)
+    except Exception:
+        # Whatever happened: no screen may be left saying it is still going on.
+        yield {"type": "compacting", "stage": "done", "done": 0, **what}
+        raise
+    yield {"type": "compacting", "stage": "done", "done": jobs, **what}
+    text = "Compacted the chat, "
+    if was:
+        of = f"/{usage.amount(shown['window'])}" if shown["window"] else ""
+        text += f"{usage.amount(shown['used'])}{of} → ~{usage.amount(shown['now'])}{of}"
+    else: text += f"{usage.amount(shown['freed'])} tokens freed"
+    if failed: text += f". {failed} of {len(wrote)} older parts could not be summarized"
+    if "error" in note: text += ". A new summary could not be written, so the one from before was kept"
+    return {"text": text, "shown": shown}
+
+
+def _compact_now(messages: list, used: int, limit: int, ctx=None, must=False) -> str:
+    """compacting() for a caller with no use for its progress. "" when nothing was done."""
+    work = compacting(messages, used, limit, ctx=ctx, must=must)
+    while True:
+        try: next(work)
+        except StopIteration as over: return over.value["text"] if over.value else ""
+
 
 def _todo_note(ctx) -> str:
     """One line about a plan nobody has touched in a while, or "". The file is not in the prompt
@@ -335,7 +398,8 @@ def _todo_note(ctx) -> str:
     except Exception as e:
         # Said in the round rather than kept: a plan the loop cannot read is why the
         # model never hears about its own todo list again.
-        return faults.note("todo", e, "the plan is not being read or nudged this round")
+        faults.note("todo", e, "the plan is not being read or nudged this round")
+        return f"The to-do list could not be read. The error was: {e}"
     if not s: return ""
     # The head is a row, so it is short enough to draw whole: the counts and the step
     # being worked on, cut at a word. The block below says it in full for the model;
@@ -345,7 +409,7 @@ def _todo_note(ctx) -> str:
         return t if len(t) <= 40 else t[:40].rsplit(" ", 1)[0].rstrip(" ,;:-(") + "\u2026"
     where = (f"in progress: {cut(s['current'])}" if s["current"]
              else f"next: {cut(s['next'])}")
-    head = f"todo: {s['done']}/{s['total']} done, {s['open']} open, {where}"
+    head = f"To-do list: {s['done']} of {s['total']} done, {where}"
     return (f"{head}\n\n"
             "<todo_status>\n"
             f"{s['done']}/{s['total']} done, {s['open']} open, {where}.\n"
@@ -360,7 +424,7 @@ _STOPPED = "the user interrupted the turn while this call was running"
 
 # <tagged> like every runtime note: the tag is the boundary between runtime and
 # conversation, and the first line is the sentence frontends draw.
-INTERRUPT_NOTE = ("stopped -- the partial turn above was kept\n\n"
+INTERRUPT_NOTE = ("The last reply was stopped, and what it had done so far was kept\n\n"
                   "<interrupted>\n"
                   "The user stopped you here. Everything above is what you had produced when they\n"
                   "did: a reply may break off mid-sentence, and any tool call answered with\n"
@@ -370,7 +434,7 @@ INTERRUPT_NOTE = ("stopped -- the partial turn above was kept\n\n"
 
 # Shaped like INTERRUPT_NOTE, round closed off rather than deleted: half a reply
 # still carries on. Nobody chose this stop, so the model is told to continue.
-LOST_NOTE = ("connection lost -- the partial turn above was kept\n\n"
+LOST_NOTE = ("The last reply was cut off, and what had arrived was kept\n\n"
              "<connection_lost>\n"
              "The connection to the provider dropped part-way through this turn. Everything\n"
              "above is what had arrived when it did, and the reply may break off mid-sentence.\n"
@@ -385,7 +449,7 @@ def _peer_note(mail: list[dict]) -> str:
     operator's, and it has to survive being read back later.
     """
     if not mail: return ""
-    return "\n\n".join("agent %s sent this while you were working\n\n%s"
+    return "\n\n".join("Message from %s\n\n%s"
                         % (r.get("from_name", "?"), peers.render(r)) for r in mail)
 
 def _steer_note(typed: list[dict]) -> str:
@@ -395,16 +459,17 @@ def _steer_note(typed: list[dict]) -> str:
     """
     parts = []
     for m in typed:
-        said = m.get("text") or ""
+        said = store.spoken(m.get("text") or "", m.get("voice"))
         if names := [a.get("name") or "image" for a in (m.get("images") or [])]:
             attached = "[attached: " + ", ".join(names) + "]"
             said = said + "\n" + attached if said else attached
         parts.append(said)
-    return ("the user sent this while you were working\n\n"
+    return ("Message sent while the agent was working\n\n"
             "<user_message>\n" + "\n\n".join(parts) + "\n</user_message>")
 
 def _skill_note(typed: list[dict]) -> str:
-    """The instructions any skill named in a mid-turn message asked for, or "".
+    """The instructions any skill named in a mid-turn message asked for, and the note for one
+    that names computer use, or "".
 
     A message typed into a running turn is still a message, so `$name` in it has to
     load what `$name` loads on the turn door: the same loader, the same block, set
@@ -418,8 +483,11 @@ def _skill_note(typed: list[dict]) -> str:
         except Exception as e:
             # In the message, where the skill would have been: the model is told the
             # block it was promised is missing rather than reading a turn without it.
-            block = faults.note("the skill this message names", e, "it was not loaded")
+            faults.note("the skill this message names", e, "it was not loaded")
+            block = f"The skill named in this message could not be loaded. The error was: {e}"
         if block: blocks.append(block)
+    # Said once, however many of them say it.
+    if named := next(filter(None, (computer.mentioned(m.get("text") or "") for m in typed)), ""): blocks.append(named)
     return "\n\n".join(blocks)
 
 def _closing_pairs(parsed: list, results: list, running=None) -> list:
@@ -446,16 +514,19 @@ def _rate(phase: str, think_chars: int, reply_chars: int,
         chars, secs = reply_chars, _span(think_end or began, reply_end)
     tokens = context.tokens_for_chars(chars)
     return {"type": "rate", "phase": phase, "tokens": tokens, "secs": round(secs, 3),
+            "thought": context.tokens_for_chars(think_chars),
             "tps": round(tokens / secs, 1) if secs >= 0.2 else 0.0}
 
 def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settings: dict = None,
              system="", cancelled=None, ask=None, auto=None, allow: list = None, extra: dict = None,
-             provider_obj=None, detach=None, steer=None, peer_sid=None):
+             provider_obj=None, detach=None, steer=None, peer_sid=None, owns_chat=True):
     """The agent loop for a whole turn, and the subagent loop. Yields typed chunks: round, thinking,
     content, tool_calls, model, usage, rate, assistant, tool_output, done, background, retry, cancelled,
     failed, notice, peer_waiting. mark is the round's rollback point; steer is asked once per round,
     after the results. peer_sid is the session whose mailbox the round seam drains, so a message from
     another agent is handed over as soon as a round ends rather than when the turn does.
+    owns_chat is whether `messages` are those of the session in ctx. A subagent shares its
+    parent's ctx and has a list of its own: compacting for it would rewrite the parent's chat.
     """
     from handler import config           # imported late: config imports providers
     settings = settings or {}
@@ -489,13 +560,6 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
     if extra: reg = {**reg, **extra}
     tools = to_provider(tools=reg, provider=p.name)
     stop = cancelled or (lambda: False)
-    # Chunks a helper wanted sent but cannot yield itself: a function called from
-    # inside this loop is not this generator, so it appends here and the loop drains
-    # it. A fold is the only producer, because it is the only thing in a round that
-    # blocks on a model the caller cannot see.
-    outbox: list[dict] = []
-    ctx = ctx if isinstance(ctx, dict) else {}
-    ctx["emit"] = outbox.append
     # Rounds since the plan was last spoken to. Counted here, not in the tool: the
     # interesting number is how many rounds went by without a todo call.
     since_todo = 0
@@ -505,6 +569,9 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
     # The prompt size the provider last charged for, carried across rounds: `usage` is
     # cleared at the top of each one, which made a trigger read off it always zero.
     usage, measured = {}, 0
+    # Set once the note could not be written, so that every round of a long turn does not
+    # pay to find that out again.
+    unwritten = False
     # Whether a peer message is waiting. Asked on the idle poll for the whole round, because
     # a worker sits through a long tool call with nothing on stdout and the main loop that
     # would drain the mailbox is parked in here for all of it. Answered at the round seam
@@ -560,20 +627,27 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         images.evict(messages, keep=int(settings.get("keep_images", images.DEFAULT_KEEP)))
         # Before the request, and only once per round: a conversation over its trigger
         # folds now rather than waiting for the provider to refuse it.
-        limit = compact.trigger(settings)
+        chat = ctx.get("session") if hasattr(ctx, "get") else None
+        again = bool(chat and chat.meta.get("compactions"))
+        limit = compact.trigger(settings, again=again) if owns_chat and not unwritten else 0
         if limit:
             # The larger of the two: measured is exact but a round old, the estimate
             # covers what has been appended since. Both sides count the whole prompt,
             # so a count in config means the same thing on either side.
             used = max(measured, full_prompt())
-            folded = _compact_now(messages, used, limit, ctx=ctx)
-            if folded: measured = 0        # it described a history that no longer exists
-            # Both halves of the fold go out before the notice: start, then done,
-            # then what it bought.
-            for ev in outbox: yield ev
-            outbox.clear()
-            if folded and "could not" not in folded:
-                yield {"type": "notice", "text": folded, "compacted": True}
+            try: did = yield from compacting(messages, used, limit, ctx=ctx, stop=stop)
+            except compact.Unwritten as e:
+                did, unwritten = None, True
+                if not stop():
+                    yield {"type": "notice", "local": True, "tone": "warn", "text":
+                           "The chat was not compacted, because its summary could not be written. "
+                           f"The error was: {e}"}
+            if did:
+                measured = 0        # it described a history that no longer exists
+                mark = len(messages)
+                # The rebuilt history has every screenshot of the part that was kept.
+                images.evict(messages, keep=int(settings.get("keep_images", images.DEFAULT_KEEP)))
+                yield {"type": "notice", "local": True, "text": did["text"], "compacted": did["shown"]}
         # Opening the request is itself a wait, and cancelling abandons the socket
         # rather than waiting on a read nobody reads.
         attempt, stream, first = 0, None, None
@@ -609,19 +683,22 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             # refused at 90k that folds to 73k is still refused. So it folds again, as
             # long as each fold is still freeing something. MAX_FOLDS is the backstop
             # against a fold that frees nothing looping forever.
-            if _overflow(payload) and folds < MAX_FOLDS:
+            if owns_chat and _overflow(payload) and folds < MAX_FOLDS:
                 before = max(measured, full_prompt())
                 if folds == 0:
-                    yield {"type": "notice", "text": "over the window: compressing before retrying",
-                           "compacted": True}
+                    yield {"type": "notice", "local": True,
+                           "text": "This chat is too long for the model. Compacting it, then trying again."}
                 # Half of what is in hand: this request was refused at this size, so a
                 # fold that halves it is the smallest one that can plausibly clear the
                 # window it was refused by.
-                said = _compact_now(messages, used=before, limit=max(before // 2, 1), ctx=ctx)
-                for ev in outbox: yield ev
-                outbox.clear()
+                try: did = yield from compacting(messages, before, max(before // 2, 1), ctx=ctx, must=True, stop=stop)
+                except compact.Unwritten: continue      # stopped, which the next look at it sees
                 folds += 1
                 measured = 0
+                mark = len(messages)
+                if did:
+                    images.evict(messages, keep=int(settings.get("keep_images", images.DEFAULT_KEEP)))
+                    yield {"type": "notice", "local": True, "text": did["text"], "compacted": did["shown"]}
                 after = full_prompt()
                 # Progress is the only reason to go round again. A fold that frees
                 # nothing would ask the same provider the same question forever.
@@ -794,7 +871,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             args = dict(call.args or {})
             wants_bg = bool(args.pop("background", False)) and getattr(tool, "backgroundable", False)
             token = interrupt.Token()
-            fn = _call_fn(reg, call.name, args, ctx, token)
+            fn = _call_fn(reg, call.name, args, ctx, token, vision)
             # Gated three ways: the user (ask), a model that screens first (auto), or not
             # at all. Auto is a net, not a verdict: a flagged call still goes to the user.
             needed = tool is not None and _needs_ask(tool, args, ctx)
@@ -806,7 +883,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                     if ask is not None and not ask(tool, call.name, args, _preview(tool, args, ctx), reason):
                         denied = "denied by the user"
                     elif ask is None:
-                        denied = "denied by the permission model: %s" % reason
+                        denied = "not allowed by the model that checks tool calls: %s" % reason
             elif needed and ask is not None and not ask(tool, call.name, args, _preview(tool, args, ctx)):
                 denied = "denied by the user"
             if denied:
@@ -846,7 +923,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                 for sent in (result["result"].get("sent") or []):
                     # No peer_in: this one went out, so the main loop must not record it
                     # as a message that arrived. The head says which way it went.
-                    yield {"type": "peer", "text": "you to %s\n%s" % (sent.get("name", "?"), args.get("body", ""))}
+                    yield {"type": "peer", "text": "Message to %s\n%s" % (sent.get("name", "?"), args.get("body", ""))}
             results.append((call, result))
             if call is not parsed[-1]: time.sleep(0.15)
         # Handed over as a round, not per call: anthropic and gemini require every
@@ -890,6 +967,12 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             # A peer's message is neither: its head goes to the frontend as its own
             # notice, so another agent's words are not drawn as the person's.
             yield {"type": "notice", "text": note,
+                   # The person's own words apart from the block they went in, so a
+                   # reopened conversation can draw them as theirs.
+                   "said": [{"text": m.get("text") or "",
+                             "images": [a.get("name") or "image" for a in (m.get("images") or [])],
+                             **({"voice": m["voice"]} if m.get("voice") else {})}
+                            for m in typed],
                    "show": "\n\n".join(n for n in (skill_blocks, runtime, told) if n),
                    "from_user": bool(said),
                    # Named on the record for the same reason as in the note: a reopened

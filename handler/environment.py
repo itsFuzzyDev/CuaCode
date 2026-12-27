@@ -1,12 +1,13 @@
 """What the agent knows about the machine before it looks at anything.
 
-Everything here is stable for the life of the process: this block is appended to
-the system prompt, anthropic caches that, and a value that changes per turn would
-invalidate the cache every turn. Volatile facts (screen, frontmost app, time) are
-answered by a tool call or a screenshot, which are current and this can never be.
+Everything in the block is stable for the life of the chat: it is in the system prompt, which
+comes before the whole chat, and a provider reads again everything after the first byte that
+changed. A clock in here cost the whole chat with every message. The time goes on the person's
+message, which is new anyway and stays as it was sent (`clock`). The screen and the frontmost app
+are answered by a tool call.
 """
 import platform
-from datetime import date, datetime
+from datetime import datetime
 
 from handler.session import store
 
@@ -25,9 +26,9 @@ def _vision(settings: dict) -> list:
     found = config.lookers()
     helper = f"{found[0][0]}/{found[0][1] or config.model_for(found[0][0])}" if found else ""
     out = ["",
-           "You cannot see images. This model does not accept them, so the screenshot and",
-           "photos tools are not offered to you - not missing, withheld, because sending an",
-           "image to this model fails the whole turn."]
+           "You cannot see images. This model does not accept them, so the tools that only return",
+           "one are not offered to you - not missing, withheld, because sending an image to",
+           "this model fails the whole turn."]
     if helper:
         out += ["The screen is still readable to you, through describe_image. That tool",
                 "captures the screen itself - you do not need a screenshot tool and you never",
@@ -40,6 +41,13 @@ def _vision(settings: dict) -> list:
         out += ["No other configured provider can see either, so nothing here can look at an",
                 "image at all. The user names one under \"vision\" in config.json, or leaves it",
                 "empty to let any sighted provider take the job."]
+    if platform.system() == "Darwin":
+        return out + ["",
+            "You can still work in apps. app_open, look and act give you a numbered list of what is",
+            "in a window, in words, and steps take those numbers. When an app says little about its",
+            "window, the words in it are read off the screen and numbered too. What you do not get",
+            "is the picture: an icon with no name, a chart or a colour is something to ask",
+            "describe_image about. Do not guess a place, [x, y]. Use only numbers from the list."]
     out += ["",
             "click, mouse_move and scroll are withheld for the same reason. Their coordinates",
             "are read off a zoomed screenshot grid, and without one every call is a guess that",
@@ -98,6 +106,11 @@ def _peers() -> list:
         "</peers>",
     ]
 
+def clock() -> str:
+    """The date and the time here, for the message that is being sent."""
+    return f"<time>{datetime.now().astimezone():%A %Y-%m-%d %H:%M %Z (%z)}</time>"
+
+
 def block(ctx=None, settings: dict = None, session=None) -> str:
     settings = settings or {}
     home = store.home()
@@ -109,7 +122,6 @@ def block(ctx=None, settings: dict = None, session=None) -> str:
         "You are CuaCode, a computer-use agent running on the user's machine.",
         "",
         f"Platform: {platform.system().lower()} {platform.release()} ({platform.machine()})",
-        f"Date: {date.today().isoformat()}",
     ]
     if cwd: lines.append(f"Working directory: {cwd}")
     model = settings.get("model") or ""
@@ -118,10 +130,7 @@ def block(ctx=None, settings: dict = None, session=None) -> str:
                      + (f" / {model}" if model else "")
                      + (f"  (effort: {session.effort})" if getattr(session, "effort", "") else ""))
     if getattr(session, "id", ""): lines.append(f"Session: {session.id}   (timestamp is UTC)")
-    # The session id's timestamp is UTC and reads like local time at a glance, so
-    # state local time too. Rebuilt per turn (see main.py), not at session start.
-    now = datetime.now().astimezone()
-    lines.append(f"Local time: {now.strftime('%Y-%m-%d %H:%M:%S %Z (%z)')}")
+    lines.append("The local date and time are in the <time> at the end of each of the user's messages.")
 
     # Says why the vision tools are missing: without it the model concludes the
     # machine is broken, and an image sent to a non-vision model fails the whole

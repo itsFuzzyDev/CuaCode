@@ -5,8 +5,10 @@
 //! else, which is the point -- the second frontend (a GUI, one day) should not
 //! have to re-derive any of this from the wire.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,6 +27,8 @@ pub struct Snapshot {
     pub provider: String,
     pub model: String,
     pub effort: String,
+    /// Which of `provider`, `model`, `effort` and `mode` were set for this chat alone.
+    pub own: Vec<String>,
 
     pub msgs: i64,
     pub turns: i64,
@@ -50,9 +54,19 @@ pub struct Snapshot {
     /// can say about the job in progress.
     pub compact_folded: i64,
     pub compact_freed: i64,
+    /// How many of its model calls have come back, and of how many. Zero of zero when the
+    /// worker did not say.
+    pub compact_step: i64,
+    pub compact_steps: i64,
+    /// What was going on when it started, which is going on again when it is over.
+    pub compact_over: State,
 
     pub context_left: i64,
     pub context_used: i64,
+    /// When the provider probably lets go of the prompt of a long chat, or 0. See [`crate::cache`].
+    pub cache_ends: i64,
+    /// When the last reply of a long chat was, or 0.
+    pub replied: i64,
     pub context_max: i64,
 
     /// The round that is generating, or the last one that did. Live figures are
@@ -130,27 +144,51 @@ pub struct Session {
     /// Envelope types this frontend took no action on. Counted rather than
     /// silently dropped, so the UI can say what it is not drawing.
     pub unhandled: u64,
+    /// The id the last message went out under. What answers it carries the same one,
+    /// which is how a message typed into a running turn is known when the worker
+    /// comes back to it afterwards.
+    pub last_chat: String,
+    /// What the worker has been asked and has not answered.
+    due: Due,
     seq: u64,
     events: Receiver<Event>,
 }
 
 /// What a `compacting` envelope does to the snapshot.
 ///
-/// A fold typed at the prompt runs with no turn in flight. Without moving the
-/// state to Running the frame has no reason to reserve a status row, so the fold
-/// happens with nothing on the screen at all -- which is exactly the complaint
-/// this exists to answer. And it goes back to Idle rather than Done, because a
-/// fold is a step inside whatever is happening, not the end of a turn.
+/// One asked for at the prompt runs with no turn in flight, so the state is moved to
+/// Running for the frame to have a reason to say anything. One inside a turn is a step of
+/// it, and the turn is still going when it ends, so the state goes back to what it was.
 ///
 /// Free, rather than a method, so it can be asserted without a spawned worker.
 pub fn compact_state(snap: &mut Snapshot, stage: &str, folded: i64, freed: i64) {
-    snap.compacting = stage.to_string();
-    snap.compact_folded = folded;
-    snap.compact_freed = freed;
+    let on = snap.compacting == "start";
     match stage {
-        "start" => snap.state = State::Running,
-        "done" => snap.state = State::Idle,
-        _ => {}
+        "start" | "step" => {
+            if !on {
+                snap.compact_over = snap.state.clone();
+            }
+            snap.compacting = "start".into();
+            snap.state = State::Running;
+        }
+        _ => {
+            if on {
+                snap.state = snap.compact_over.clone();
+            }
+            snap.compacting = stage.to_string();
+        }
+    }
+    (snap.compact_folded, snap.compact_freed) = (folded, freed);
+    (snap.compact_step, snap.compact_steps) = (0, 0);
+}
+
+impl Snapshot {
+    /// `Compacting the chat, 3 of 14`, while one is going on.
+    pub fn compacting_words(&self) -> Option<String> {
+        (self.compacting == "start").then(|| match (self.compact_step, self.compact_steps) {
+            (step, steps) if step > 0 && steps > 0 => format!("Compacting the chat, {step} of {steps}"),
+            _ => "Compacting the chat".to_string(),
+        })
     }
 }
 
@@ -189,6 +227,8 @@ impl Session {
             terminal: terminal_for(&Target::Remote(host.clone())),
             sessions: Vec::new(),
             unhandled: 0,
+            last_chat: String::new(),
+            due: Due::starting(),
             seq: 0,
             events,
         })
@@ -211,6 +251,8 @@ impl Session {
             terminal: terminal_for(target),
             sessions: Vec::new(),
             unhandled: 0,
+            last_chat: String::new(),
+            due: Due::starting(),
             seq: 0,
             events,
         })
@@ -221,6 +263,7 @@ impl Session {
     pub fn drain(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
         while let Ok(ev) = self.events.try_recv() {
+            self.due.hear(&ev);
             out.push(ev);
         }
         out
@@ -269,6 +312,9 @@ impl Session {
         if let Some(s) = &p.effort {
             self.snap.effort = s.clone();
         }
+        if let Some(own) = &p.own {
+            self.snap.own = own.clone();
+        }
         if let Some(s) = &p.provider {
             self.snap.provider = s.clone();
         }
@@ -286,6 +332,12 @@ impl Session {
         }
         if let Some(n) = p.context_max {
             self.snap.context_max = n;
+        }
+        if let Some(n) = p.cache_ends {
+            self.snap.cache_ends = n;
+        }
+        if let Some(n) = p.replied {
+            self.snap.replied = n;
         }
         if let Some(s) = &p.phase {
             self.snap.phase = s.clone();
@@ -331,6 +383,12 @@ impl Session {
         if ev.state() == "compacting" {
             compact_state(&mut self.snap, p.stage.as_deref().unwrap_or(""),
                           p.folded.unwrap_or(0), p.freed.unwrap_or(0));
+            (self.snap.compact_step, self.snap.compact_steps) = (p.step.unwrap_or(0), p.steps.unwrap_or(0));
+            // It ended with every call answered, so the chat is a new and shorter one. How
+            // full that is, nobody has measured until the next round is billed.
+            if self.snap.compacting == "done" && self.snap.compact_steps > 0 && self.snap.compact_step == self.snap.compact_steps {
+                (self.snap.context_used, self.snap.context_left) = (0, 0);
+            }
         }
         // Cleared by any state that says a turn ended, like the knock above: a
         // fold that never reported its end must not leave the screen saying it.
@@ -344,7 +402,7 @@ impl Session {
         }
         // The error text of a failed turn arrives as the token on the events
         // that carry one, and as `error` on the ones that do not.
-        if let Some(e) = &p.error {
+        if let Some(e) = p.short.as_ref().or(p.error.as_ref()) {
             self.snap.error = e.clone();
         } else if ev.state() == "error" && !self.snap.last_token.is_empty() {
             self.snap.error = self.snap.last_token.clone();
@@ -374,7 +432,15 @@ impl Session {
 
     fn next_id(&mut self, prefix: &str) -> String {
         self.seq += 1;
-        format!("{prefix}-{}", self.seq)
+        let id = format!("{prefix}-{}", self.seq);
+        self.due.0.insert(id.clone(), Instant::now());
+        id
+    }
+
+    /// Whether an answer is on its way, which is when to look for one often. A loop that
+    /// waits on the keyboard does not hear the worker, and most answers take milliseconds.
+    pub fn expecting(&self) -> bool {
+        self.due.any()
     }
 
     /// Send a user message, with whatever pictures were attached to it.
@@ -383,6 +449,12 @@ impl Session {
     /// text (see `main.py`'s `chat` action): only the payload reaches the model,
     /// and the name is what `attachment_note` tells it the picture was called.
     pub fn chat(&mut self, text: &str, images: &[attach::Image]) -> Result<(), String> {
+        self.chat_as(text, images, false, None)
+    }
+
+    /// The same, with whether the words were spoken, which the model is told, and what the
+    /// person pointed at meanwhile, as the voice helper gave it.
+    pub fn chat_as(&mut self, text: &str, images: &[attach::Image], voice: bool, pointed: Option<serde_json::Value>) -> Result<(), String> {
         // Only when this message starts a run. Sent into one already going, it
         // is a mid-turn message and the readouts belong to the round in flight:
         // clearing them there would blank a live rate every time you typed.
@@ -405,13 +477,17 @@ impl Session {
         }
         self.snap.msgs += 1;
         let id = self.next_id("msg");
+        self.last_chat = id.clone();
         let attached: Vec<serde_json::Value> =
             images.iter().enumerate().map(|(i, image)| image.json(i + 1)).collect();
-        self.worker.send(&Envelope::cmd(
-            id,
-            "chat",
-            json!({ "text": text, "images": attached }),
-        ))
+        let mut data = json!({ "text": text, "images": attached });
+        if voice {
+            data["voice"] = true.into();
+        }
+        if let Some(at) = pointed {
+            data["pointed"] = at;
+        }
+        self.worker.send(&Envelope::cmd(id, "chat", data))
     }
 
     /// Abandon the run in flight, leaving the worker alive. It lands wherever
@@ -427,6 +503,12 @@ impl Session {
     pub fn background(&mut self) -> Result<(), String> {
         let id = self.next_id("bg");
         self.worker.send(&Envelope::cmd(id, "background", json!({})))
+    }
+
+    /// Ask for a message back that is still waiting to be read.
+    pub fn recall(&mut self, chat: &str) -> Result<(), String> {
+        let id = self.next_id("recall");
+        self.worker.send(&Envelope::cmd(id, "chat.recall", json!({ "id": chat })))
     }
 
     /// Any other worker command: `session.list`, `session.load`, `session.new`,
@@ -527,9 +609,54 @@ fn run_with(cmd: &str, args: &[&str]) -> Option<String> {
     if text.is_empty() { None } else { Some(text) }
 }
 
+/// What has been asked for, by id, and when.
+struct Due(HashMap<String, Instant>);
+
+impl Due {
+    /// Some things are never answered, and this is long enough for the ones that are.
+    const PATIENCE: Duration = Duration::from_secs(10);
+    const READY: &'static str = "ready";
+
+    /// A worker coming up owes its first word.
+    fn starting() -> Due {
+        Due(HashMap::from([(Due::READY.to_string(), Instant::now())]))
+    }
+
+    fn hear(&mut self, ev: &Event) {
+        self.0.remove(&ev.env.id);
+        if ev.state() == Due::READY || ev.env.id == "worker-exit" {
+            self.0.remove(Due::READY);
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.0.values().any(|at| at.elapsed() < Due::PATIENCE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_is_expected_until_it_comes_or_never_will() {
+        let ev = |id: &str, state: &str| crate::wire::parse(&format!(r#"{{"type":"status","id":"{id}","data":{{"state":"{state}"}}}}"#)).unwrap();
+        let mut due = Due::starting();
+        assert!(due.any());
+        due.hear(&ev("x", "startup"));
+        assert!(due.any(), "it is not up yet");
+        due.hear(&ev("x", "ready"));
+        assert!(!due.any());
+        due.0.insert("cmd-1".into(), Instant::now());
+        due.hear(&ev("cmd-2", ""));
+        assert!(due.any(), "that was the answer to something else");
+        due.hear(&ev("cmd-1", ""));
+        assert!(!due.any());
+        if let Some(long_ago) = Instant::now().checked_sub(Due::PATIENCE) {
+            due.0.insert("cmd-3".into(), long_ago);
+            assert!(!due.any(), "nobody is looked for forever");
+        }
+    }
 
     #[test]
     fn the_terminal_probe_says_where_this_is() {
@@ -584,8 +711,12 @@ mod tests {
     fn a_fold_inside_a_turn_leaves_the_turn_alone() {
         let mut snap = Snapshot { state: State::Tools, ..Snapshot::default() };
         compact_state(&mut snap, "start", 2, 100);
+        compact_state(&mut snap, "step", 2, 100);
+        (snap.compact_step, snap.compact_steps) = (3, 14);
+        assert_eq!(snap.compacting_words().as_deref(), Some("Compacting the chat, 3 of 14"));
         compact_state(&mut snap, "done", 0, 0);
-        assert_eq!(snap.state, State::Idle);
+        assert_eq!(snap.state, State::Tools);
+        assert_eq!(snap.compacting_words(), None);
     }
 
     /// The next conversation's status row is its own: the figures of the one just

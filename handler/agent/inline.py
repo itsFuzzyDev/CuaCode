@@ -1,9 +1,9 @@
-"""Inline commands: `/command arg` typed in or beside a message.
+"""Inline commands: `/command arg` typed at the start of a message.
 
-A message can carry a command in the middle of it ("explain X and then
-/provider fr"), and the worker routes it instead of sending it to the model.
-A token is only a command when the `/` starts a word and the name is one we
-know; anything else is prose and goes to the model untouched.
+A message can open with one or more commands, and the worker routes them instead
+of sending them to the model. Once a message has said anything else, a `/name` in
+it is prose: "see /model docs and fix it" is about the word, and reading it as a
+command set the model to `docs` and dropped the request.
 
 Two classes. Blocking (`provider`, `model`, `vision`, `effort`) must run
 before the request goes out, because the request would otherwise be built
@@ -16,6 +16,8 @@ decides what in the text is a command and what a command needs.
 """
 from dataclasses import dataclass
 
+from handler.agent.effort import LADDER
+
 # The commands, in the order a menu should list them: name, description, and
 # whether it must run before the request goes out. One not in BLOCKING is
 # parallel by definition, and one not in this table is not a command at all,
@@ -23,15 +25,15 @@ from dataclasses import dataclass
 # frontend's `/` menu shows, so a command added here reaches the parser and the
 # menu in the same edit.
 COMMANDS = (
-    ("provider", "which provider answers, from here on", True),
-    ("model",    "which model that provider runs", True),
-    ("vision",   "which provider looks at pictures", True),
-    ("effort",   "how hard it thinks: off low medium high max", True),
-    ("cwd",      "where the next conversation stands; a space lists directories", True),
-    ("compact",  "fold the conversation now, or set the limit it folds at", True),
-    ("context",  "how much of the window the conversation fills", False),
-    ("usage",    "what this and every other session has cost", False),
-    ("version",  "which build of cuacode this worker is running", False),
+    ("provider", "Switch the provider", True),
+    ("model",    "Switch the model", True),
+    ("vision",   "Choose which provider reads images", True),
+    ("effort",   "Set how hard it thinks: off, low, medium, high or max", True),
+    ("cwd",      "Change the folder it works in", True),
+    ("compact",  "Summarize older messages to free up context, or set when that happens", True),
+    ("context",  "Show what is using the context", False),
+    ("usage",    "Show the tokens your chats have used", False),
+    ("version",  "Show the version", False),
 )
 
 # The old spelling, kept working and kept out of the menu. A command someone has
@@ -44,6 +46,10 @@ ALIASES = {"compress": "compact"}
 # below refuses -- so these read the argument as a path, quoted when it has a
 # space in it, and every other command keeps the word rule.
 PATHS = frozenset({"cwd"})
+
+# Said after the argument, the choice is for this chat and no other: `/model x -s`.
+THIS_CHAT = "-s"
+SCOPED = frozenset({"provider", "model", "vision", "effort"})
 
 _ALL = frozenset(name for name, _, _ in COMMANDS) | frozenset(ALIASES)
 _BLOCKING = frozenset(name for name, _, blocking in COMMANDS if blocking) | frozenset(ALIASES)
@@ -66,9 +72,22 @@ def _argument(text: str, k: int) -> tuple[str, int]:
     return text[k:end], end
 
 
+def scoped(arg: str) -> tuple[str, bool]:
+    """A command's argument, and whether it was only meant for this chat."""
+    head, _, last = arg.rpartition(" ")
+    return (head, True) if last == THIS_CHAT else (arg, False)
+
+
 def listing() -> list:
     """Every inline command, for a frontend drawing a `/` menu."""
-    return [{"name": name, "description": desc} for name, desc, _ in COMMANDS]
+    out = []
+    for name, desc, _ in COMMANDS:
+        row = {"name": name, "description": desc}
+        if old := [a for a, to in ALIASES.items() if to == name]: row["aliases"] = old
+        # The values it takes, when they are a fixed few a menu can offer.
+        if name == "effort": row["choices"] = list(LADDER)
+        out.append(row)
+    return out
 
 
 @dataclass
@@ -79,19 +98,20 @@ class Result:
 
 
 def parse(text: str) -> Result:
-    """Pull `/command arg` occurrences out of `text`.
+    """Pull the `/command arg` run off the front of `text`.
 
     A command is a `/` that opens a word followed by a known name and an
-    optional argument; every other slash is left alone. The residue, prose and
-    any unknown `/word`, comes back as `text`, so a parallel command leaves its
-    message intact for the model. `cwd`'s argument is a path and takes the
+    optional argument, with nothing but other commands before it; every other
+    slash is left alone. The residue, prose and any unknown `/word`, comes back
+    as `text`, so a parallel command leaves its message intact for the model. `cwd`'s argument is a path and takes the
     characters a word refuses (`/cwd /home/me/work`).
     """
     blocking, parallel, out = [], [], []
     i, n = 0, len(text or "")
+    prose = False
     while i < n:
         c = text[i]
-        if c == "/" and (i == 0 or text[i - 1].isspace()) and i + 1 < n and text[i + 1].isalpha():
+        if not prose and c == "/" and (i == 0 or text[i - 1].isspace()) and i + 1 < n and text[i + 1].isalpha():
             # The name is the longest run of letters after the slash; a word
             # glued to it (providerfr) is not a command, so the next char must
             # be a break.
@@ -109,9 +129,14 @@ def parse(text: str) -> Result:
                         k += 1
                     if k < n and (name in PATHS or text[k].isalnum() or text[k] in "._:"):
                         arg, k = _argument(text, k)
+                        # Handed on with the argument, for `scoped` to take off again.
+                        rest = text[k:].lstrip()
+                        if name in SCOPED and rest.split(None, 1)[:1] == [THIS_CHAT]:
+                            arg, k = f"{arg} {THIS_CHAT}", n - len(rest) + len(THIS_CHAT)
                 (blocking if name in _BLOCKING else parallel).append((name, arg))
                 i = k
                 continue
+        prose = prose or not c.isspace()
         out.append(c)
         i += 1
     return Result(blocking=blocking, parallel=parallel, text="".join(out))
@@ -128,8 +153,19 @@ if __name__ == "__main__":
     assert {c["name"] for c in listing()} == {name for name, _, _ in COMMANDS}
     assert all(c["description"] for c in listing())
 
-    r = parse("explain X then /provider fr now")
-    assert names(r) == [("provider", "fr")] and "fr" not in r.text
+    # Only the front of a message is a command. In the middle it is a word, and
+    # the message goes to the model exactly as typed.
+    for said in ("see /model docs and fix it", "how does /usage count?", "a\n/compact"):
+        r = parse(said)
+        assert names(r) == [] and r.text == said, (said, r)
+    r = parse(" /effort high /provider fr explain X")
+    assert names(r) == [("effort", "high"), ("provider", "fr")] and r.text.strip() == "explain X", r
+    r = parse("/model gpt-5 -s /effort high")
+    assert names(r) == [("model", "gpt-5 -s"), ("effort", "high")] and r.text.strip() == "", r
+    assert scoped("gpt-5 -s") == ("gpt-5", True) and scoped("gpt-5") == ("gpt-5", False)
+    # One that starts with it is another word, and `/cwd` takes no such thing.
+    assert names(parse("/model gpt-5 -sx")) == [("model", "gpt-5")]
+    assert names(parse("/cwd /tmp -s")) == [("cwd", "/tmp")]
     assert names(parse("/context")) == [("context", "")]
     assert names(parse("/usage plus rest")) == [("usage", "")] and "rest" in parse("/usage plus rest").text
     # A slash glued to a word, a path, or an unknown name is prose.

@@ -47,9 +47,9 @@ def _edit(args: dict, path: Path) -> dict:
         # rather than what did. Approving a call that cannot land is a worse
         # surprise than being told now.
         if not old or old not in text:
-            return {"summary": f"edit {path}: edit {i} does not match -- nothing would be written"}
+            return {"summary": f"edit {path}: edit {i} does not match the file, so nothing would be written"}
         if text.count(old) > 1 and not e.get("all"):
-            return {"summary": f"edit {path}: edit {i} is ambiguous -- nothing would be written"}
+            return {"summary": f"edit {path}: edit {i} matches more than one place, so nothing would be written"}
         text = text.replace(old, e.get("new", ""))
     what = "1 replacement" if len(edits) == 1 else f"{len(edits)} replacements"
     return {"summary": f"edit {path} ({what})", "diff": _diff.unified(before, text, path.name)}

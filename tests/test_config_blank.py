@@ -49,6 +49,25 @@ def test_an_existing_file_keeps_its_meaning():
     assert os.path.getmtime(config.path()) == stamp
 
 
+def test_a_side_job_is_given_and_taken_back():
+    json.dump({"active": "anthropic", "permission": "auto", "steps": "ollama",
+               "providers": {"anthropic": {"model": "claude", "api_key": "k"}}}, open(config.path(), "w"))
+    by = lambda: {h["role"]: (h["provider"], h["model"]) for h in config.helpers()}
+    assert by() == {"vision": ("", ""), "steps": ("ollama", ""), "compactor": ("", ""), "permission": ("", "")}
+    for role in ("steps", "compactor", "permission"):
+        config.set_helper(role, "anthropic", "small")
+        assert by()[role] == ("anthropic", "small"), role
+    assert config.permission_mode() == "auto", "naming who decides changed the mode"
+    assert config.permission_decider() == ("anthropic", "small")
+    config.set_helper("permission", "", "left over")
+    assert by()["permission"] == ("", "") and config.permission_mode() == "auto"
+    for bad in (("steps", "nobody"), ("chef", "anthropic")):
+        try: config.set_helper(*bad)
+        except Exception: pass
+        else: raise AssertionError(f"{bad} was taken")
+    assert by()["steps"] == ("anthropic", "small"), "a refused name was written"
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

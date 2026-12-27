@@ -5,8 +5,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 OS = platform.system()
 
 def _platform_module():
-    if OS == "Darwin": import _scroll_macos as m
-    elif OS == "Windows": import _scroll_windows as m
+    if OS == "Windows": import _scroll_windows as m
     else: import _scroll_linux as m
     return m
 

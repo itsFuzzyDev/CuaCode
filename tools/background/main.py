@@ -27,7 +27,7 @@ def _wait(job, timeout: float, cancel) -> dict:
             return {**job.brief(), "waited": True, "cancelled": True}
         if time.monotonic() >= deadline:
             return {**job.brief(), "waited": True, "timeout": True,
-                    "note": f"still running after {timeout}s -- wait again or leave it"}
+                    "note": f"still running after {timeout}s. Wait again or leave it"}
         time.sleep(POLL)
     return job.full()
 
@@ -45,14 +45,14 @@ def run(args: dict, ctx) -> dict:
     job = JOBS.get(jid)
     if not job:
         known = [j.id for j in JOBS.list()]
-        return {"error": f"no job {jid!r}" + (f" (have {known})" if known else " -- nothing has run in the background")}
+        return {"error": f"no job {jid!r}" + (f" (have {known})" if known else ", because nothing has run in the background")}
 
     if action == "output":
         return job.full()
 
     if action == "kill":
         if job.call.done:
-            return {**job.brief(), "note": "already finished -- nothing to stop, read it with output"}
+            return {**job.brief(), "note": "already finished, so there is nothing to stop. Read it with output"}
         JOBS.kill(jid)
         # A moment's grace, then report what is actually true rather than what
         # was asked for. The token is cooperative and some tools do not watch it,
@@ -62,7 +62,7 @@ def run(args: dict, ctx) -> dict:
         while not job.call.done and time.monotonic() < deadline: time.sleep(POLL)
         return {**job.brief(),
                 "note": "stopped" if job.call.done else
-                        "asked to stop, but this tool does not check -- it will run to the end "
+                        "asked to stop, but this tool does not check for that, so it will run to the end "
                         "and its result will be discarded"}
 
     if action == "wait":

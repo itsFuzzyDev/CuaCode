@@ -1,13 +1,18 @@
 Tools dir, builds all tools automatically, attches into provider. _parser folder handles turning each tool schmea into required schema for the AI providers
 
 tools:
-- [x] screenshot (grid_size)
-- [x] mouse_move (x, y) 
-- [x] click (x, y, button)
-- [x] type_text (text)
-- [x] key (key combo, e.g. "cmd+c")
-- [x] scroll (x, y, dx, dy)
-- [x] wait (seconds)
+- macOS, where an app is used behind the person's windows (`_mac.py`, `native/mac`):
+  - [x] look (app, zoom) - a picture of one window and a numbered list of what is in it
+  - [x] show (app, marks) - circles, arrows, lines and notes drawn over a window for the person, and a wait for their click
+  - [x] act (app, steps) - clicks, typing, keys, menus, scrolling, dragging and waiting, several in one call, and a fresh look after
+- Windows and Linux, where it uses the pointer:
+  - [x] screenshot (grid_size)
+  - [x] mouse_move (x, y)
+  - [x] click (x, y, button)
+  - [x] type_text (text)
+  - [x] key (key combo, e.g. "ctrl+c")
+  - [x] scroll (x, y, dx, dy)
+  - [x] wait (seconds)
 - [x] app_open (app_name)
 - [x] app_list - includes closed and opened apps.
 - [x] file (action: read/write/edit/glob/grep/ls/mkdir/move/delete/undo) - edits are all-or-nothing and return a diff, writes are atomic, and a file must be read before it can be overwritten or edited
@@ -24,6 +29,9 @@ schema() in main.py; the loader calls them instead of reading Description.md's
 body and InputSchema.json. That is how agent and workflow offer the model an
 enum of what is actually installed on this machine. Tools that define neither
 load exactly as before.
+
+`platforms: [darwin]` in Description.md keeps a tool to some systems. The names are
+Python's: darwin, windows, linux.
 
 A tool may also define preview(args, ctx) in main.py. The round loop calls it
 just before asking the user to allow the call, and sends what it returns --

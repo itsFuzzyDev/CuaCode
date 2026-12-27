@@ -7,7 +7,9 @@ arriving with no command on it at all.
 import json
 import os
 import sys
+import queue
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -48,6 +50,69 @@ def test_clean_is_one_head_line():
     assert long.endswith("\u2026") and len(long) <= stepname.MAX_NAME
 
 
+class Namer:
+    """The small model, answering when it is told to."""
+
+    def __enter__(self):
+        from handler.agent import subagent
+        self.asked, self.sent, self.answers = [], [], queue.Queue()
+        self.was = subagent.run, stepname.config.steps_helper
+        subagent.run = lambda spec, prompt: self.asked.append(prompt) or {"output": {"name": self.answers.get(timeout=5)}}
+        stepname.config.steps_helper = lambda cfg=None: ("small", "one")
+        return self
+
+    def __exit__(self, *_):
+        from handler.agent import subagent
+        subagent.run, stepname.config.steps_helper = self.was
+
+    def send(self, kind, data): self.sent.append(data["token"])
+
+    def answer(self, name):
+        n = len(self.sent)
+        self.answers.put(name)
+        until(lambda: len(self.sent) > n)
+
+
+def until(true):
+    end = time.monotonic() + 5
+    while not true():
+        assert time.monotonic() < end, "nothing happened"
+        time.sleep(0.005)
+
+
+def test_a_long_thought_is_named_as_it_goes():
+    with Namer() as small:
+        live = stepname.Live(small.send, "fix it")
+        live.feed("a " * 1000, now=0)
+        assert not small.asked, "named before it had gone on for any time"
+        live.feed("b ", now=5)
+        until(lambda: small.asked)
+        assert "still thinking" in small.asked[0]
+        live.feed("c " * 2000, now=20)
+        small.answer("Reading the queue")
+        until(lambda: not stepname._busy)
+        assert len(small.asked) == 1, "asked again while the namer was busy"
+        live.feed("d ", now=20.1)
+        until(lambda: len(small.asked) == 2)
+        assert "called this so far:\nReading the queue" in small.asked[1]
+        # It ends while that is on its way, and its own name waits for it.
+        whole, kept = "a " * 1000 + "b " + "c " * 2000 + "d ", []
+        assert stepname.maybe_name(small.send, whole, [], "fix it", keep=kept.append, called=live.over())
+        assert not stepname.maybe_name(small.send, "a short thought about something", [], "fix it")
+        small.answer("Weighing two locks")
+        small.answer("Choosing a lock")
+        until(lambda: not stepname._busy)
+        assert small.sent == ["Reading the queue", "Weighing two locks", "Choosing a lock"]
+        assert kept == ["Choosing a lock"] and live.called == ""
+
+
+def test_a_short_thought_costs_one_name():
+    with Namer() as small:
+        live = stepname.Live(small.send)
+        for n in range(20): live.feed("a few words ", now=n)
+        assert not small.asked
+
+
 def test_the_todo_note_is_a_short_single_line():
     from handler.agent.main import _todo_note
     d = tempfile.mkdtemp()
@@ -61,7 +126,7 @@ def test_the_todo_note_is_a_short_single_line():
         json.dump(list_, f)
     note = _todo_note({"session_dir": d})
     head, block = note.split("\n\n", 1)
-    assert head == "todo: 1/3 done, 2 open, in progress: Improve the namer's input (arg choice\u2026", head
+    assert head == "To-do list: 1 of 3 done, in progress: Improve the namer's input (arg choice\u2026", head
     assert len(head) <= 80, "the head is a row, not a paragraph"
     assert "<todo_status>" in block and "</todo_status>" in block
 

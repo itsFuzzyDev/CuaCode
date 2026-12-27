@@ -1,0 +1,10 @@
+{
+  "properties": {
+    "app": {"type": "string", "description": "the app's name, as app_list has it. Leave out to see the whole screen"},
+    "window": {"type": "string", "description": "words from the title, when the app has several windows"},
+    "zoom": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "[x, y, width, height] of the part to see larger"},
+    "read": {"type": "boolean", "description": "true to also read the words off the picture and number them. Done by itself when an app says little about its window"},
+    "picture": {"type": "boolean", "default": true, "description": "false for the list alone, which is quicker"}
+  },
+  "required": []
+}

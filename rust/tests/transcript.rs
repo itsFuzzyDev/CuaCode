@@ -116,7 +116,7 @@ fn the_runtime_blocks_a_user_turn_carries_are_collapsed() {
     assert!(!notices.is_empty(), "a real session has runtime notices");
     let mut collapsed = 0;
     for row in notices {
-        let Row::Notice { head, hidden } = row else { continue };
+        let Row::Notice { head, hidden, .. } = row else { continue };
         assert!(!head.contains('\n'), "a notice head is one line: {head:?}");
         assert!(head.len() < 200, "a notice head is a label, not a block: {head:?}");
         if *hidden > 0 {

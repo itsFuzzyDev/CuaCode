@@ -74,7 +74,7 @@ def check(value, schema: dict, path: str = "", defaults: bool = False) -> tuple:
         return value, [f"{_label(path)}: expected {t}, got {_typename(value)}"]
     enum = schema.get("enum")
     if enum is not None and value not in enum:
-        return value, [f"{_label(path)}: must be one of {enum}, got {value!r}"]
+        return value, [f"{_label(path)}: must be one of {', '.join(map(str, enum))}, not {str(value)[:40]!r}"]
 
     props = schema.get("properties")
     if isinstance(value, dict) and (props is not None or t == "object"):
@@ -88,6 +88,16 @@ def check(value, schema: dict, path: str = "", defaults: bool = False) -> tuple:
         for k in schema.get("required") or []:
             if k not in value:
                 errors.append(f"missing required field '{f'{path}.{k}' if path else k}'")
+        # A field required only for some values of a sibling, for the tools whose one
+        # object covers several actions: file's `edits` is required by `edit` and means
+        # nothing on `read`. `required` cannot say that, since every call has to meet it,
+        # and the provider is never sent this key anyway (ToProvider._base keeps two).
+        for field, rules in (schema.get("requiredIf") or {}).items():
+            value_of = value.get(field)
+            if not isinstance(value_of, str): continue
+            for k in (rules or {}).get(value_of) or []:
+                if k not in value:
+                    errors.append(f"missing required field '{f'{path}.{k}' if path else k}'")
         return out, errors
 
     items = schema.get("items")
@@ -114,3 +124,12 @@ def errors_of(value, schema: dict, path: str = "") -> list:
 def validate(value, schema: dict) -> list:
     """Errors only, for callers that do not want the cleaned value."""
     return check(value, schema)[1]
+
+if __name__ == "__main__":
+    # One runnable check: `requiredIf` bites on the action that names it and no other.
+    schema = {"properties": {"action": {"type": "string"}}, "required": ["action"],
+              "requiredIf": {"action": {"edit": ["edits"]}}}
+    assert check({"action": "read"}, schema)[1] == []
+    assert check({"action": "edit"}, schema)[1] == ["missing required field 'edits'"]
+    assert check({"action": "edit", "edits": []}, schema)[1] == []
+    print("validate ok")

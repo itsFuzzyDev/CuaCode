@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""What the worker does around a compaction: the one asked for by hand, stopping it, and
+what a turn records when one happens inside it.
+
+The loop's own half is in test_compact.py. This is the real Worker over a session on a
+temp disk, with the model calls stood in for.
+
+    python3 tests/test_compact_worker.py
+"""
+import os
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ["CUACODE_HOME"] = tempfile.mkdtemp(prefix="compact-worker-")
+
+from handler import protocol, worker
+from handler.agent import compact
+from handler.agent import main as loop
+from handler.session import store
+
+
+def summarize(records, ctx=None): return {"long": "l", "short": "s", "topic": "t", "use_when": "w"}
+def note(previous, asked, records, ctx=None, who=None): return {"state": "THE NOTE"}
+
+
+SENT = []
+
+
+def a_worker(rounds=60):
+    ipc = protocol.IPC()
+    ipc.send = lambda kind, data=None, id_=None: SENT.append((kind, data or {}))
+    w = worker.Worker(ipc)
+    w.sess.add_user("build the page")
+    for _ in range(rounds):
+        w.sess.add_assistant("", "work " * 400, [{"function": {"name": "shell", "arguments": {}}}])
+        w.sess.add_tool("shell", {"result": "ok"})
+    w.sess.commit()
+    w.messages = w.sess.messages()
+    SENT.clear()
+    compact.summarize, compact.note = summarize, note
+    return w
+
+
+def test_one_asked_for_by_hand():
+    w = a_worker()
+    before = len(w.messages)
+    assert w.fold_now() == "", "it is said on the notice, once"
+    stages = [d for kind, d in SENT if d.get("state") == "compacting"]
+    assert [stages[0]["stage"], stages[1]["stage"], stages[-1]["stage"]] == ["start", "step", "done"], stages
+    assert stages[-1]["step"] == stages[-1]["steps"] > 0, "a done that did it says so"
+    told = [d for _, d in SENT if d.get("compacted")]
+    assert len(told) == 1 and told[0]["compacted"]["note"] == "THE NOTE" and told[0]["compacted"]["said"] == 1, told
+    # What the context went from and to, in the chat and on the record it reopens from. The
+    # prompt and the tools are still sent, so what is left is more than its messages.
+    did = told[0]["compacted"]
+    assert did["used"] > did["now"] > compact.tokens(w.messages), did
+    kept = store.read_jsonl(w.sess.dir / "messages.jsonl")[0]["shown"]
+    assert (kept["used"], kept["now"]) == (did["used"], did["now"])
+    assert len(w.messages) < before and "THE NOTE" in str(w.messages[0]["content"])
+    assert store.read_jsonl(w.sess.dir / "messages.jsonl")[0]["t"] == "compact"
+
+
+def test_the_times_after_the_first_have_a_limit_of_their_own():
+    w = a_worker()
+    asked, real = [], compact.trigger
+
+    class Asked(Exception): pass
+
+    def trigger(settings, cfg=None, again=False):
+        asked.append(again)
+        raise Asked
+
+    def round_():
+        try: list(loop.generate(ctx=w.ctx, messages=w.messages, settings=w.settings))
+        except Asked: pass
+    compact.trigger = trigger
+    try:
+        round_(); w.fold_now(); round_()
+    finally: compact.trigger = real
+    assert asked == [False, True], asked
+
+
+def test_a_note_that_fails_changes_nothing():
+    w = a_worker()
+    disk, compact.note = (w.sess.dir / "messages.jsonl").read_text(), lambda *a, **k: {"error": "no provider"}
+    try: said = w.fold_now()
+    except worker.Refused as e: said = str(e)
+    assert "was not compacted" in said and "no provider" in said, said
+    assert (w.sess.dir / "messages.jsonl").read_text() == disk and not (w.sess.dir / "sections.json").exists()
+    assert SENT[-1][1]["stage"] == "done" and SENT[-1][1]["step"] == 0, SENT[-1]
+
+
+def test_escape_stops_it():
+    w = a_worker()
+    disk = (w.sess.dir / "messages.jsonl").read_text()
+
+    def slow(*a, ctx=None, **k):
+        while not ctx["cancelled"](): time.sleep(0.01)
+        return {"error": "cancelled"}
+    compact.summarize = compact.note = slow
+    threading.Timer(0.1, w.ipc._cancel.set).start()
+    began = time.monotonic()
+    assert w.fold_now().startswith("Stopped"), "it did not say that it stopped"
+    assert time.monotonic() - began < 3
+    assert (w.sess.dir / "messages.jsonl").read_text() == disk
+
+
+def turn(w, chunks, **kw):
+    """One turn of the worker, over what the loop would have yielded."""
+    real, worker.generate = worker.generate, lambda **k: chunks(k["messages"], k["ctx"])
+    try: return list(w.turn("go on", **kw))
+    finally: worker.generate = real
+
+
+def test_what_the_screen_is_told_is_not_recorded_as_said():
+    w = a_worker(2)
+
+    def chunks(messages, ctx):
+        yield {"type": "round"}
+        yield {"type": "notice", "local": True, "text": "Compacted the chat", "compacted": {"freed": 1}}
+        yield {"type": "done", "messages": messages}
+    out = turn(w, chunks)
+    assert any(d.get("compacted") == {"freed": 1} for _, d in out), out
+    assert not any("Compacted" in (r.get("text") or "") for r in w.sess.records())
+
+
+def test_what_is_typed_into_a_peers_turn_is_kept():
+    w = a_worker(2)
+
+    def chunks(messages, ctx):
+        yield {"type": "round"}
+        yield {"type": "notice", "text": "<user_message>\nnot blue\n</user_message>", "show": "",
+               "said": [{"text": "not blue", "images": []}], "from_user": True}
+        yield {"type": "done", "messages": messages}
+    turn(w, chunks, peer_tag={"from": "x", "name": "other", "text": "hello", "body": "hello"})
+    assert "not blue" in compact.said(w.sess.records()), w.sess.records()[-4:]
+
+
+def test_an_error_after_one_takes_back_only_its_round():
+    w = a_worker()
+
+    def chunks(messages, ctx):
+        yield {"type": "round"}
+        used = compact.tokens(messages)
+        yield from loop.compacting(messages, used, used // 2, ctx=ctx)
+        messages.append({"role": "assistant", "content": "HALF", "tool_calls": [{"id": "c"}]})
+        yield {"type": "assistant", "content": "HALF", "tool_calls": [{"function": {"name": "shell", "arguments": {}}}]}
+        raise RuntimeError("the tool blew up")
+    turn(w, chunks)
+    assert "THE NOTE" in str(w.messages[0]["content"]), "the compaction itself stands"
+    assert "HALF" not in str(w.messages), "a call nothing answered is still in the history"
+    assert "HALF" not in (w.sess.dir / "messages.jsonl").read_text()
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)

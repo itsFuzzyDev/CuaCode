@@ -13,11 +13,14 @@ module-level names (`SETTINGS`, `sess`, `messages`, `ctx`, `LAST_TURN`,
 conversation a function was talking about therefore depended on which branch had
 run last, and nothing said so.
 """
-import os, time
+import os, re, sys, threading, time
+from functools import partial
 
-from handler import config, context, environment, faults, gate, peers, usage, version
+from urllib.parse import urlsplit
+
+from handler import cachelife, compaction, computer, config, context, environment, faults, gate, peers, usage, version
 from handler.agent import compact, inline, stepname
-from handler.agent.main import generate, _compact_now
+from handler.agent.main import compacting, failure, generate
 from tools.loader import registry
 from handler.agent import providers
 from handler.session import store
@@ -63,25 +66,26 @@ def terminal_ctx(data) -> Ctx:
     return Ctx(info)
 
 
-def _size(text: str) -> float:
-    """`400k`, `250000`, `40%` -> a number. 0 when it is none of those.
+def _tilde(path: str) -> str:
+    """A path the way a person writes it, from home when it is under it."""
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
 
-    A share comes back under 1 and a count comes back over it, which is the one
-    distinction the caller needs: one field means both, and which it means comes
-    off its size rather than from a second spelling of it.
-    """
-    s = (text or "").strip().lower().replace("_", "").replace(",", "")
-    try:
-        if s.endswith("%"):
-            v = float(s[:-1]) / 100
-            return v if 0 < v < 1 else 0
-        mult = 1
-        if s.endswith("k"): mult, s = 1_000, s[:-1]
-        elif s.endswith("m"): mult, s = 1_000_000, s[:-1]
-        v = float(s) * mult
-        return v if v >= 1 else 0
-    except ValueError:
-        return 0
+
+def _first_words(text: str) -> str:
+    """The first sentence of what was said before a call, when it is short enough to read in passing."""
+    line = next((l.strip(" #*-`>") for l in (text or "").splitlines() if l.strip(" #*-`>")), "")
+    line = re.split(r"(?<=[.!?:])\s", line)[0].rstrip(".:")
+    return line if len(line) <= 60 else ""
+
+
+# The side jobs, as a sentence names them.
+SIDE_JOBS = {"vision": "images", "steps": "step names", "compactor": "chat summaries",
+             "permission": "auto approvals"}
+
+
+class Refused(ValueError):
+    """A /command that did nothing, with the whole sentence that says why."""
 
 
 class Worker:
@@ -89,6 +93,7 @@ class Worker:
 
     def __init__(self, ipc, detached: bool = False):
         self.ipc = ipc
+        ipc.sees = lambda: config.can_see(self.settings["provider"])
         # `main.py --detached` is a worker **hosted** on a machine by something that
         # outlives any frontend (tmux, through `Host::hosted`). Nothing is attached to
         # it by definition - that is what detach means - so it may never stop to ask a
@@ -97,20 +102,17 @@ class Worker:
         # is not there.
         self.detached = detached
         self.ctx = terminal_ctx(ipc.terminal_info)
-        self.settings = config.settings()
+        # Set by `permission.mode` without a scope, for every chat this process opens.
+        self.standing_mode = ""
         # A session exists from boot: its folder is born with the first record and an
-        # unused one is dropped on exit. Effort starts at the account default.
-        self.sess = Session.create(provider=self.settings["provider"],
-                                   model=self.settings.get("model", ""),
-                                   effort_level=config.default_effort())
+        # unused one is dropped on exit.
+        self.sess = Session.create()
+        self.settle()
         self.messages = self.sess.messages()
         # Set at boot and on every swap: /compact runs at the prompt with no turn in
         # flight, and a fold that could only find the session mid-turn would answer
         # "nothing to fold" to the one command that exists to fold on demand.
         self.ctx["session"] = self.sess
-        # ask | auto | bypass | off, for calls a tool declares need asking; a frontend
-        # re-declares it once it is up.
-        self.mode = "off" if detached else config.permission_mode()
         # The last round's cost, read by /context: one round, not a running total.
         self.last_turn = {}
         # Set when a turn is cancelled, spent on the next one. It has to travel between
@@ -129,21 +131,109 @@ class Worker:
         # The ready line carries the session id, so a frontend can tie its live row to
         # the record committed later, plus the mode and settings for the header.
         ipc.send("status", {"state": "ready", "session_id": self.sess.id,
-                            "mode": self.mode, **self.settings_fields()})
+                            **self.settings_fields()})
+
+    # ---- what this chat runs on ----
+
+    def settle(self) -> bool:
+        """Apply this chat's own settings, and the config file's for the rest.
+
+        Runs at boot, on every swap, after every choice and before every turn. Returns whether
+        anything changed. The caller rebuilds `messages`."""
+        config.follow(self.sess.own)
+        before = (getattr(self, "settings", None), self.sess.effort, getattr(self, "mode", ""))
+        self.settings = config.settings()
+        self.sess.runs_on(self.settings["provider"], self.settings.get("model", ""), config.default_effort())
+        # ask | auto | bypass | off, for calls a tool declares need asking. A detached worker
+        # keeps `off`: a gate there would wait for a person who is not attached.
+        self.mode = ("off" if self.detached else
+                     self.sess.own.get("mode") or self.standing_mode or config.permission_mode())
+        return before != (self.settings, self.sess.effort, self.mode)
+
+    def _keep(self, here: bool, **choice) -> str:
+        """Save a choice on this chat, or remove the chat's own so that it follows the file.
+        Returns how the notice says which."""
+        own = {k: v for k, v in self.sess.own.items() if k not in choice}
+        self.sess.set_own({**own, **choice} if here else own)
+        self.settle()
+        # A model swap can turn vision off, and a history holding screenshots fails every
+        # request after. Records keep the blobs.
+        self.messages = self.sess.messages()
+        return "for this chat only" if here else "for all chats"
+
+    def choose_provider(self, name: str, here: bool = False) -> str:
+        if here:
+            providers.get(name)          # raises on unknown
+            model = config.entry(name, config.load()).get("model") or ""
+        else:
+            config.use(name)
+            model = ""
+        where = self._keep(here, provider=name, model=model)
+        return f"Provider set to {name} {where}, using {self.model_name()}"
+
+    def choose_model(self, model: str, here: bool = False, provider: str = "") -> str:
+        provider = provider or self.settings["provider"]
+        if here: providers.get(provider)
+        else:
+            config.update(provider, model=model)
+            # This chat can be on another provider than the rest. The model needs that provider.
+            if config.load().get("active") != provider: config.use(provider)
+        return f"Model set to {model} {self._keep(here, provider=provider, model=model)}"
+
+    def choose_effort(self, level: str, here: bool = False) -> str:
+        # Refused rather than approximated: every other rung lands on the nearest thing the
+        # model has, but "off" has to mean off.
+        if reason := config.effort_block(level): raise Refused(reason)
+        if here: config.check_effort(level)
+        else: config.set_default_effort(level)
+        return f"Effort set to {level or 'automatic'} {self._keep(here, effort=level)}"
+
+    def choose_mode(self, mode: str, here: bool = False) -> str:
+        if self.detached: raise Refused("Permissions stay off on this computer, because nobody is there to answer.")
+        if mode not in config.MODES:
+            raise Refused(f"There is no permission mode called {mode}. Choose ask, auto, bypass or off.")
+        if not here: config.set_permission_mode(mode)
+        self.standing_mode = ""
+        return f"Permissions set to {mode} {self._keep(here, mode=mode)}"
+
+    def choose_helper(self, roles: list, name: str, model: str = "", here: bool = False) -> str:
+        """Give side jobs to a model. All of them are checked before any is given."""
+        who = [(role, *config.helper(role, name, model)) for role in roles]
+        mine = dict(self.sess.own.get("helpers") or {})
+        for role, provider, model in who:
+            mine.pop(role, None)
+            if here: mine[role] = {"provider": provider, "model": model}
+            else: config.set_helper(role, provider, model)
+        own = {k: v for k, v in self.sess.own.items() if k != "helpers"}
+        self.sess.set_own({**own, "helpers": mine} if mine else own)
+        self.settle()
+        jobs = " and ".join(filter(None, [", ".join(SIDE_JOBS[r] for r in roles[:-1]), SIDE_JOBS[roles[-1]]]))
+        said = f"set to {model or name if name else 'automatic'}"
+        return f"{jobs[0].upper()}{jobs[1:]} {said} {'for this chat only' if here else 'for all chats'}"
+
+    def model_name(self) -> str:
+        return self.settings.get("model") or config.model_for(self.settings["provider"]) or "no model"
 
     # ---- what the header says ----
 
     def settings_fields(self) -> dict:
-        """Who is answering, how hard it thinks, how much window it has. Read off the
-        session, not the config: a conversation reopened from disk answers with its own
-        provider and model.
-        """
+        """Who is answering, how hard it thinks, what it asks about, how much window it has,
+        and which of those are set for this chat only."""
         out = {"provider": self.sess.provider, "model": self.sess.meta.get("model", ""),
-               "effort": self.sess.effort}
+               "effort": self.sess.effort, "mode": self.mode, "own": self.own_names(),
+               **self.cache_fields()}
         # No window beats a window somebody invented.
         if window := config.context_window(self.sess.provider, self.sess.meta.get("model", "")):
             out["context_max"] = window
         return out
+
+    def own_names(self) -> list:
+        """The settings this chat has for itself. A model is saved with its provider, so the
+        provider counts only when the other chats use a different one."""
+        own = self.sess.own
+        shared = config.load().get("active") or "ollama"
+        return [k for k in ("provider", "model", "effort", "mode")
+                if k in own and not (k == "provider" and own[k] == shared)]
 
     def remember_turn(self, chunk: dict) -> dict:
         """What the round that just generated cost, remembered for /context."""
@@ -169,6 +259,23 @@ class Worker:
             out["context_left"] = max(window - used, 0)
         return out
 
+    def cache_now(self) -> dict:
+        """When the provider probably lets go of this chat's prompt. See cachelife."""
+        name, model = self.sess.provider, self.sess.meta.get("model", "")
+        p = providers.get(name)
+        base = getattr(p, "base_url", None) or f"https://api.{getattr(p, 'name', '')}.com"
+        return cachelife.standing(self.sess.records(), name, model, urlsplit(base).hostname or "")
+
+    def cache_fields(self) -> dict:
+        """The same for the frontend, as times so that it can count by itself. 0 is that there is
+        nothing to say."""
+        try:
+            now = self.cache_now()
+            return {"cache_ends": now.get("ends", 0), "replied": now.get("replied", 0)}
+        except Exception as e:
+            faults.note("working out how long the cache lasts", e, "the hint about it is left out")
+            return {"cache_ends": 0, "replied": 0}
+
     def announce_title(self, env=None):
         """Tell the frontend what this conversation is called, if that changed.
         Replied to when there is an envelope to answer, sent unprompted when the
@@ -189,7 +296,20 @@ class Worker:
 
     # ---- who answers a permission ----
 
-    def ask_user(self, question: str, options: list, detail: str = "", n: int = 1, of: int = 1) -> dict:
+    @staticmethod
+    def _on_pill(text: str):
+        # Not imported for it: without an app in use there is no pill.
+        mac = sys.modules.get("tools._mac")
+        if text and mac: mac.status(text)
+
+    @staticmethod
+    def _on_screen() -> str:
+        """What the agent drew on the screen in the turns before and is still there."""
+        mac = sys.modules.get("tools._mac")
+        up = mac.drawings() if mac else ""
+        return "\n" + up if up else ""
+
+    def ask_user(self, question: str, options: list, detail: str = "", n: int = 1, of: int = 1, typed: bool = True) -> dict:
         """Put a question to the user and wait, without ending the turn.
 
         The same envelope a permission uses, with `question`, `options` and `detail`
@@ -206,6 +326,8 @@ class Worker:
                    "options": options, "n": n, "of": of,
                    "args": {"question": question, "options": options}}
         if detail: payload["detail"] = detail
+        # Only what is listed makes sense for some, and a box to type in is then one more thing to read.
+        if not typed: payload["typed"] = False
         # No timeout, deliberately, and the same as a permission asks. A question the
         # person walked away from is still a question when they come back: expiring it
         # would either fail the call under them or, worse, let the model decide what
@@ -215,10 +337,11 @@ class Worker:
         data = (reply.data or {}) if reply else {}
         # Three answer shapes, newest first: a pick, a typed answer, and the plain
         # allow/deny an unmigrated frontend sends back.
-        if data.get("choice"): return {"choice": str(data["choice"])}
-        if (data.get("answer") or "").strip(): return {"answer": str(data["answer"]).strip()}
+        if data.get("choice"): return {"choice": str(data["choice"]), **({"voice": True} if data.get("voice") else {})}
+        if (data.get("answer") or "").strip(): return {"answer": str(data["answer"]).strip(), **({"voice": True} if data.get("voice") else {})}
         if reply is None: return {"error": "no answer: cancelled, or the frontend never showed it"}
-        if data.get("allow") is False: return {"error": "declined"}
+        # Only a yes is a yes. An empty answer picked the first option once, whatever it was.
+        if data.get("allow") is not True: return {"error": "declined"}
         return {"choice": options[0]} if options else {"answer": "yes"}
 
     def ask_permission(self, tool, name: str, args: dict, preview: dict = None,
@@ -257,9 +380,9 @@ class Worker:
             # A tool that cannot answer the question is asked about. The other
             # direction is a gate that fails open exactly when the tool is confused
             # about what it is about to do.
-            why = f"the tool could not say ({e})"
+            why = f"this one could not be checked ({e})"
         if not why: return True
-        return self.ask_permission(tool, name, args, preview, note or f"bypass keeps these: {why}")
+        return self.ask_permission(tool, name, args, preview, note or f"Bypass mode still asks before anything that cannot be undone: {why}.")
 
     def gate(self):
         """Who a call that needs asking goes to, for the mode in force.
@@ -296,20 +419,20 @@ class Worker:
         started = bool(self.sess.records())
         if not arg:
             if started:
-                return f"cwd: {here} - this conversation has started, so it is fixed"
-            return f"cwd: {here}"
+                return f"Working in {_tilde(here)}. Start a new chat to work somewhere else."
+            return f"Working in {_tilde(here)}"
         # `~` first: it is the only spelling that does not depend on where the
         # process was launched, and a relative path is a path from the conversation's
         # own directory rather than from wherever the worker happened to start.
         want = os.path.abspath(os.path.join(here, os.path.expanduser(arg)))
         if not os.path.isdir(want):
-            return f"cwd: {arg} is not a directory on this machine"
+            return f"There is no folder {arg}"
         if started:
-            return (f"cwd: {here} - this conversation has started, so it is fixed; "
-                    "open a new session to work somewhere else")
+            return (f"This chat stays in {_tilde(here)}, where it started. "
+                    "Start a new chat to work somewhere else.")
         self.sess.set_cwd(want)
         self.ctx["cwd"] = want
-        return f"cwd: {want} - this conversation starts there"
+        return f"Now working in {_tilde(want)}"
 
     # ---- the inline /commands ----
 
@@ -325,45 +448,38 @@ class Worker:
         names = res.blocking or res.parallel
         notices = []
         for name, arg in names:
+            # With an argument it changed something, and without one it was a question.
+            tone = "good" if arg else "info"
             try: notice = self.run_inline(name, arg)
-            except ValueError as e: notice = f"{name}: {e}"
-            if notice: notices.append(notice)
+            except Refused as e: notice, tone = str(e), "warn"
+            except ValueError as e: notice, tone = f"/{name} did not work. {e}", "warn"
+            if notice: notices.append((notice, tone))
+        if res.blocking and res.text.strip():
+            # Said, because the rest of the line is a request nobody is answering.
+            notices.append(("Only the command ran. The rest of your message was not sent.", "warn"))
         return (None if res.blocking else res.text), notices
 
     def run_inline(self, name, arg) -> str:
         """Run one inline command, returning the notice line to show the user."""
+        arg, here = inline.scoped(arg)
         if name == "provider":
-            if not arg:
-                return f"provider: {self.settings['provider']} - {self.settings.get('model', 'no model')}"
-            self.settings = config.settings(config.use(arg))
-            self.sess.set_provider(self.settings["provider"])
-            self.messages = self.sess.messages()
-            return f"provider -> {self.settings['provider']} - {self.settings.get('model', 'no model')}"
+            if not arg: return f"The provider is {self.settings['provider']}, with {self.model_name()}"
+            return self.choose_provider(arg, here)
         if name == "model":
-            if not arg:
-                return f"model: {self.settings.get('model', 'no model')} on {self.settings['provider']}"
-            config.update(self.settings["provider"], model=arg)
-            self.settings = config.settings()
-            self.sess.set_model(arg)
-            # A model swap can turn vision off; rebuild history or the next request
-            # fails on the screenshots it still holds.
-            self.messages = self.sess.messages()
-            return f"model -> {arg}"
+            if not arg: return f"The model is {self.model_name()}, from {self.settings['provider']}"
+            return self.choose_model(arg, here)
         if name == "vision":
             if not arg:
-                return f"vision: {config.vision_helper()[0] or 'default - whichever can see'}"
-            config.set_vision_helper(arg)
-            return f"vision -> {arg}"
+                return f"Images go to {config.vision_helper()[0] or 'any provider that can see them'}"
+            return self.choose_helper(["vision"], arg, here=here)
         if name == "effort":
             if not arg:
-                return f"effort: {self.sess.effort}"
-            if reason := config.effort_block(arg):
-                return f"effort: {reason}"
-            self.sess.set_effort(arg)
-            config.set_default_effort(self.sess.effort)
-            return f"effort -> {self.sess.effort}"
+                return f"The effort is {self.sess.effort}"
+            return self.choose_effort(arg, here)
         if name == "cwd":
-            return self.set_cwd_here(arg)
+            said = self.set_cwd_here(arg)
+            if arg and not said.startswith("Now working"): raise Refused(said)
+            return said
         if name == "compact":
             # Three jobs, one word. With no argument it folds now; with a size it sets
             # the limit the conversation folds at; with a share it sets that instead,
@@ -374,91 +490,99 @@ class Worker:
             want = arg.strip().lower()
             if want in ("off", "never", "none"):
                 config.set_compact(0)
-                return "compact: off - the conversation will not fold on its own"
-            if want in ("auto", "default", "ratio"):
-                config.set_compact(None)
-                window = config.context_window(self.settings["provider"], self.settings.get("model", ""))
-                limit = compact.trigger({**self.settings, "effort": self.sess.effort})
-                if not limit:
-                    return "compact: automatic, but this model's window is unknown"
+                return "Automatic compaction is off. You can still run /compact yourself."
+            if want in ("auto", "default", "ratio"): n = None
+            else:
+                try: n = compaction.limit(arg)
+                except ValueError as e: raise Refused(str(e))
+            config.set_compact(n)
+            first, later = compact.trigger(self.settings), compact.trigger(self.settings, again=True)
+            if n is None:
+                if not first:
+                    return ("This model's context size is not known, so the chat is only compacted once it is too long "
+                            "for the model. To compact sooner, set a size such as /compact 400k.")
                 # Say the actual rule rather than "automatic": on this window it is a
                 # number, and a number is what someone can check against /context.
-                share = round(compact.ratio(window) * 100) if window else 0
-                return f"compact -> automatic: {share}% of the window ({limit:,} tokens here)"
-            n = _size(want)
-            if not n: return f"compact: {arg!r} is not a size (400k, 250000, 40%)"
-            config.set_compact(n)
-            limit = compact.trigger({**self.settings, "effort": self.sess.effort})
-            # A count is a count; a share is a share. Formatted from what was typed, so
-            # "400k" is not echoed back as "400,000.0".
-            said = f"over {int(n):,} tokens" if n > 1 else f"at {round(n * 100)}% of the window"
-            return f"compact -> {said} ({limit:,} tokens here)" if limit else f"compact -> {said}"
+                window = config.context_window(self.settings["provider"], self.settings.get("model", ""))
+                said = f"at {round(compact.ratio(window) * 100) if window else 0}% of the context"
+            else:
+                # A count is a count; a share is a share. Formatted from what was typed, so
+                # "400k" is not echoed back as "400,000.0".
+                said = f"at {usage.amount(n)} tokens" if n > 1 else f"at {round(n * 100)}% of the context"
+            # The model's own limit can be under the one asked for.
+            here = f", {usage.amount(first)} tokens with this model" if first and first != n else ""
+            # The times after the first can have a limit of their own, which this leaves alone.
+            then = "" if later == first else f". After the first time, at {usage.amount(later)} tokens" if later else ". Only the first time"
+            return f"Compacts automatically {said}{here}{then}"
         if name == "context":
             r = context.report(self.sess, self.settings, self.ctx, messages=self.messages,
                                last=self.last_turn)
-            left = f" ({r['free']} left of {r['window']})" if r.get("window") else ""
-            kind = "measured" if r.get("measured") else "estimated"
-            return f"context: {r['used']} tokens filling the window{left} \u00b7 {kind}"
+            # An estimate says so. A measured figure needs no word.
+            about = "" if r.get("calibrated") else "About "
+            if not r.get("window"): return f"{about}{usage.amount(r['used'])} tokens of context used"
+            return (f"{about}{usage.amount(r['used'])} of {usage.amount(r['window'])} tokens used, "
+                    f"{round(r['used'] * 100 / r['window'])}% of the context")
         if name == "usage":
             t = usage.rollup(0)
             tot = t.get("total") or {}
             # The cache share, when any round reported one: without it the input figure reads as
             # every prompt at full price, which is what made this command worth distrusting.
             cached = tot.get("cache") or 0
-            share = f" \u00b7 {round(cached * 100 / tot['in'])}% cached" if cached and tot.get("in") else ""
-            return (f"usage: {t.get('sessions', 0)} sessions \u00b7 {tot.get('rounds', 0)} rounds \u00b7 "
-                    f"{tot.get('in', 0)} in / {tot.get('out', 0)} out tokens{share}")
+            share = f" ({round(cached * 100 / tot['in'])}% from cache)" if cached and tot.get("in") else ""
+            n = t.get("sessions", 0)
+            return (f"{n:,} chat{'' if n == 1 else 's'} so far: {usage.amount(tot.get('in', 0))} tokens in{share}, "
+                    f"{usage.amount(tot.get('out', 0))} out")
         if name == "version":
             # The build the worker is running out of, which is not always the one a
             # frontend was built from: both read the same tree, and only one of them
             # is rebuilt when the other's source moves.
-            return f"version {version.stamp()} \u00b7 `cuacode doctor` compares it with origin"
+            return f"CuaCode {version.stamp()}. `cuacode doctor` checks for a newer one."
         return None
 
     def fold_now(self) -> str:
-        """Fold the conversation down this instant and say what it bought.
+        """Compact the conversation this instant and say what it bought.
 
-        A forced fold ignores the trigger: the point of typing `/compact` is to stop
-        waiting on a limit, possibly the one just moved. It goes through the same
-        `_compact_now` the round loop uses, so there is one implementation of a fold
-        and not a second one here that drifts from it -- which is what happened first
-        time, with this function quietly keeping its own copy of the arithmetic.
+        Asked for by hand, so it does not wait for the trigger. It is the round loop's own
+        compacting(), run with no round around it.
         """
-        # Treating the conversation as over the line: the target is half of what is in
-        # hand, so the fold aims below it and leaves room rather than landing on it.
+        # As if it were over the line, by enough to be worth it and not by so much that
+        # most of the recent end goes too.
         here = compact.tokens(self.messages)
-        if not here:
-            return "compact: nothing here worth folding yet"
-        # The one place the emit goes in for a fold with no round around it.
-        self.ctx["emit"] = self._fold_progress
+        nothing = "There is not enough to compact yet"
+        if not here: return nothing
+        # A run of its own as far as stopping goes, so that Esc reaches it.
+        self.ipc.begin_run()
+        work = compacting(self.messages, used=here, limit=max(here * 3 // 4, 1), ctx=self.ctx,
+                          stop=self.ipc.cancelled)
         try:
-            said = _compact_now(self.messages, used=here, limit=max(here // 2, 1), ctx=self.ctx)
+            while True:
+                # A status line is only drawn while the frontend thinks something is in
+                # flight, so this says that it is.
+                self.ipc.send("status", {**self.fold_fields(next(work)), "status": "running"})
+        except StopIteration as over:
+            if not over.value: return nothing
+            self.ipc.send("token", {"state": "notice", "token": over.value["text"],
+                                    "compacted": over.value["shown"]})
+            return ""
+        except compact.Unwritten as e:
+            if self.ipc.cancelled(): return "Stopped. The chat was not changed."
+            raise Refused(f"The chat was not compacted, because its summary could not be written. The error was: {e}")
         finally:
-            self.ctx.pop("emit", None)
-            # The line has to come down again whether or not the fold worked.
-            self.ipc.send("status", {"state": "compacting", "stage": "done"})
-        return said or "compact: nothing here worth folding yet"
+            self.ipc.end_run()
 
-    def _fold_progress(self, ev: dict):
-        """A fold's own events, for a fold that is not running inside a round.
-
-        `/compact` runs on the main loop with no generate() around it, so there is no
-        outbox to drain and nothing would reach the screen while a model call runs.
-        Sent straight out instead, and the state is set to "running" first: a status
-        line is only drawn while the frontend thinks a turn is in flight, so without
-        that the fold would be happening invisibly.
-        """
-        stage = ev.get("stage", "")
-        self.ipc.send("status", {"state": "compacting", "stage": stage,
-                                 "folded": ev.get("folded", 0), "freed": ev.get("freed", 0),
-                                 # A frontend that only reads `status` still knows a turn is
-                                 # in flight, so it keeps its status line up.
-                                 "status": "running" if stage == "start" else ""})
+    @staticmethod
+    def fold_fields(ev: dict) -> dict:
+        """A `compacting` chunk as the screen is sent it."""
+        return {"state": "compacting", "stage": ev.get("stage", ""), "folded": ev.get("folded", 0),
+                "freed": ev.get("freed", 0), "step": ev.get("done", 0), "steps": ev.get("of", 0),
+                # What was cached was the longer chat.
+                **({"cache_ends": 0, "replied": 0} if ev.get("stage") == "done" else {})}
 
     # ---- sessions ----
 
-    def new_session(self, effort: str = "") -> None:
-        """A fresh conversation, and everything that has to follow the swap."""
+    def new_session(self) -> None:
+        """A fresh conversation, and everything that has to follow the swap. It starts on the
+        config file, whatever the last one had for itself."""
         recall.forget(self.sess.id)
         instructions.forget(self.sess.id)
         # Nothing from the last conversation is read in this one. load_session gets
@@ -469,10 +593,9 @@ class Worker:
         # add_spend, and whatever it has billed so far has nowhere else to land.
         self.sess.commit()
         self.drop_empty()
-        self.sess = Session.create(provider=self.settings["provider"],
-                                   model=self.settings.get("model", ""),
-                                   effort_level=effort or self.sess.effort,
-                                   frontend=self.ctx.get("term_program") or "")
+        self.sess = Session.create(frontend=self.ctx.get("term_program") or "")
+        self.settle()
+        self.sess.meta["origin"] = self.sess.provider
         self.messages = self.sess.messages()
         self.ctx["session"] = self.sess
         naming.set_live(self.sess)
@@ -490,7 +613,9 @@ class Worker:
         # subagent is this session's, and this is its last door out.
         self.sess.commit()
         self.drop_empty()
-        self.sess, self.messages = loaded, loaded.messages()
+        self.sess = loaded
+        self.settle()
+        self.messages = self.sess.messages()
         self.ctx["session"] = self.sess
         naming.set_live(self.sess)
         # The pid follows the session: a peer has to stop believing a worker
@@ -518,7 +643,7 @@ class Worker:
                 "session": self.sess.id}
 
     def turn(self, text: str, peer_tag: dict = None, attached: list = None,
-             policy: dict = None):
+             policy: dict = None, voice=False):
         """Run one turn, yielding `(envelope type, payload)` for what it produced.
 
         Events rather than envelopes: this has no id to answer on, and a caller with
@@ -533,6 +658,7 @@ class Worker:
         cannot read that off a stream of text.
         """
         policy = policy or {}
+        began = store.now_iso()
         allow = policy.get("tools")
         try: max_rounds = int(policy.get("max_rounds") or 0)
         except (TypeError, ValueError): max_rounds = 0
@@ -552,21 +678,18 @@ class Worker:
             return self._result_of(stop, since)
         # Config is re-read every turn: the user edits it by hand, and a model changed
         # behind our back must not survive until restart.
-        before = (self.settings.get("vision", True), self.settings.get("model", ""))
-        self.settings = config.settings()
-        now = (self.settings.get("vision", True), self.settings.get("model", ""))
-        if now != before:
+        if self.settle():
             # The history was rendered for the old answer, so it is rebuilt before
             # anything is sent.
-            self.sess.set_model(now[1])
             self.messages = self.sess.messages()
+            yield "status", self.settings_fields()
         # A blocking inline command is the whole answer and stops the turn; a
         # read-only one is shown and the rest still goes. Neither reaches the model.
         text, notices = self.inline(text)
-        for notice in notices:
+        for notice, tone in notices:
             # No run state claimed: nothing is generating, so a frontend timing this
             # would be timing a loop that does not exist.
-            yield "token", {"state": "notice", "token": notice}
+            yield "token", {"state": "notice", "token": notice, "tone": tone}
         if text is None or not text.strip():
             # Nothing left to send, and nothing is generating or about to: that is the
             # whole answer. Run state goes in `status`, not `state` (what a payload
@@ -582,11 +705,11 @@ class Worker:
             known = set(registry())
             missing = [t for t in allow if t not in known]
             if missing:
-                said = f"unknown tool(s): {', '.join(missing)}"
+                said = f"Nothing was run, because these tools are not installed: {', '.join(missing)}"
                 # In `result.text` as well as in the event: a program reads the
                 # result, and an empty one beside a reason it never saw is the exact
                 # shape of a bug report that says "it returned nothing".
-                yield "token", {"state": "error", "status": "error", "token": said,
+                yield "token", {"state": "error", "status": "error", "token": said, "short": "Tools not installed",
                                 "result": {**outcome("error"), "text": said}}
                 return
         # A model that cannot see is told, not sent an image it will 400 on, and the
@@ -595,23 +718,27 @@ class Worker:
         if attached and not config.can_see(self.settings["provider"]):
             names = ", ".join(a.get("name") or "image" for a in attached)
             yield "token", {"state": "notice", "status": "running",
-                            "token": f"{len(attached)} image(s) not sent ({names}): "
-                                     f"{self.settings.get('model') or self.settings['provider']} cannot see images"}
+                            "tone": "warn",
+                            "token": f"{self.settings.get('model') or self.settings['provider']} cannot see images, so "
+                                     f"{len(attached)} {'image was' if len(attached) == 1 else 'images were'} not sent: {names}"}
             attached = []
         # Asked before the record is written, because "is this the opening message"
         # stops being answerable the moment it is one.
         opening = not any(r.get("t") == "user" for r in self.sess.records())
         # Built by the provider adapter, the same call replay makes: a user turn with
         # a picture on it is three different shapes.
-        turn = providers.get(self.sess.provider).user_message(text, [a["b64"] for a in attached])
+        turn = providers.get(self.sess.provider).user_message(store.spoken(text, voice), [a["b64"] for a in attached])
         # The names ride in the message itself rather than as a record: derived from
         # the attachments, so replay rebuilds the same line.
         providers.append_user_text(turn, providers.attachment_note(attached))
+        # Another agent's message says when it was sent.
+        clock = "" if peer_tag else environment.clock() + self._on_screen()
+        providers.append_user_text(turn, clock)
         self.messages.append(turn)
         # A peer's words are the peer's record and are not drawn as the person's line;
         # anything else here was typed by the person, so it is theirs.
         if not peer_tag:
-            self.sess.add_user(text, attached)
+            self.sess.add_user(text, attached, clock=clock, voice=voice)
         # Set inside add_user, said now: the loop does not come back around until the
         # turn ends, and the title would be for the wrong thing.
         self.announce_title()
@@ -629,36 +756,45 @@ class Worker:
                                  apps=[self.ctx.get("frontmost_app") or ""])
         except Exception as e:
             notes = []
+            faults.note("recall", e, "this turn carries no recalled memories")
             yield "token", {"state": "notice", "status": "running",
-                            "token": faults.note("recall", e, "this turn carries no recalled memories")}
+                            "tone": "warn",
+                            "token": "Memories could not be loaded for this reply. "
+                                     f"The error was: {e}"}
         # Project documentation: names and sizes only, at most twice in a conversation.
         try:
             docs = instructions.docs_block(text, sid=self.sess.id, path=self.ctx.get("cwd") or "",
                                            first=opening)
         except Exception as e:
             docs = ""
+            faults.note("the docs block", e, "the model is not being pointed at this repo's docs")
             yield "token", {"state": "notice", "status": "running",
-                            "token": faults.note("the docs block", e,
-                                                 "the model is not being pointed at this repo's docs")}
+                            "tone": "warn",
+                            "token": "This project's docs could not be listed for this reply. "
+                                     f"The error was: {e}"}
         # A message that opens with /<skill> loads that skill's instructions.
         try:
             skill_block = skills.invocation(text)
         except Exception as e:
             skill_block = ""
+            faults.note("the skill block", e, "the skill this message names did not load")
             yield "token", {"state": "notice", "status": "running",
-                            "token": faults.note("the skill block", e, "the skill this message names did not load")}
+                            "tone": "warn",
+                            "token": "The skills you named could not be loaded for this reply. "
+                                     f"The error was: {e}"}
         # A peer message that started this turn: recorded as a peer's words rather than
         # as the person's, and drawn with the buddy mark. One place for both paths,
         # because a wake turn takes the same door a typed message does.
         if peer_tag:
             self.sess.add_peer(peer_tag.get("from", ""), peer_tag.get("name", ""),
                                peer_tag.get("from_cwd", ""), peer_tag.get("text", ""))
-            shown = "peer message from %s\n%s" % (peer_tag.get("name", "?"), peer_tag.get("body", ""))
+            shown = "Message from %s\n%s" % (peer_tag.get("name", "?"), peer_tag.get("body", ""))
             yield "token", {"state": "peer", "token": shown, "status": "running"}
         # The block itself still rides beside the message for the model; on a peer turn
         # the peer state already said all of it, and drawing it twice is a row nobody
         # can read.
-        for extra in (self.pending_note, *notes, docs, skill_block):
+        named = "" if peer_tag else computer.mentioned(text)
+        for extra in (self.pending_note, *notes, docs, skill_block, named):
             if not extra: continue
             self.sess.add_recall(extra)
             providers.append_user_text(self.messages[-1], extra)
@@ -684,6 +820,16 @@ class Worker:
         # process's ipc and nothing else; passed through ctx because a tool handler
         # gets ctx and cannot import the worker it is running inside.
         self.ctx["ask_user"] = self.ask_user
+        # For a tool that asks something of its own: in bypass nobody wants to be asked.
+        self.ctx["permissions"] = self.mode
+        # For a call that waits for the person: something they say comes before that.
+        self.ctx["message_waits"] = getattr(self.ipc, "message_waits", None)
+        # Which window the agent has its hands in, for a frontend that shows it, and what the
+        # Stop on the desktop does. See `tools/_mac.py`.
+        self.ctx["screen_event"] = lambda fields: self.ipc.send("status", fields)
+        self.ctx["stop_turn"] = getattr(self.ipc, "stop", lambda: None)
+        # For what outlives the turn, such as a job in the background.
+        over = self.ctx["turn_over"] = threading.Event()
         # The session itself, so the round loop can fold the conversation it is about
         # to send. An object, not an import: generate() is also the subagent loop,
         # which runs for callers with no session at all.
@@ -734,9 +880,17 @@ class Worker:
                            # Who the calls that need asking go to, per mode.
                            ask=self.gate(),
                            auto=self.auto_decide if self.mode == "auto" else None)
+            def named(type_, data, *rest):
+                # The same few words that name a thought in the chat are on the pill, for
+                # somebody who is in another app.
+                self._on_pill(data.get("token") if data.get("state") == "step_name" else "")
+                return ipc.send(type_, data, *rest)
+            live = stepname.Live(named, text)
             for chunk in gen:
                 typ = chunk.get("type")
+                if typ == "thinking": live.feed(chunk.get("text") or "")
                 if typ == "round":
+                    live.over()
                     # Yielded before the request is made, so stopping here spends
                     # nothing. A budget is in rounds because that is what costs money,
                     # and a round that never opened is not one.
@@ -758,8 +912,11 @@ class Worker:
                     # A step just closed: its thought and the calls it made are the
                     # whole input a small model needs to name it, and the calls are
                     # about to run, which is the room the naming has.
-                    stepname.maybe_name(ipc.send, chunk.get("thinking", ""),
-                                        chunk.get("tool_calls") or [], text)
+                    self._on_pill(_first_words(chunk.get("content", "")))
+                    stepname.maybe_name(named, chunk.get("thinking", ""),
+                                        chunk.get("tool_calls") or [], text,
+                                        keep=partial(self.sess.name_step, chunk.get("thinking", "")),
+                                        called=live.over())
                 elif typ == "cancelled":
                     # No rewind: the loop closed the round off and every tool_call has
                     # an interrupted result, so messages is resumable.
@@ -777,8 +934,9 @@ class Worker:
                     self.sess.commit()
                     self.pending_note = chunk.get("note", "")
                     stopped = "error"
-                    yield "token", {"state": "error", "token": chunk.get("error", ""),
-                                    "status": "error", "kept": True,
+                    _, full = failure(chunk.get("error") or "The connection was lost")
+                    yield "token", {"state": "error", "short": "Reply cut off", "status": "error", "kept": True,
+                                    "token": f"{full}\nWhat had arrived was kept. Send another message to continue.",
                                     "msg_count": len(self.messages),
                                     "result": outcome("error")}
                 elif typ == "compacting":
@@ -786,8 +944,10 @@ class Worker:
                     # "thinking" for however long the summarizer takes, with nothing
                     # saying what the wait is for. Its own state, so the frontend can
                     # draw it quietly and differently.
-                    yield "status", {"state": "compacting", "stage": chunk.get("stage", ""),
-                                     "folded": chunk.get("folded", 0), "freed": chunk.get("freed", 0)}
+                    yield "status", self.fold_fields(chunk)
+                    # The history may be a new and shorter one, so an error later in this
+                    # round goes back to its end and not to a place in the old one.
+                    if chunk.get("stage") == "done": round_mark = len(self.messages)
                 elif typ == "retry":
                     # No "status" key, same as rate: a frontend must not be knocked off
                     # thinking or tooling by it.
@@ -855,21 +1015,25 @@ class Worker:
                 elif typ == "notice":
                     # Recorded by the peer branch above, or as the user's turn below --
                     # marked as a note, so reopening the conversation draws runtime text
-                    # as the notice it was and not as something the person typed.
-                    if not peer_from:
+                    # as the notice it was and not as something the person typed. A
+                    # `local` one is for the screen: the model was never told it. What a
+                    # person typed is theirs whoever's message started the turn.
+                    if not chunk.get("local") and (not peer_from or chunk.get("from_user")):
                         self.sess.add_user(chunk.get("text", ""), chunk.get("images") or None,
-                                           note=True)
+                                           note=True, said=chunk.get("said"), show=chunk.get("show"))
                     # Only the runtime half goes to the frontend: it drew the user's
                     # line when they typed it.
                     shown = chunk.get("show", chunk.get("text", ""))
                     if shown:
-                        yield "token", {"state": "notice", "token": shown, "status": "running"}
+                        yield "token", {"state": "notice", "token": shown, "status": "running",
+                                        **({"tone": chunk["tone"]} if chunk.get("tone") else {}),
+                                        **({"compacted": chunk["compacted"]} if chunk.get("compacted") else {})}
                 elif typ == "tool_output":
                     result = chunk.get("result", {})
                     name = chunk.get("name")
                     # Taken before the record is added: this is the index the call is
                     # filed under, and what tool.detail is asked for.
-                    idx = sum(1 for r in self.sess.records() if r.get("t") == "tool")
+                    idx = sum(1 for r in self.sess.history() if r.get("t") == "tool")
                     self.sess.add_tool(name, result)
                     # The row gets the tool's own brief; the body it leaves out is in
                     # the record and in `messages`, where the model reads it.
@@ -888,9 +1052,10 @@ class Worker:
             # Named: this is the row a person reads when a turn dies, and str(e)
             # alone is a sentence with no subject. The round was rewound, so the
             # note also says the conversation is intact.
-            yield "token", {"state": "error",
-                            "token": faults.note("the turn", e,
-                                                 "the round was rewound and the conversation is whole"),
+            faults.note("the turn", e, "the round was rewound and the conversation is whole")
+            short, full = failure(e)
+            yield "token", {"state": "error", "short": short,
+                            "token": f"{full}\nThe last step was not kept. Send another message to continue.",
                             "status": "error", "result": outcome("error")}
         finally:
             # Closed rather than dropped: a round budget stops in the middle of the
@@ -904,12 +1069,20 @@ class Worker:
                     # Its own guard so the cleanup below still runs; said, because a
                     # provider socket left open is a leak nobody would ever see.
                     faults.note("closing the turn's generator", e, "the run is still closed below")
-            # generate() puts its own outbox here; left behind, the next subagent asked
-            # to report progress would append into a list nobody reads again.
-            self.ctx.pop("emit", None)
             # Anything typed during the turn that the loop never reached goes back on
             # the inbox and is answered as an ordinary next message.
             ipc.end_run()
+            # The agent has let go of the computer, and the desktop says so. Not imported for
+            # it: a turn that used no app has nothing to let go of.
+            over.set()
+            mac = sys.modules.get("tools._mac")
+            if mac: mac.release()
+        # After everything the turn recorded, a rewound round included.
+        self.sess.add_end(stopped)
+        self.sess.commit()
+        cachelife.learn(self.sess.records(), began)
+        cachelife.prepare(lambda: ipc.send("status", {"state": "cache", **self.cache_fields()}))
+        yield "status", {"state": "cache", **self.cache_fields()}
         if stopped == "max_rounds":
             # Said as a done, with the reason: the rounds that ran are whole and the
             # conversation is resumable, so this is a ceiling reached, not a failure.

@@ -106,13 +106,13 @@ finally:
 notices = [str((p or {}).get("token", "")) for t, p in events if (p or {}).get("state") == "notice"]
 joined = " | ".join(notices)
 check("three failed blocks, three notices", len(notices) == 3, joined)
-for named, word in (("recall", "recall"), ("docs", "docs block"), ("skill", "skill block")):
+for named, word in (("recall", "Memories"), ("docs", "docs"), ("skill", "skills")):
     check(f"the {named} failure is named",
           any(word in n for n in notices), joined)
 check("each notice carries the error",
       all("the mailbox is a directory" in n for n in notices), joined)
 check("and says what the turn goes without",
-      any("carries no recalled" in n for n in notices), joined)
+      all("for this reply" in n for n in notices), joined)
 
 if FAILS:
     print(f"\n{len(FAILS)} check(s) failed: " + ", ".join(FAILS))

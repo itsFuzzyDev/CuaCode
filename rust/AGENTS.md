@@ -1,9 +1,11 @@
 # Working on the Rust half
 
-Three frontends over one worker, which is the Python process in the parent
-directory: `quik` draws one conversation in a terminal and is the one in daily use,
-of an orchestrator: bin `cuacode`, it reads the state root itself and drives one worker.
-All three are built on the shared half below.
+Four frontends over one worker, which is the Python process in the parent
+directory: `clovi` draws one conversation in a terminal and is the default, with its own rules in
+`clovi/AGENTS.md`, `quik` is the compact design for the same thing,
+`fastrs` is the one quik replaced, and `app` is the start of an orchestrator: bin
+`cuacode`, it reads the state root itself and drives one worker.
+All of them are built on the shared half below.
 
 The `app` crate is meant to be the app: projects and the sessions standing in
 each, the conversation, and a composer that sets provider, model, permissions and
@@ -69,6 +71,11 @@ file.
   `ssh` is handed the worker, and the one command that reads a file out of a box's
   own state root.
 - `src/session.rs` - the conversation's state, folded from events, plus sending.
+- `src/cache.rs` - when a long chat's prompt is likely no longer cached, as the screen says it.
+- `src/models.rs` - the list of models: the group each is in, what it can do, and the
+  effort chosen with one.
+- `src/setting.rs` - a provider, model, effort or permission mode chosen for one chat or for
+  all of them: the command it sends, and the words beside a value only this chat has.
 - `src/transcript.rs` - events folded into rows: the model a UI draws.
 - `src/code.rs` - a fenced line read as the tones a terminal draws code in: what
   the fence's language says a comment is, and what the line before it left open. Both
@@ -89,9 +96,20 @@ file.
   branch's upstream, which a fork can leave pointing at the fork. Its tiny
   `cuacode-doctor` binary keeps Windows from having to overwrite a running
   frontend. Prints and exits, before any window is made.
-- `quik/view.rs` - what a row looks like in cells, and `ink`, quik's only palette.
+- `src/steps.rs` - the rows as turns, with the work between two answers on one line, and
+  the one table of words for what a call is doing and has done.
+- `term/` - what the terminal frontends share and the shared half cannot hold, since it
+  draws nothing: `text` (wrapping, links, columns), `markdown`, `call` (a call's name,
+  its details, a permission's document), `ink` (the palette), `keys`, `ask`, `input`, and
+  `launch` (the flags, and `--frame`). A fix there lands in every terminal frontend.
+  `term/picture.rs` is every picture in a cell: how one is sent, the small ones with a
+  message, and the large one. It is off unless the terminal is one known to draw them.
+  `term/live.rs` is a picture that goes on changing, for the window the agent works in. A
+  thread reads it, and only while it is on the screen.
+- `quik/view.rs` - what a row looks like in cells.
 - `quik/keys.rs` - every global key as a named action, and `~/.cuacode/keys.json`.
 - `quik/main.rs`, `quik/menu.rs` - the window, the keys, and the `/`, `$`, `@` menus.
+- `clovi/` - listed in `clovi/AGENTS.md`.
 - `fastrs/view.rs` - what a row looks like on the page, in cells.
 - `fastrs/menu.rs` - the `/`, `$` and `@` menus: the rows, the filter, and
   what choosing one writes onto the message. The calls list behind ctrl-o is the

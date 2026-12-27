@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "app": {"type": "string", "description": "the app's name, as in the look before this. Leave out for a card with one note"},
+    "window": {"type": "string", "description": "words from the title, when the app has several windows"},
+    "marks": {
+      "type": "array",
+      "maxItems": 12,
+      "description": "what to draw",
+      "items": {
+        "type": "object",
+        "properties": {
+          "circle": {"description": "the number of an element, [x, y] or [x, y, width, height]"},
+          "arrow": {"type": "array", "items": {}, "minItems": 2, "maxItems": 2},
+          "line": {"type": "array", "items": {}, "minItems": 2},
+          "note": {"type": "string", "description": "a few plain words"},
+          "at": {"description": "where a note by itself goes: a number, or [x, y]"}
+        }
+      }
+    },
+    "in_turn": {"type": "boolean", "description": "true to show them one after another, each once the one before was clicked"},
+    "wait": {"type": "number", "description": "seconds to wait for the person's click, at most 120"},
+    "clear": {"type": "boolean", "description": "true to take away what was drawn before"}
+  },
+  "required": []
+}

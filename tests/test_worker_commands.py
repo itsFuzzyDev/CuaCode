@@ -96,7 +96,7 @@ class Worker:
             seen.append(e)
             d = e.get("data") or {}
             text = str(d.get("token") or "") + str(d.get("error") or "")
-            if d.get("state") == "notice" and contains in text.lower():
+            if d.get("state") == "notice" and contains.lower() in text.lower():
                 return text, seen
         return "", seen
 
@@ -139,28 +139,28 @@ try:
     (shop / "with space").mkdir()
 
     w.chat(f"/cwd {shop}")
-    said, _ = w.notice("starts there")
+    said, _ = w.notice("Now working in")
     check("an absolute path is an argument", str(shop) in said, said)
 
     w.chat("/cwd")
-    said, _ = w.notice("cwd:")
+    said, _ = w.notice("Working in")
     check("/cwd says where it stands", str(shop) in said, said)
 
     # A relative path is read against that directory, not against the worker's
     # own launch directory.
     w.chat("/cwd sub")
-    said, _ = w.notice("starts there")
+    said, _ = w.notice("Now working in")
     check("a relative path is read from the conversation's own directory",
           str(shop / "sub") in said, said)
 
     # `~` is a path, and quoting is how a path with a space in it is one word.
     w.chat('/cwd "' + str(shop / "with space") + '"')
-    said, _ = w.notice("starts there")
+    said, _ = w.notice("Now working in")
     check("a quoted path with a space is one argument", str(shop / "with space") in said, said)
 
     w.chat(f"/cwd {shop / 'nope'}")
-    said, _ = w.notice("not a directory")
-    check("a path that is not a directory says so", "not a directory" in said, said)
+    said, _ = w.notice("no folder")
+    check("a path that is not a directory says so", "nope" in said, said)
 
     # The `/cwd` menu's list: directories anywhere on this machine, and only
     # directories, because a file can never be an answer to "where does this
@@ -188,36 +188,50 @@ try:
     w.chat("hello")
 
     w.chat(f"/cwd {shop}")
-    said, _ = w.notice("fixed")
+    said, _ = w.notice("stays in")
     check("a started conversation cannot move, and says what to do instead",
-          "open a new session" in said, said)
+          "Start a new chat" in said, said)
     # Don't wait for a model reply; the command paths below are what is under test.
 
     # Every read-only and blocking inline command, through the real dispatcher.
     # The crash was here: /compress reached a NameError in fold_now.
     for cmd, expect in [
-        ("/context", "context"),
-        ("/usage", "usage"),
+        ("/context", "tokens"),
+        ("/usage", "so far"),
         # The command is /compact. /compress is the old spelling and still works;
         # both answer as "compact", which is what the notice says.
         ("/compact", "compact"),
-        ("/compact off", "compact"),
-        ("/compact auto", "compact"),
-        ("/compact 400k", "compact"),
-        ("/compact 40%", "compact"),
-        ("/compact banana", "compact"),
+        ("/compact off", "is off"),
+        ("/compact auto", "ompact"),
+        ("/compact 400k", "Compacts automatically at 400k"),
+        ("/compact 40%", "at 40%"),
+        ("/compact banana", "not a size"),
         # The alias has to keep working for anyone with it in their fingers.
         ("/compress", "compact"),
-        ("/compress 400k", "compact"),
+        ("/compress 400k", "Compacts automatically"),
         # Which build this worker is, off the same git the frontends stamp
         # themselves from: it answers from the tree, not from a manifest.
-        ("/version", "version"),
+        ("/version", "CuaCode "),
     ]:
         w.chat(cmd)
         said, _ = w.notice(expect)
         check(f"{cmd!r} answers without dying", w.alive(),
               "worker exited:\n" + "".join(w.err)[-2000:])
         check(f"{cmd!r} says something about {expect}", bool(said), said[:200])
+
+    # The settings for it, over the wire: the later limit is its own, and /compact says both.
+    w.send("cmd", {"action": "compact.set", "key": "again", "value": "475k"})
+    got = {r["key"]: r["value"] for r in w.wait("compaction").get("rows", [])}
+    check("compact.set answers with what is set now", got.get("again") == "475k", got)
+    w.chat("/compact 400k")
+    said, _ = w.notice("Compacts automatically")
+    check("/compact leaves the later limit and says it", "400k" in said and "475k" in said, said)
+
+    # A command with a request behind it says the request was not sent, rather
+    # than losing it without a word.
+    w.chat("/compact auto then fix the parser")
+    said, _ = w.notice("not sent")
+    check("text left over after a command is not dropped in silence", bool(said), said[:200])
 
     check("the worker is still alive at the end", w.alive(),
           "exited:\n" + "".join(w.err)[-2000:])

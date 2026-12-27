@@ -1,0 +1,12 @@
+{
+    "properties": {
+        "id": {"type": "integer",
+        "description": "Which section, as numbered in the index in the compacted block"},
+        "mode": {"type": "string", "enum": ["summary", "full"],
+        "description": "summary (default): topic, use_when, short and long. full: the original records behind the section, paginated."},
+        "from": {"type": "integer",
+        "description": "full: how many records of the section to skip. The page line says what to pass next."},
+        "limit": {"type": "integer",
+        "description": "full: records per page. Default and maximum 40."}},
+    "required": ["id"]
+}

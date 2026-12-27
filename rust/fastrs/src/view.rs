@@ -13,7 +13,7 @@
 use cuacode::code::Fence;
 use cuacode::code::Tone;
 use cuacode::session;
-use cuacode::transcript::{Row, describe_args, is_bulky};
+use cuacode::transcript::{Mood, Row, describe_args, is_bulky};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -527,7 +527,7 @@ pub fn pieces(
         match row {
             // The line you typed, on its own bar, and the runtime text that keeps
             // only the line saying what it is. Neither has a dot.
-            Row::User { text, images } => {
+            Row::User { text, images, .. } => {
                 out.push(plain(
                     "",
                     Style::new().bg(ink::bar()),
@@ -538,7 +538,7 @@ pub fn pieces(
                     out.push(plain(
                         "",
                         Style::new(),
-                        &format!("{} attached: {}", images.len(), images.join(", ")),
+                        &format!("{} attached: {}", images.len(), cuacode::attach::names(images).join(", ")),
                         Style::new().fg(ink::faint()),
                     ));
                 }
@@ -574,7 +574,7 @@ pub fn pieces(
                     });
                 }
             }
-            Row::Notice { head, hidden } => {
+            Row::Notice { head, hidden, mood } => {
                 let tail = if *hidden > 0 {
                     format!("   +{hidden} lines")
                 } else {
@@ -584,7 +584,11 @@ pub fn pieces(
                     "",
                     Style::new(),
                     &format!("\u{b7} {head}{tail}"),
-                    Style::new().fg(ink::quiet()),
+                    Style::new().fg(match mood {
+                        Mood::Good => ink::done(),
+                        Mood::Info => ink::dim(),
+                        Mood::Warn => ink::warn(),
+                    }),
                 ));
             }
             Row::Thinking { text, .. } => {
