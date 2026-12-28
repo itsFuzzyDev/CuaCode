@@ -927,6 +927,9 @@ impl App {
         if let Some(words) = sess.snap.compacting_words() {
             return Some(words.to_lowercase());
         }
+        if sess.snap.goal.checking {
+            return Some("checking the goal".to_string());
+        }
         if sess.snap.state == State::Tools
             && let Some(words) = in_flight(&self.log.rows)
         {
@@ -2893,6 +2896,10 @@ fn status_line(snap: &Snapshot, width: usize, ms: u128, step: Option<String>) ->
     // what everyone has, and it is a `/` row's value.
     if !snap.mode.is_empty() && snap.mode != "ask" {
         facts.push((4, vec![Span::styled(snap.mode.clone(), quiet)]));
+    }
+    // What the agent may not stop before, for as long as it is set.
+    if let Some(goal) = snap.goal_words() {
+        facts.push((2, vec![Span::styled(ellipsize(&goal, 40), quiet)]));
     }
     if snap.state.busy() {
         facts.push((1, vec![Span::styled("esc to stop", quiet)]));
@@ -5306,6 +5313,18 @@ mod tests {
         let kept = app.turn.as_ref().expect("a round that ran keeps its readout");
         assert_eq!(kept.tokens, Some(120));
         assert!(kept.ended.is_some());
+    }
+
+    #[test]
+    fn a_goal_is_on_the_status_row_for_as_long_as_it_is_set() {
+        let mut snap = Snapshot::default();
+        snap.model = "deepseek-v4.1-flash".into();
+        let row = |snap: &Snapshot, width: usize| status_line(snap, width, 0, None).to_string();
+        assert!(!row(&snap, 80).contains("Goal"));
+        snap.goal.text = "all tests\npass".into();
+        assert!(row(&snap, 80).contains("Goal: all tests pass"), "{}", row(&snap, 80));
+        // It gives way before the model does.
+        assert!(!row(&snap, 30).contains("Goal") && row(&snap, 30).contains("deepseek"));
     }
 
     /// The status row in each state, at the two widths that matter: the row needs a

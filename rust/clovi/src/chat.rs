@@ -720,10 +720,7 @@ impl Chat {
                 heads.push(given(head));
             }
             for runs in asked {
-                let at = self.lines.len();
-                self.one(rows[0], None, runs, width);
-                self.lines[at].line.spans[0] = Span::raw(" ".repeat(self.margin - 2));
-                self.lines[at].line.spans.insert(1, Span::styled("└ ", fg(theme::faint())));
+                self.wrapped(rows[0], self.margin, Some(("└", theme::faint())), &runs, width);
             }
         }
         if heads.is_empty() {
@@ -942,7 +939,7 @@ fn for_the_model(log: &Transcript, block: &Block) -> Option<usize> {
 }
 
 /// What the message asked for by its name, out of what went to the model beside it: the skills
-/// that were loaded, and computer use. One note can have several.
+/// that were loaded, computer use, and a goal, which says here too that it is not met yet. One note can have several.
 fn asked(told: &str) -> Vec<Vec<Run>> {
     let (mut out, mut head) = (Vec::new(), "");
     let gray = fg(theme::gray());
@@ -954,6 +951,8 @@ fn asked(told: &str) -> Vec<Vec<Run>> {
             out.push(vec![("Loaded the skill ".into(), gray), (name.to_string(), theme::skill(theme::page()))]);
         } else if line == "<computer_use>" && head == "Computer use mentioned" {
             out.push(icons::pointer().into_iter().chain([("Computer use".into(), fg(theme::computer())), (" mentioned".into(), gray)]).collect());
+        } else if line == "<goal>" && head.starts_with("Goal ") {
+            out.push(verb(head, theme::work(Kind::Think), gray));
         }
         head = line;
     }

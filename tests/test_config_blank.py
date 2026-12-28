@@ -53,8 +53,8 @@ def test_a_side_job_is_given_and_taken_back():
     json.dump({"active": "anthropic", "permission": "auto", "steps": "ollama",
                "providers": {"anthropic": {"model": "claude", "api_key": "k"}}}, open(config.path(), "w"))
     by = lambda: {h["role"]: (h["provider"], h["model"]) for h in config.helpers()}
-    assert by() == {"vision": ("", ""), "steps": ("ollama", ""), "compactor": ("", ""), "permission": ("", "")}
-    for role in ("steps", "compactor", "permission"):
+    assert by() == {"vision": ("", ""), "steps": ("ollama", ""), "compactor": ("", ""), "permission": ("", ""), "goal": ("", "")}
+    for role in ("steps", "compactor", "permission", "goal"):
         config.set_helper(role, "anthropic", "small")
         assert by()[role] == ("anthropic", "small"), role
     assert config.permission_mode() == "auto", "naming who decides changed the mode"

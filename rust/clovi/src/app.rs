@@ -1619,6 +1619,8 @@ impl App {
             return;
         }
         let from = anchor.unwrap_or(0);
+        // A goal is nothing without its words, so they are asked for first.
+        let run = run && !(kind == Kind::Commands && value == "goal" && self.snap().goal.text.is_empty());
         match kind {
             // Only when it is all there is: with a message under it, enter would take a
             // whole message for a command.

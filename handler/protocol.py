@@ -55,6 +55,14 @@ def _is_command(env: Envelope) -> bool:
     return bool(said.blocking or said.parallel)
 
 
+def _is_goal(env: Envelope) -> bool:
+    """Whether it is only a /goal, the one command that a running turn reads: with a goal set the
+    turn may not end for hours, and this is what ends it."""
+    from handler.agent import inline
+    said = inline.parse(str((env.data or {}).get("text") or ""))
+    return [name for name, _ in said.blocking + said.parallel] == ["goal"]
+
+
 def _said_from():
     """Which app somebody was in when they spoke, or True where that is not known."""
     if sys.platform != "darwin": return True
@@ -149,7 +157,7 @@ class IPC:
                     # `state` field would be folded into the snapshot and move a frontend.
                     # Sent before it can be drained, so `chat_read` never overtakes it.
                     with self._steer_lock:
-                        self.send("status", {"type": "chat_queued", "command": _is_command(env)}, id_=env.id)
+                        self.send("status", {"type": "chat_queued", "command": _is_command(env) and not _is_goal(env)}, id_=env.id)
                         self._steer.append(env)
                     continue
                 # Taken back by whoever typed it, which only works until it is read. No
@@ -228,9 +236,16 @@ class IPC:
 
         Handed to generate() as a callable so the loop asks at the one place a user message is legal for every provider,
         straight after a round's tool results. Messages, not strings: one with nothing but an attachment is still a message."""
+        return self._take(lambda e: not _is_command(e))
+
+    def take_goals(self) -> list[dict]:
+        """The same for each `/goal` typed meanwhile, which the worker acts on before the model reads it."""
+        return self._take(_is_goal)
+
+    def _take(self, wanted: Callable[[Envelope], bool]) -> list[dict]:
         with self._steer_lock:
-            got = [e for e in self._steer if not _is_command(e)]
-            self._steer = [e for e in self._steer if _is_command(e)]
+            got = [e for e in self._steer if wanted(e)]
+            self._steer = [e for e in self._steer if e not in got]
         out = []
         for e in got:
             d = e.data or {}

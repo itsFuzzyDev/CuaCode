@@ -308,7 +308,7 @@ def _dur(secs: float) -> str:
 
 # What a helper is called where a person reads it. The records keep the names on the left.
 HELPERS = {"step-namer": "step names", "namer": "chat names", "compactor": "chat summaries",
-           "decider": "auto approvals", "eyes": "images"}
+           "decider": "auto approvals", "goal-checker": "goal checks", "eyes": "images"}
 
 
 def _spent_rows(u: dict, largest: str) -> list:

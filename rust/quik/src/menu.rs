@@ -394,6 +394,7 @@ fn order(name: &str) -> (Section, usize) {
         ("effort", Section::Settings),
         ("permissions", Section::Settings),
         ("cwd", Section::Settings),
+        ("goal", Section::Actions),
         ("compact", Section::Actions),
         ("help", Section::Actions),
         ("context", Section::Info),

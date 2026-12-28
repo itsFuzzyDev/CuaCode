@@ -2,7 +2,7 @@ import os, re, socket, ssl, time
 from pathlib import Path
 from tools.loader import dispatch, registry, visible, wire_result
 from tools._parser.ToProvider import to_provider
-from handler.agent import compact, effort, images, interrupt, providers
+from handler.agent import compact, effort, goal, images, interrupt, providers
 from handler.session import store
 from handler import computer, faults, usage
 from handler.agent.background import JOBS
@@ -487,7 +487,8 @@ def _skill_note(typed: list[dict]) -> str:
             block = f"The skill named in this message could not be loaded. The error was: {e}"
         if block: blocks.append(block)
     # Said once, however many of them say it.
-    if named := next(filter(None, (computer.mentioned(m.get("text") or "") for m in typed)), ""): blocks.append(named)
+    for note in (computer.mentioned, goal.mentioned):
+        if named := next(filter(None, (note(m.get("text") or "") for m in typed)), ""): blocks.append(named)
     return "\n\n".join(blocks)
 
 def _closing_pairs(parsed: list, results: list, running=None) -> list:
@@ -519,7 +520,8 @@ def _rate(phase: str, think_chars: int, reply_chars: int,
 
 def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settings: dict = None,
              system="", cancelled=None, ask=None, auto=None, allow: list = None, extra: dict = None,
-             provider_obj=None, detach=None, steer=None, peer_sid=None, owns_chat=True):
+             provider_obj=None, detach=None, steer=None, peer_sid=None, owns_chat=True,
+             unfinished=None):
     """The agent loop for a whole turn, and the subagent loop. Yields typed chunks: round, thinking,
     content, tool_calls, model, usage, rate, assistant, tool_output, done, background, retry, cancelled,
     failed, notice, peer_waiting. mark is the round's rollback point; steer is asked once per round,
@@ -527,6 +529,8 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
     another agent is handed over as soon as a round ends rather than when the turn does.
     owns_chat is whether `messages` are those of the session in ctx. A subagent shares its
     parent's ctx and has a list of its own: compacting for it would rewrite the parent's chat.
+    unfinished is asked when the model has stopped calling tools: a generator that returns None to let
+    the turn end, or what is still missing, which starts another round. See goal.py.
     """
     from handler import config           # imported late: config imports providers
     settings = settings or {}
@@ -838,9 +842,17 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         messages.append(p.assistant_message(thinking, content, calls))
         yield {"type": "assistant", "thinking": thinking, "content": content, "tool_calls": calls}
 
+        missing = None
         if not calls:
-            yield {"type": "done", "messages": messages, "usage": dict(usage), **spent}
-            return
+            if unfinished:
+                missing = yield from unfinished(stop)
+                if stop():
+                    # Nothing was cut short but the question whether to go on.
+                    yield {"type": "cancelled", "messages": messages}
+                    return
+            if missing is None:
+                yield {"type": "done", "messages": messages, "usage": dict(usage), **spent}
+                return
 
         parsed = p.parse_calls(calls)
         since_todo = 0 if any(c.name == "todo" for c in parsed) else since_todo + 1
@@ -928,7 +940,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             if call is not parsed[-1]: time.sleep(0.15)
         # Handed over as a round, not per call: anthropic and gemini require every
         # result from one round batched into a single message.
-        messages.extend(p.result_messages(results))
+        if results: messages.extend(p.result_messages(results))
         # Runtime notes land after the results, the only place a user message is legal
         # for every provider, and both in one message: two in a row is a 400.
         stale = _todo_note(ctx) if since_todo >= TODO_STALE else ""
@@ -954,7 +966,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         mail = got_mail or (peers.drain(peer_sid) if peer_sid else [])
         if mail: peers.ack([r.get("id") for r in mail])
         told = _peer_note(mail) if mail else ""
-        runtime = "\n\n".join(n for n in (_finished_note(), stale) if n)
+        runtime = "\n\n".join(n for n in (missing, _finished_note(), stale) if n)
         note = "\n\n".join(n for n in (said, skill_blocks, told, runtime) if n)
         # Steered attachments ride the same message through the adapter, and are
         # dropped for a blind model: the names stay in the note, beating a 400.
@@ -974,7 +986,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                              **({"voice": m["voice"]} if m.get("voice") else {})}
                             for m in typed],
                    "show": "\n\n".join(n for n in (skill_blocks, runtime, told) if n),
-                   "from_user": bool(said),
+                   "from_user": bool(said), "goal": bool(missing),
                    # Named on the record for the same reason as in the note: a reopened
                    # conversation has to say a picture was sent here.
                    "images": [a for m in typed for a in (m.get("images") or [])] if steer_images else []}

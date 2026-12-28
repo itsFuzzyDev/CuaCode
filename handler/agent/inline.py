@@ -30,6 +30,7 @@ COMMANDS = (
     ("vision",   "Choose which provider reads images", True),
     ("effort",   "Set how hard it thinks: off, low, medium, high or max", True),
     ("cwd",      "Change the folder it works in", True),
+    ("goal",     "Keep working until something is true, such as: all tests pass", True),
     ("compact",  "Summarize older messages to free up context, or set when that happens", True),
     ("context",  "Show what is using the context", False),
     ("usage",    "Show the tokens your chats have used", False),
@@ -46,6 +47,9 @@ ALIASES = {"compress": "compact"}
 # below refuses -- so these read the argument as a path, quoted when it has a
 # space in it, and every other command keeps the word rule.
 PATHS = frozenset({"cwd"})
+
+# What ends a goal, in place of one: `/goal clear`.
+GOAL_OVER = frozenset({"clear", "stop", "off", "none", "reset", "cancel"})
 
 # Said after the argument, the choice is for this chat and no other: `/model x -s`.
 THIS_CHAT = "-s"
@@ -105,6 +109,9 @@ def parse(text: str) -> Result:
     slash is left alone. The residue, prose and any unknown `/word`, comes back
     as `text`, so a parallel command leaves its message intact for the model. `cwd`'s argument is a path and takes the
     characters a word refuses (`/cwd /home/me/work`).
+
+    `/goal` takes all that is left of the message. One that sets a goal is work for the model too,
+    so it is parallel and its words stay in the text. Asking for the goal or ending it is not.
     """
     blocking, parallel, out = [], [], []
     i, n = 0, len(text or "")
@@ -122,6 +129,14 @@ def parse(text: str) -> Result:
             if name in _ALL and (j >= n or text[j].isspace()):
                 k = j
                 arg = ""
+                if name == "goal":
+                    arg = text[k:].strip()
+                    if arg.lower() in GOAL_OVER: arg = "clear"
+                    if arg in ("", "clear"): blocking.append((name, arg))
+                    else:
+                        parallel.append((name, arg))
+                        out.append(text[i:])
+                    break
                 # Only blocking commands take an argument (/provider fr);
                 # context and usage read nothing, so anything after is prose.
                 if name in _BLOCKING:
@@ -180,4 +195,9 @@ if __name__ == "__main__":
         r = parse(typed)
         assert names(r) == [("cwd", want)], (typed, names(r))
         assert r.text == "", (typed, r.text)
+    r = parse("/goal every test passes,\nand /usage is prose -s")
+    assert r.blocking == [] and r.parallel == [("goal", "every test passes,\nand /usage is prose -s")], r
+    assert r.text == "/goal every test passes,\nand /usage is prose -s", r
+    assert [parse(t).blocking for t in ("/goal", "/goal  Stop ")] == [[("goal", "")], [("goal", "clear")]]
+    assert parse("/goal stop the server leaking").parallel and names(parse("my /goal is this")) == []
     print("inline parse ok")

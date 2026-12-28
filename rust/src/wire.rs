@@ -218,8 +218,25 @@ pub struct Payload {
     /// On the notice a compaction leaves: what it did, for a frontend to say its own way.
     #[serde(default)]
     pub compacted: Option<Compacted>,
+    /// The `/goal` of this chat, empty for one that has none.
+    #[serde(default)]
+    pub goal: Option<Goal>,
     #[serde(default)]
     pub result: Option<Value>,
+}
+
+/// What has to be true before the agent stops.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Goal {
+    /// Empty with no goal.
+    #[serde(default)]
+    pub text: String,
+    /// How often it was found not to be met.
+    #[serde(default)]
+    pub checks: i64,
+    /// Whether that is being found out now.
+    #[serde(default)]
+    pub checking: bool,
 }
 
 /// A name for an attachment. The payloads never come back on a replay: a

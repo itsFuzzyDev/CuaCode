@@ -63,7 +63,7 @@ There are four groups:
 - **the conversation** — `session.*`, `project.*`.
 - **settings** — `provider.*`, `model.list`, `vision.use`, and `helper.list` /
   `helper.use`: which model looks at images, names steps, summarizes
-  the old parts of a compacted chat and approves.
+  the old parts of a compacted chat, approves and checks a goal.
   `helper.use` takes `role`, `name` (the provider, blank for nobody) and `model`, or
   `roles` to give several jobs to one model.
   `compact.list` answers `compaction`: when a chat is compacted by itself, in every chat.
@@ -185,6 +185,9 @@ replayed `user` token has it too, with `picture` only `true`. A typed `answer` t
      `step` for each of its model calls that comes back (`step` of `steps`), then `done`.
      `step` equals `steps` on a `done` that compacted, and is 0 on one that was stopped or
      failed and changed nothing. `cancel` stops it.
+   - `{"state":"goal"}` — `goal` was set, checked or ended: `text`, `since` in seconds since
+     1970, `checks` that found it not met, and `checking` while that is being found out. `{}`
+     is no goal. The header fields have the same `goal`.
    - `{"state":"session_title"}` — the conversation was named or renamed.
 4. Exactly one terminator:
    - `{"state":"done"}` — the model finished. `msg_count` is the history length.
@@ -274,6 +277,14 @@ ends the turn with `status: idle` and no generation; `/provider fr -s` switches 
 this chat only, which `/model`, `/effort` and `/vision` take too; `/usage` answers and the
 rest of the message still goes. A `/name` after any other word is prose and goes
 to the model as typed. `command.list` is the list.
+
+`/goal` and what has to be true, which is all the rest of the message, starts a turn that does
+not end until it is. Each time the model stops, another one reads the end of the conversation.
+When the goal is not met the turn goes on, with a `notice` that says what is missing. It ends
+when the goal is met, when only the person can go on, when it could not be checked, when three
+checks in a row found that nothing was done, or as any turn does: by `cancel` or a budget. Only a
+goal that is met is over. Any other stays, and the next message goes on with it. `/goal` alone
+says what it is and `/goal clear` ends it. Both also work while a turn runs, at its next round.
 
 ## Permissions: the one request that blocks
 

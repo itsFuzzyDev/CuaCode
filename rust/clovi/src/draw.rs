@@ -1211,6 +1211,8 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) -> Option<Rect> {
 // ---- the message
 
 const STOP: &str = "esc to stop";
+/// The least room for a goal that says which it is.
+const GOAL: usize = 16;
 /// The least room for what is heard beside what is typed.
 const HEARD: usize = 24;
 
@@ -1304,6 +1306,11 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
         if !fit.narrow && x + wide + 1 < end {
             put(buf, x, y, &effort, theme::gray());
             hits.push((Rect { x, y, width: wide, height: 1 }, Hit::Effort));
+            // What it may not stop before, also while nothing runs: the next message goes on with it.
+            let (x, room) = (x + wide + 2, end.saturating_sub(x + wide + 4) as usize);
+            if let Some(goal) = snap.goal_words().filter(|_| room >= GOAL) {
+                put(buf, x, y, &dots(&goal, room), theme::soft());
+            }
         }
     }
     app.hits.extend(hits);
@@ -2905,6 +2912,36 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
             assert!(on[0] >= app.area.bottom() as usize, "{rows:#?}");
             assert!(app.hits.iter().any(|(at, hit)| *hit == Hit::Recall && at.y as usize == on[shown - 1]));
         }
+    }
+
+    #[test]
+    fn a_goal_is_on_the_screen_for_as_long_as_it_is_set() {
+        let mut app = working();
+        let set = |app: &mut App, goal: Value| app.still.goal = serde_json::from_value(goal).unwrap();
+        let under = |app: &mut App, w: u16| seen(app, w, 30).into_iter().rfind(|r| r.contains("claude-opus")).unwrap();
+        // The command is asked for its words before it is sent.
+        "/goal".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        feed(&mut app, "commands", json!({ "commands": [{ "name": "goal", "description": "Keep working until something is true" }] }));
+        app.key(KeyCode::Enter.into());
+        "it runs".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        assert_eq!(app.draft.take().text, "/goal it runs");
+        app.log.send("/goal all tests pass", Vec::new());
+        set(&mut app, json!({ "text": "all tests\npass", "since": 1, "checks": 0, "checking": false }));
+        assert!(under(&mut app, 100).contains("high  Goal: all tests pass"), "{}", under(&mut app, 100));
+        // A long one is cut before the figures, and a small window has none.
+        set(&mut app, json!({ "text": "every one of the tests passes ".repeat(9), "checks": 1, "checking": true }));
+        let row = under(&mut app, 100);
+        assert!(row.contains("Goal: every one") && row.contains("... ") && row.contains(" 123k/1m"), "{row}");
+        assert!(!under(&mut app, 44).contains("Goal"));
+        assert!(seen(&mut app, 100, 30).iter().any(|r| r.contains(" Checking the goal ─")));
+        // What a check found is a line of its own, all of it, and the rest is the model's.
+        let why = format!("Goal not met yet: {}end of it", "the last run shows two tests that fail ".repeat(3));
+        token(&mut app, "notice", json!(format!("{why}\n\n<goal>\nfor the model\n</goal>")));
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("└ Goal not met yet: the last")) && rows.iter().any(|r| r.contains("end of it")), "{rows:#?}");
+        assert!(!rows.iter().any(|r| r.contains("for the model") || r.contains("Also sent")), "{rows:#?}");
+        set(&mut app, json!({}));
+        assert!(!under(&mut app, 100).contains("Goal"));
     }
 
     #[test]

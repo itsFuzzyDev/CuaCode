@@ -1031,6 +1031,11 @@ impl App {
         if !snap.mode.is_empty() {
             said.push(format!("perms {}", snap.mode));
         }
+        // What the agent may not stop before. Last, because it is the longest.
+        if snap.goal.checking {
+            said.push("checking the goal".to_string());
+        }
+        said.extend(snap.goal_words());
         (!said.is_empty()).then(|| said.join("  \u{b7}  "))
     }
 

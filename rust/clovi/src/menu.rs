@@ -719,15 +719,16 @@ pub struct Role {
     unset: &'static str,
 }
 
-pub const ROLES: [Role; 4] = [
+pub const ROLES: [Role; 5] = [
     Role { key: "vision", label: "Images", unset: "any model that can see" },
     Role { key: "steps", label: "Step names", unset: "same as for images" },
     Role { key: "compactor", label: "Chat summaries", unset: "same as the chat" },
     Role { key: "permission", label: "Auto approvals", unset: "same as the chat" },
+    Role { key: "goal", label: "Goal checks", unset: "same as the chat" },
 ];
 
 /// One model for all of them.
-pub const EVERY: Role = Role { key: "every", label: "All four", unset: "the default for each" };
+pub const EVERY: Role = Role { key: "every", label: "All five", unset: "the default for each" };
 
 impl Role {
     pub fn of(key: &str) -> Option<&'static Role> {
@@ -943,7 +944,7 @@ pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, compaction: &Value
 pub fn helpers(helpers: &Value) -> Vec<Item> {
     let row = |role: &Role| {
         let mut hint = match role.named(helpers) {
-            _ if role.key == EVERY.key => "use one model for all four".to_string(),
+            _ if role.key == EVERY.key => "use one model for all five".to_string(),
             ("", _) => format!("automatic, {}", role.unset),
             (who, "") => who.to_string(),
             (who, model) => format!("{model} ({who})"),

@@ -123,6 +123,10 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
 - **What a message loads has a colour of its own in it**, with a little of it behind the words: a
   file (`theme::file`) and a skill (`theme::skill`), only one that there is. Something new that a
   message can load by its name gets one too, and a `└` line. Those are still. Only computer use moves.
+- **A goal is on the line under the message** for as long as it is set, also while nothing runs,
+  since the next message goes on with it. The pill says when it is being checked. What a check found
+  is on a `└` line, and how the goal came out is a notice. The worker has all of it
+  (`handler/agent/goal.py`). Enter on `/goal` in the list writes it out, because it needs words.
 - **A selection stays marked** until a key or a press, and the chat goes on under it. The "Reply"
   button by it puts it in the message as a chip (`Chip::Quote`), which goes out as `> ` lines.
 - **How the agent looks on the screen is the worker's to keep** (`app.look`, `looks.json`), since
