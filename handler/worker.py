@@ -18,7 +18,7 @@ from functools import partial
 
 from urllib.parse import urlsplit
 
-from handler import cachelife, compaction, computer, config, context, environment, faults, gate, peers, usage, version
+from handler import cachelife, children, compaction, computer, config, context, environment, faults, gate, peers, subagents, usage, version
 from handler.agent import compact, inline, stepname
 from handler.agent.main import compacting, failure, generate
 from handler.faults import Refused
@@ -89,8 +89,16 @@ SIDE_JOBS = {"vision": "images", "steps": "step names", "compactor": "chat summa
 class Worker:
     """One process's agent. One conversation at a time, swapped by session.new/load."""
 
-    def __init__(self, ipc, detached: bool = False):
+    def __init__(self, ipc, detached: bool = False, parent: str = ""):
         self.ipc = ipc
+        # The chat that started this one, where another agent's worker runs this process.
+        self.parent = parent
+        # The children of each chat that was open here: they are kept while another one is.
+        self.families = {}
+        self._raising = threading.Lock()
+        # Whether the frontend can show children. Without that nobody could answer or stop one,
+        # so the model is not offered any.
+        self.shows_children = False
         ipc.sees = lambda: config.can_see(self.settings["provider"])
         # `main.py --detached` is a worker **hosted** on a machine by something that
         # outlives any frontend (tmux, through `Host::hosted`). Nothing is attached to
@@ -132,6 +140,47 @@ class Worker:
         ipc.send("status", {"state": "ready", "session_id": self.sess.id,
                             **self.settings_fields()})
 
+    # ---- the agents this chat has started ----
+
+    @property
+    def children(self):
+        """The children of the open chat, or None for one that never had any."""
+        if family := self.families.get(self.sess.id): return family
+        return self.raise_children() if self.shows_children and (self.sess.dir / "children.json").exists() else None
+
+    def raise_children(self):
+        """The same, made when it is not there."""
+        with self._raising:     # a tool call and the person can both be the first
+            if self.sess.id not in self.families:
+                self.families[self.sess.id] = children.Children(self.sess.id, self.as_parent, self.ipc.send)
+            return self.families[self.sess.id]
+
+    def as_parent(self) -> dict:
+        """What a child gets from this chat when it starts."""
+        return {"provider": self.sess.provider, "model": self.settings.get("model") or "", "effort": self.sess.effort,
+                "mode": self.mode, "cwd": self.ctx.get("cwd") or os.getcwd(), "terminal": dict(self.ipc.terminal_info),
+                "tools": list(registry()), "only": self.ctx.get("only_tools")}
+
+    def show_children(self):
+        """The open chat is another one: its children go on, and the frontend is told of them."""
+        if family := self.children: family.enter()
+        elif self.shows_children: self.ipc.send("children", {"children": []})
+
+    def leave_children(self):
+        if family := self.families.get(self.sess.id): family.leave()
+
+    def start_worker(self, message: dict) -> dict:
+        """One the person starts beside this chat. The chat can be a new one, with nothing in it."""
+        text = message.get("text") or ""
+        if not self.sess.records():
+            if not self.sess.meta.get("title"):
+                self.sess.meta["title"], self.sess.meta["title_source"] = naming.provisional(text), "stub"
+            self.sess.persist()
+        return self.raise_children().spawn(text, naming.provisional(text) or "Worker", priority=True, message=message)
+
+    def close_children(self):
+        for family in self.families.values(): family.close()
+
     # ---- what this chat runs on ----
 
     def settle(self) -> bool:
@@ -147,6 +196,7 @@ class Worker:
         # keeps `off`: a gate there would wait for a person who is not attached.
         self.mode = ("off" if self.detached else
                      self.sess.own.get("mode") or self.standing_mode or config.permission_mode())
+        if before[2] != self.mode and (family := self.families.get(self.sess.id)): family.mode_changed()
         return before != (self.settings, self.sess.effort, self.mode)
 
     def _keep(self, here: bool, **choice) -> str:
@@ -290,9 +340,15 @@ class Worker:
 
     def drop_empty(self):
         """A session that recorded nothing leaves nothing behind. Anything with a
-        record, even just the user's message from a run that never answered, stays."""
-        if not self.sess._records:
+        record, even just the user's message from a run that never answered, stays, and so
+        does one that only started workers."""
+        if not self.sess._records and self.sess.id not in self.families:
             store.delete(self.sess.id)
+
+    def hold(self):
+        """Wait while the chat that started this one is not on the screen."""
+        if self.ipc.paused.is_set(): self._on_pill("Paused")
+        self.ipc.hold()
 
     # ---- who answers a permission ----
 
@@ -309,13 +365,16 @@ class Worker:
         up = mac.drawings() if mac else ""
         return "\n" + up if up else ""
 
-    def ask_user(self, question: str, options: list, detail: str = "", n: int = 1, of: int = 1, typed: bool = True) -> dict:
+    def ask_user(self, question: str, options: list, detail: str = "", n: int = 1, of: int = 1, typed: bool = True,
+                 about: str = "") -> dict:
         """Put a question to the user and wait, without ending the turn.
 
         The same envelope a permission uses, with `question`, `options` and `detail`
         added. A frontend that only knows the binary prompt ignores the extras and
         answers allow/deny, which reads as yes to the first option -- so an old build
         asks a worse question instead of drawing nothing and hanging.
+
+        `about` is the app this is about, for a request to use one: no other agent may answer that.
         """
         options = [str(o) for o in (options or [])]
         # `kind` says what this is, rather than letting a frontend infer it from the
@@ -328,6 +387,7 @@ class Worker:
         if detail: payload["detail"] = detail
         # Only what is listed makes sense for some, and a box to type in is then one more thing to read.
         if not typed: payload["typed"] = False
+        if about: payload["about"] = about
         # No timeout, deliberately, and the same as a permission asks. A question the
         # person walked away from is still a question when they come back: expiring it
         # would either fail the call under them or, worse, let the model decide what
@@ -374,6 +434,12 @@ class Worker:
         tool that could wipe something would have been waved through by a gate
         written to catch exactly that.
         """
+        why = self.no_undo(tool, args)
+        return not why or self.ask_permission(tool, name, args, preview, note or why)
+
+    @staticmethod
+    def no_undo(tool, args: dict) -> str:
+        """Why bypass mode asks about this call, or "" when it does not."""
         try:
             why = tool.irreversible(args) if tool is not None and tool.irreversible else ""
         except Exception as e:
@@ -381,8 +447,15 @@ class Worker:
             # direction is a gate that fails open exactly when the tool is confused
             # about what it is about to do.
             why = f"this one could not be checked ({e})"
-        if not why: return True
-        return self.ask_permission(tool, name, args, preview, note or f"Bypass mode still asks before anything that cannot be undone: {why}.")
+        return f"Bypass mode still asks before anything that cannot be undone: {why}." if why else ""
+
+    def screen(self, tool, name: str, args: dict, preview: dict, tail: str, ctx) -> tuple:
+        """Whether a child's call may run without asking, and why it may not. Read at each call and
+        not once a turn, because its parent's mode can become a stricter one while it works."""
+        if self.mode == "off": return True, ""
+        if self.mode == "auto": return self.auto_decide(tool, name, args, preview, tail, ctx)
+        if self.mode == "bypass": return not (why := self.no_undo(tool, args)), why
+        return False, None
 
     def gate(self):
         """Who a call that needs asking goes to, for the mode in force.
@@ -587,6 +660,7 @@ class Worker:
     def new_session(self) -> None:
         """A fresh conversation, and everything that has to follow the swap. It starts on the
         config file, whatever the last one had for itself."""
+        self.leave_children()
         recall.forget(self.sess.id)
         instructions.forget(self.sess.id)
         # Nothing from the last conversation is read in this one. load_session gets
@@ -609,6 +683,10 @@ class Worker:
     def load_session(self, sid: str) -> None:
         """Open a conversation from disk and put it behind everything."""
         loaded = Session.open(sid)
+        if parent := loaded.meta.get("parent"):
+            # Two workers in one chat would write over each other.
+            if self.parent != parent: raise Refused("This chat belongs to another one. Open it from there.")
+        self.leave_children()
         # The edit gate follows the conversation: a file it read before the reload is
         # still read, unless it moved on disk meanwhile.
         gate.restore(loaded.meta.get("read_files") or [])
@@ -648,7 +726,7 @@ class Worker:
                 "session": self.sess.id}
 
     def turn(self, text: str, peer_tag: dict = None, attached: list = None,
-             policy: dict = None, voice=False):
+             policy: dict = None, voice=False, sender: str = "", news: tuple = ()):
         """Run one turn, yielding `(envelope type, payload)` for what it produced.
 
         Events rather than envelopes: this has no id to answer on, and a caller with
@@ -661,10 +739,16 @@ class Worker:
         clock. The two ceilings end the run the way a cancel does -- closed off and
         resumable -- and the last event says which one it was, because a program
         cannot read that off a stream of text.
+
+        `sender` is `agent` for a message from the chat that started this one. `news` is for a turn
+        that this chat's children started: what `Children.take_news` gave, in place of a message.
         """
         policy = policy or {}
         began = store.now_iso()
         allow = policy.get("tools")
+        withheld = children.WITHHELD if self.parent else () if self.shows_children else ("child",)
+        self.ctx["only_tools"] = allow
+        if withheld: allow = [t for t in (registry() if allow is None else allow) if t not in withheld]
         try: max_rounds = int(policy.get("max_rounds") or 0)
         except (TypeError, ValueError): max_rounds = 0
         try: max_seconds = float(policy.get("max_seconds") or 0)
@@ -688,9 +772,24 @@ class Worker:
             # anything is sent.
             self.messages = self.sess.messages()
             yield "status", self.settings_fields()
+        # News from children this chat has, with the keys that say it was saved.
+        carried = list(news)
+
+        def take_news() -> str:
+            if (family := self.children) is None: return ""
+            said, keys = family.take_news()
+            carried.extend(keys)
+            return said
+
+        def saved():
+            """What this turn took is in the chat on disk, so the children need not say it again."""
+            if carried: self.children.heard(carried)
+            carried.clear()
+
         # A blocking inline command is the whole answer and stops the turn; a
         # read-only one is shown and the rest still goes. Neither reaches the model.
-        text, notices = self.inline(text)
+        # What a child reports is not a message, and no command in it is one.
+        text, notices = (text, []) if news else self.inline(text)
         for notice, tone in notices:
             # No run state claimed: nothing is generating, so a frontend timing this
             # would be timing a loop that does not exist.
@@ -735,18 +834,21 @@ class Worker:
         opening = not any(r.get("t") == "user" for r in self.sess.records())
         # Built by the provider adapter, the same call replay makes: a user turn with
         # a picture on it is three different shapes.
-        turn = providers.get(self.sess.provider).user_message(store.spoken(text, voice), [a["b64"] for a in attached])
+        turn = providers.get(self.sess.provider).user_message(store.said_by(store.spoken(text, voice), sender), [a["b64"] for a in attached])
         # The names ride in the message itself rather than as a record: derived from
         # the attachments, so replay rebuilds the same line.
         providers.append_user_text(turn, providers.attachment_note(attached))
-        # Another agent's message says when it was sent.
-        clock = "" if peer_tag else environment.clock() + self._on_screen()
+        # Another agent's message says when it was sent, and news is from just now.
+        clock = "" if peer_tag or news else environment.clock() + self._on_screen()
         providers.append_user_text(turn, clock)
         self.messages.append(turn)
         # A peer's words are the peer's record and are not drawn as the person's line;
         # anything else here was typed by the person, so it is theirs.
-        if not peer_tag:
-            self.sess.add_user(text, attached, clock=clock, voice=voice)
+        if news:
+            self.sess.add_user(text, note=True)
+            yield "token", {"state": "notice", "token": text, "status": "running"}
+        elif not peer_tag:
+            self.sess.add_user(text, attached, clock=clock, voice=voice, sender=sender)
         # Set inside add_user, said now: the loop does not come back around until the
         # turn ends, and the title would be for the wrong thing.
         self.announce_title()
@@ -755,12 +857,14 @@ class Worker:
         self.sess.set_cwd(self.ctx.get("cwd") or "")
         memory.set_cwd(self.ctx.get("cwd") or "")
         memory.set_apps([self.ctx.get("frontmost_app") or ""])
+        # What the notes below are looked up by. A report from a child asks for none of them.
+        asked = "" if news else text
         # Notes ride beside the user's message, not as a second one: two in a row is a
         # 400 on anthropic. None of these may fail a turn -- but one that did is said
         # out loud, in the transcript and on stderr: a turn that goes without the
         # project's own notes is a different answer, not the same one quietly.
         try:
-            notes = recall.block(text, sid=self.sess.id, path=self.ctx.get("cwd") or "",
+            notes = asked and recall.block(asked, sid=self.sess.id, path=self.ctx.get("cwd") or "",
                                  apps=[self.ctx.get("frontmost_app") or ""])
         except Exception as e:
             notes = []
@@ -771,8 +875,8 @@ class Worker:
                                      f"The error was: {e}"}
         # Project documentation: names and sizes only, at most twice in a conversation.
         try:
-            docs = instructions.docs_block(text, sid=self.sess.id, path=self.ctx.get("cwd") or "",
-                                           first=opening)
+            docs = asked and instructions.docs_block(asked, sid=self.sess.id, path=self.ctx.get("cwd") or "",
+                                                     first=opening)
         except Exception as e:
             docs = ""
             faults.note("the docs block", e, "the model is not being pointed at this repo's docs")
@@ -782,7 +886,7 @@ class Worker:
                                      f"The error was: {e}"}
         # A message that opens with /<skill> loads that skill's instructions.
         try:
-            skill_block = skills.invocation(text)
+            skill_block = skills.invocation(asked)
         except Exception as e:
             skill_block = ""
             faults.note("the skill block", e, "the skill this message names did not load")
@@ -801,8 +905,10 @@ class Worker:
         # The block itself still rides beside the message for the model; on a peer turn
         # the peer state already said all of it, and drawing it twice is a row nobody
         # can read.
-        about = [] if peer_tag else [computer.mentioned(text), self.goals.note(text)]
-        for extra in (self.pending_note, *notes, docs, skill_block, *about):
+        about = [] if peer_tag or news else [computer.mentioned(text), self.goals.note(text)]
+        if self.shows_children and not self.parent:
+            about += [subagents.changed(self.messages), "" if peer_tag or news else subagents.mentioned(text)]
+        for extra in (self.pending_note, take_news(), *notes, docs, skill_block, *about):
             if not extra: continue
             self.sess.add_recall(extra)
             providers.append_user_text(self.messages[-1], extra)
@@ -838,6 +944,8 @@ class Worker:
         self.ctx["stop_turn"] = getattr(self.ipc, "stop", lambda: None)
         # For what outlives the turn, such as a job in the background.
         over = self.ctx["turn_over"] = threading.Event()
+        # How the `child` tool gets at this chat's children. There are none to get at in a child.
+        self.ctx["children"] = self.raise_children if self.shows_children and not self.parent else None
         # The session itself, so the round loop can fold the conversation it is about
         # to send. An object, not an import: generate() is also the subagent loop,
         # which runs for callers with no session at all.
@@ -871,6 +979,7 @@ class Worker:
                            # cache survives; machine facts last.
                            system=[s for s in (self.sess.system, instructions.user_block(),
                                                skills.always_block(),
+                                               children.briefing(self.sess.meta) if self.parent else "",
                                                environment.block(self.ctx, self.settings, self.sess)) if s],
                            cancelled=stop_now,
                            # A callable, not a list: generate() asks at the one point a
@@ -885,9 +994,10 @@ class Worker:
                            detach=ipc.background,
                            # The allowlist a program asked for, or everything installed.
                            allow=allow,
+                           hold=self.hold if self.parent else None, news=take_news,
                            # Who the calls that need asking go to, per mode.
-                           ask=self.gate(),
-                           auto=self.auto_decide if self.mode == "auto" else None)
+                           ask=self.ask_permission if self.parent else self.gate(),
+                           auto=self.screen if self.parent else self.auto_decide if self.mode == "auto" else None)
             def named(type_, data, *rest):
                 # The same few words that name a thought in the chat are on the pill, for
                 # somebody who is in another app.
@@ -913,6 +1023,7 @@ class Worker:
                     # Committed before the mark is taken: pending state is consistent
                     # here, so a force-kill loses only this round.
                     self.sess.commit()
+                    saved()
                     self.sess.round_start()
                 elif typ == "assistant":
                     self.sess.add_assistant(chunk.get("thinking", ""), chunk.get("content", ""),
@@ -1028,7 +1139,7 @@ class Worker:
                     # as the notice it was and not as something the person typed. A
                     # `local` one is for the screen: the model was never told it. What a
                     # person typed is theirs whoever's message started the turn.
-                    if not chunk.get("local") and (not peer_from or chunk.get("from_user") or chunk.get("goal")):
+                    if not chunk.get("local") and (not peer_from or chunk.get("from_user") or chunk.get("goal") or carried):
                         self.sess.add_user(chunk.get("text", ""), chunk.get("images") or None,
                                            note=True, said=chunk.get("said"), show=chunk.get("show"))
                     # Only the runtime half goes to the frontend: it drew the user's
@@ -1059,6 +1170,8 @@ class Worker:
             del self.messages[round_mark:]
             self.sess.rewind()
             self.sess.commit()
+            if carried: self.children.unheard(carried)
+            carried.clear()
             stopped = "error"
             # Named: this is the row a person reads when a turn dies, and str(e)
             # alone is a sentence with no subject. The round was rewound, so the
@@ -1091,6 +1204,8 @@ class Worker:
         # After everything the turn recorded, a rewound round included.
         self.sess.add_end(stopped)
         self.sess.commit()
+        saved()
+        if family := self.children: family.parent_done(failed=stopped == "error")
         cachelife.learn(self.sess.records(), began)
         cachelife.prepare(lambda: ipc.send("status", {"state": "cache", **self.cache_fields()}))
         yield "status", {"state": "cache", **self.cache_fields()}

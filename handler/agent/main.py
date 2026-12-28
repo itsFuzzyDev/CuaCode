@@ -1,10 +1,11 @@
 import os, re, socket, ssl, time
+from itertools import groupby
 from pathlib import Path
 from tools.loader import dispatch, registry, visible, wire_result
 from tools._parser.ToProvider import to_provider
 from handler.agent import compact, effort, goal, images, interrupt, providers
 from handler.session import store
-from handler import computer, faults, usage
+from handler import computer, faults, subagents, usage
 from handler.agent.background import JOBS
 from handler import peers
 
@@ -464,23 +465,27 @@ def _peer_note(mail: list[dict]) -> str:
                         % (r.get("from_name", "?"), peers.render(r)) for r in mail)
 
 def _steer_note(typed: list[dict]) -> str:
-    """The user's own words, arriving mid-turn. Tagged differently from the runtime notes: this
-    is the only injected block a person wrote, and untagged it reads as an answer to the tool
-    result above it. An attachment is named in the text and carried beside it.
+    """What was sent while the turn ran. Tagged differently from the runtime notes: this is the only
+    injected block that somebody wrote to this agent, and untagged it reads as an answer to the tool
+    result above it. In a child it can be from its parent as well as from the user, and each has its
+    own tag. An attachment is named in the text and carried beside it.
     """
-    parts = []
-    for m in typed:
-        said = store.spoken(m.get("text") or "", m.get("voice"))
-        if names := [a.get("name") or "image" for a in (m.get("images") or [])]:
-            attached = "[attached: " + ", ".join(names) + "]"
-            said = said + "\n" + attached if said else attached
-        parts.append(said)
-    return ("Message sent while the agent was working\n\n"
-            "<user_message>\n" + "\n\n".join(parts) + "\n</user_message>")
+    blocks = []
+    for sender, sent in groupby(typed, lambda m: m.get("sender") or ""):
+        parts = []
+        for m in sent:
+            said = store.spoken(m.get("text") or "", m.get("voice"))
+            if names := [a.get("name") or "image" for a in (m.get("images") or [])]:
+                attached = "[attached: " + ", ".join(names) + "]"
+                said = said + "\n" + attached if said else attached
+            parts.append(said)
+        said = "\n\n".join(parts)
+        blocks.append(store.said_by(said, sender) if sender == "agent" else f"<user_message>\n{said}\n</user_message>")
+    return "\n\n".join(["Message sent while the agent was working", *blocks])
 
-def _skill_note(typed: list[dict]) -> str:
+def _skill_note(typed: list[dict], delegates: bool = False) -> str:
     """The instructions any skill named in a mid-turn message asked for, and the note for one
-    that names computer use, or "".
+    that names computer use or, where this agent can start them, subagents, or "".
 
     A message typed into a running turn is still a message, so `$name` in it has to
     load what `$name` loads on the turn door: the same loader, the same block, set
@@ -500,7 +505,8 @@ def _skill_note(typed: list[dict]) -> str:
     # Each note once, however many of the messages call for it.
     about_apps = [computer.mentioned(m.get("text") or "") for m in typed]
     about_goal = [goal.mentioned(m.get("text") or "", m.get("goal") or "") for m in typed]
-    for notes in (about_apps, about_goal): blocks += [n for n in notes if n][:1]
+    about_agents = [subagents.mentioned(m.get("text") or "") for m in typed if delegates]
+    for notes in (about_apps, about_agents, about_goal): blocks += [n for n in notes if n][:1]
     return "\n\n".join(blocks)
 
 def _closing_pairs(parsed: list, results: list, running=None) -> list:
@@ -533,7 +539,7 @@ def _rate(phase: str, think_chars: int, reply_chars: int,
 def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settings: dict = None,
              system="", cancelled=None, ask=None, auto=None, allow: list = None, extra: dict = None,
              provider_obj=None, detach=None, steer=None, peer_sid=None, owns_chat=True,
-             unfinished=None, pause=None, child_notices=None):
+             unfinished=None, hold=None, news=None):
     """The agent loop for a whole turn, and the subagent loop. Yields typed chunks: round, thinking,
     content, tool_calls, model, usage, rate, assistant, tool_output, done, background, retry, cancelled,
     failed, notice, peer_waiting. mark is the round's rollback point; steer is asked once per round,
@@ -543,6 +549,8 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
     parent's ctx and has a list of its own: compacting for it would rewrite the parent's chat.
     unfinished is a generator that runs when the model stops calling tools. It returns None to end the
     turn, or a note for the model that starts another round (`Goals.unfinished`).
+    hold is called before each request and each call, and waits there while the turn is paused. news
+    is asked at the seam for what the children of this chat have to say (`Children.take_news`).
     """
     from handler import config           # imported late: config imports providers
     settings = settings or {}
@@ -615,7 +623,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         # Rollback point for this round. A cancel rewinds to here: an assistant
         # message whose tool_calls have no results is rejected. Earlier rounds stay.
         mark = len(messages)
-        if pause: pause()
+        if hold: hold()
         yield {"type": "round"}
         thinking, content, calls, last = "", "", [], None
         # Carried before the clear: the provider's own count beats any estimate of ours.
@@ -885,7 +893,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             yield {"type": "cancelled", "messages": messages, "note": INTERRUPT_NOTE}
 
         for call in parsed:
-            if pause: pause()
+            if hold: hold()
             # Cheap pre-check: a cancel that arrived between calls should not pay for
             # starting one first. The call itself is watched from the thread below.
             if stop():
@@ -967,7 +975,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         said = _steer_note(typed) if typed else ""
         # A skill named in one of those messages loads here too, or the same words
         # would mean two different things depending on whether a round was running.
-        skill_blocks = _skill_note(typed) if typed else ""
+        skill_blocks = _skill_note(typed, bool(ctx and ctx.get("children"))) if typed else ""
         # Peer mail rides the same seam and the same message, for the same reason. The
         # collect has to happen here and not on the main loop: that loop is parked in
         # this function for the whole turn, so a message that arrives while a tool is
@@ -982,10 +990,9 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         mail = got_mail or (peers.drain(peer_sid) if peer_sid else [])
         if mail: peers.ack([r.get("id") for r in mail])
         told = _peer_note(mail) if mail else ""
-        kids = (child_notices() or []) if child_notices else []
-        kid_text = "\n\n".join(k.get("text", "") for k in kids if k.get("text"))
+        heard = news() if news else ""
         runtime = "\n\n".join(n for n in (missing, _finished_note(), stale) if n)
-        note = "\n\n".join(n for n in (said, skill_blocks, told, kid_text, runtime) if n)
+        note = "\n\n".join(n for n in (said, skill_blocks, told, heard, runtime) if n)
         # Steered attachments ride the same message through the adapter, and are
         # dropped for a blind model: the names stay in the note, beating a 400.
         steer_images = [a["b64"] for m in typed for a in (m.get("images") or [])] if vision else []
@@ -1001,12 +1008,10 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                    # reopened conversation can draw them as theirs.
                    "said": [{"text": m.get("text") or "",
                              "images": [a.get("name") or "image" for a in (m.get("images") or [])],
-                             **({"voice": m["voice"]} if m.get("voice") else {})}
+                             **{k: m[k] for k in ("voice", "sender") if m.get(k)}}
                             for m in typed],
-                   "show": "\n\n".join(n for n in (skill_blocks, runtime, told, kid_text) if n),
+                   "show": "\n\n".join(n for n in (heard, skill_blocks, runtime, told) if n),
                    "from_user": bool(said), "goal": bool(missing),
-                   "sender": "agent" if kids else "user",
-                   "child_wake_ids": [k["task_id"] for k in kids if k.get("task_id")],
                    # Named on the record for the same reason as in the note: a reopened
                    # conversation has to say a picture was sent here.
                    "images": [a for m in typed for a in (m.get("images") or [])] if steer_images else []}

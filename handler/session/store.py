@@ -46,6 +46,11 @@ def spoken(text: str, voice) -> str:
         return spoken(text, voice.get("where") or True) + f"\n<pointing>{said}</pointing>"
     return f"[voice, {voice}] {text}" if isinstance(voice, str) else f"[voice] {text}"
 
+def said_by(text: str, sender: str) -> str:
+    """A message as the model of a child gets it. What the agent that started it wrote is in a tag,
+    because the person writes to the same chat and has the last word there."""
+    return f"<parent_message>\n{text}\n</parent_message>" if sender == "agent" else text
+
 def heard(voice) -> dict:
     """The same for the person: what went to the model along with their words. Empty where that is
     nothing but the words."""

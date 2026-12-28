@@ -1,0 +1,84 @@
+"""What the person has set about subagents, and what the agent is told of it.
+
+A subagent here is a child: an agent in a chat of its own (`handler/children.py`). The settings are
+`subagents` in config.json and are the same in every chat. The system prompt and the tool describe
+the first choice of each, so a chat hears of them only once somebody has chosen something else.
+"""
+import re
+import threading
+
+from handler import config
+
+# What there is to choose from, in the order they go round. The first is what a setting is until
+# somebody changes it. `count` is how many run at once, and the rest wait.
+CHOICES = {"count": (4, 6, 8, 12, 16, 1, 2, 3), "use": ("balanced", "often", "most", "asked")}
+
+_USE = {
+    "balanced": "when it helps, as <delegation> in your instructions says.",
+    "often": ("often. Before you begin a task, look for parts that can go on side by side, and start a child for "
+              "each of them. Do the part that the others depend on yourself."),
+    "most": ("as much as the work allows. Plan the task first, then hand out every part that can be handed out, and "
+             "keep as many children busy as there is real work for. When a part is done, have a different child "
+             "check it. Only do yourself what takes one or two calls."),
+    "asked": ("only when the user asks for it. Do not start a child by yourself. If one would help a lot, say so and "
+              "let the user decide."),
+}
+
+# "subagents", "sub-agent", "child agents". Not inside a longer word or a path. `composer::named` in
+# clovi lights up the same words. The tests of both read `rust/fixtures/subagents.json`.
+_NAMED = re.compile(r"(?<![\w\-/\\])(?:sub[ -]?|child[ -])agents?(?![\w\-/\\]|\.\w|['\u2019]\w)", re.I)
+
+_MENTIONED = """Subagents mentioned
+
+<subagents>
+The user's message mentions subagents. Those are the children that the child tool starts. If they ask
+you to use them, do it, also where you would have done the work yourself, and start as many as they say.
+If they ask you not to, do not. If they only talk about subagents, answer normally.
+</subagents>"""
+
+_lock = threading.Lock()
+
+
+def read() -> dict:
+    """Both settings. One that is missing or is not a choice is as it was at first."""
+    kept = config.current().get("subagents")
+    kept = kept if isinstance(kept, dict) else {}
+    return {k: kept[k] if kept.get(k) in all_ else all_[0] for k, all_ in CHOICES.items()}
+
+
+def step(key: str):
+    """Turn one of them on to its next choice."""
+    if key not in CHOICES: raise ValueError(f"There is no setting called {key!r}.")
+    with _lock:
+        now, all_ = read(), CHOICES[key]
+        now[key] = all_[(all_.index(now[key]) + 1) % len(all_)]
+        config.save({**config.load(), "subagents": now})
+
+
+def mentioned(text: str) -> str:
+    """The note for a message that names them, or "". Words the person quotes are not theirs."""
+    own = "\n".join(line for line in (text or "").splitlines() if not line.startswith(">"))
+    return _MENTIONED if _NAMED.search(own) else ""
+
+
+def _said(now: dict) -> str:
+    return ("Subagent settings\n\n<subagent_settings>\n"
+            "The user has set how you use subagents, the children that the child tool starts. This holds until they "
+            "change it, and what they ask for in a message comes first.\n"
+            f"- Use them {_USE[now['use']]}\n"
+            f"- Up to {now['count']} run at once. That is a limit and not a goal. More than that wait for a free place.\n"
+            "</subagent_settings>")
+
+
+def changed(messages: list) -> str:
+    """The settings, when they are not what this chat was last told, or "". Looking in the chat
+    itself is what has it told again after a compaction."""
+    now = read()
+    note = _said(now)
+    for message in reversed(messages):
+        if message.get("role") != "user": continue
+        content = message.get("content")
+        texts = [content] if isinstance(content, str) else [part.get("text") for part in content or [] if isinstance(part, dict)]
+        told = [text for text in texts if isinstance(text, str) and "<subagent_settings>" in text]
+        if told: return "" if note in told[-1] else note
+    return "" if now == {k: all_[0] for k, all_ in CHOICES.items()} else note

@@ -201,7 +201,7 @@ def roster(sid: str) -> list[dict]:
         # Newest first from list_sessions, and one project can hold several sessions
         # under the same title, so the first sighting of a title wins.
         if not other or other == sid or other in seen: continue
-        # Managed children report to a parent runtime. They are not peers.
+        # A child answers to the chat that started it, and to nobody else.
         if meta.get("parent"): continue
         there = str(meta.get("cwd") or "")
         if not _same_dir(there, mine): continue
@@ -272,9 +272,9 @@ def target(to: str) -> dict | None:
     want = (to or "").strip()
     if not want: return None
     for meta in store.list_sessions():
-        if str(meta.get("id") or "") == want: return meta
+        if str(meta.get("id") or "") == want: return None if meta.get("parent") else meta
     hits = [m for m in store.list_sessions()
-            if name(str(m.get("id") or ""), m).lower().startswith(want.lower())]
+            if not m.get("parent") and name(str(m.get("id") or ""), m).lower().startswith(want.lower())]
     return hits[0] if len(hits) == 1 else None
 
 

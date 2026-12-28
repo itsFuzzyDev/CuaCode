@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""The agents a chat starts, with whole workers: a parent, its children, and a model that does what
+the message says (`fake_model.py`).
+
+    python3 tests/test_children.py [part of a test's name]
+"""
+import json, os, signal, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+HOME = tempfile.mkdtemp(prefix="cuacode-children-")
+os.environ["CUACODE_HOME"] = HOME
+
+import fake_model
+from handler.session import store
+
+URL = fake_model.serve()
+(Path(HOME) / "config.json").write_text(json.dumps({
+    "active": "openai", "computer_use": False, "permission": {"mode": "ask"}, "steps": {"provider": ""},
+    "providers": {"openai": {"model": "fake-1", "api_key": "x", "vision": False}}}))
+
+
+class Screen:
+    """A frontend that can show children, and the worker it started."""
+
+    def __init__(self, shows=True, mode="ask"):
+        self.proc = subprocess.Popen([sys.executable, "main.py"], cwd=ROOT, text=True, bufsize=1,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     env={**os.environ, "OPENAI_BASE_URL": URL, "OPENAI_API_KEY": "x"})
+        self.heard, self.new, self.n = [], threading.Condition(), 0
+        threading.Thread(target=self._read, daemon=True).start()
+        self.until(lambda e: e["data"].get("state") == "ready")
+        self.send("terminal", {"cwd": HOME, "term_program": "test", "frontmost_app": "Test Terminal"})
+        self.cmd("permission.mode", mode=mode)
+        if shows: self.cmd("child.list")
+
+    def _read(self):
+        for line in self.proc.stdout:
+            with self.new:
+                self.heard.append(json.loads(line))
+                self.new.notify_all()
+
+    def send(self, type_, data, id_=""):
+        self.n += 1
+        id_ = id_ or f"m{self.n}"
+        self.proc.stdin.write(json.dumps({"type": type_, "id": id_, "data": data}) + "\n")
+        self.proc.stdin.flush()
+        return id_
+
+    def cmd(self, action, **fields): return self.send("cmd", {"action": action, **fields})
+
+    def until(self, wanted, secs=25, since=0):
+        """The first event from `since` on that is wanted, or a failure that says what came instead."""
+        end = time.monotonic() + secs
+        with self.new:
+            at = since
+            while True:
+                for e in self.heard[at:]:
+                    if wanted(e): return e
+                at = len(self.heard)
+                if not self.new.wait(max(0, end - time.monotonic())) and time.monotonic() >= end:
+                    raise AssertionError("it never came. The last events:\n  " + "\n  ".join(
+                        json.dumps(e)[:400] for e in self.heard[-30:] if e["data"].get("state") not in ("content", "model", "rate", "usage")))
+
+    def ask(self, text):
+        """Send a message and wait for the end of the turn it starts."""
+        id_ = self.cmd("chat", text=text)
+        return self.until(lambda e: e["id"] == id_ and e["data"].get("state") in ("done", "cancelled", "error"))
+
+    def rows(self, wanted, **k):
+        """The list of children, once it is as wanted."""
+        return self.until(lambda e: e["type"] == "children" and wanted(e["data"]["children"]), **k)["data"]["children"]
+
+    def states(self, *states, **k): return self.rows(lambda rows: [r["state"] for r in rows] == list(states), **k)
+
+    def child(self, wanted, **k):
+        """An event of the child that is watched."""
+        return self.until(lambda e: e["type"] == "child" and "event" in e["data"] and wanted(e["data"]["event"]), **k)["data"]["event"]
+
+    def watch(self, child_id):
+        """Open a child. Returns its chat so far."""
+        at = len(self.heard)
+        self.cmd("child.watch", child_id=child_id)
+        self.until(lambda e: e["type"] == "child" and e["data"].get("ready"), since=at)
+        return [e["data"]["event"] for e in self.heard[at:] if e["type"] == "child" and "event" in e["data"]]
+
+    @property
+    def id(self): return [e["data"]["session_id"] for e in self.heard if e["data"].get("session_id") and e["type"] == "status"][-1]
+
+    def refusals(self):
+        """What the tools said no to."""
+        outs = [e["data"]["result"].get("result") for e in self.heard if e["data"].get("state") == "tool_output"]
+        return [o["error"] for o in outs if isinstance(o, dict) and o.get("error")]
+
+    def notices(self): return [e["data"]["token"] for e in self.heard if e["type"] == "token" and e["data"].get("state") == "notice"]
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait(20)
+
+
+def said(events, state="content"): return "".join(e["data"]["token"] for e in events if e["type"] == "token" and e["data"].get("state") == state)
+
+
+def tasks(sid): return json.loads((store.path(sid) / "children.json").read_text())["tasks"]
+
+
+def workers(sid):
+    """The processes that run children of this chat."""
+    out = subprocess.run(["pgrep", "-f", f"main.py --child {sid}"], capture_output=True, text=True).stdout
+    return [int(p) for p in out.split()]
+
+
+def test_a_child_does_its_task_and_its_result_starts_a_turn():
+    s = Screen()
+    s.ask("DO: SPAWN Export invoices => SHELL echo hi & SAY all 12 files are there ; SAY it is on its way")
+    s.states("done")
+    s.until(lambda e: e["type"] == "token" and e["data"].get("state") == "notice" and e["data"]["token"].startswith("Export invoices finished\n"))
+    s.until(lambda e: e["type"] == "token" and e["data"].get("state") == "done" and "heard Export invoices" in e["data"]["result"]["text"])
+    note = next(n for n in s.notices() if n.startswith("Export invoices finished"))
+    assert "<child_update" in note and "all 12 files are there" in note and note.count("<child_update") == 1, note
+    # Nothing of the child's own work is in the parent's chat.
+    assert not any("echo hi" in json.dumps(e) for e in s.heard if e["type"] == "token" and e["data"].get("state") == "tool_output"), "leaked"
+    time.sleep(0.5)
+    task = tasks(s.id)[0]
+    assert task["delivered"] and task["state"] == "done" and "12 files" in task["result"], task
+    meta = store.read_json(store.path(task["child_id"]) / "meta.json")
+    assert meta["parent"] == s.id and meta["title"] == "Export invoices" and meta["own"]["model"] == "fake-1", meta
+    first = store.read_jsonl(store.path(task["child_id"]) / "messages.jsonl")[0]
+    assert first["text"].startswith("DO: ") and first["sender"] == "agent", first
+    # What it was told about being a child is in its prompt, and it cannot start others.
+    asked = next(r for r in fake_model.REQUESTS if "<parent_message>\nDO: SHELL echo hi" in json.dumps(r["messages"]).replace("\\n", "\n"))
+    assert "<child_agent>" in json.dumps(asked["messages"]), "the briefing is missing"
+    names = {t["function"]["name"] for t in asked["tools"]}
+    assert "shell" in names and not names & {"child", "workflow", "roster"}, names
+    s.close()
+    assert not workers(s.id)
+
+
+def test_the_tool_is_only_there_where_children_can_be_shown():
+    s = Screen(shows=False)
+    s.ask("DO: SAY plain screen")
+    asked = next(r for r in reversed(fake_model.REQUESTS) if "plain screen" in json.dumps(r["messages"]))
+    assert "child" not in {t["function"]["name"] for t in asked["tools"]}
+    assert not [e for e in s.heard if e["type"] == "children"]
+    s.close()
+
+
+def test_four_children_are_each_heard_of_once():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN One => SAY a ; SPAWN Two => SAY b ; SPAWN Three => SLOW 25 ; SPAWN Four => SLOW 26 ; SPAWN Five => SAY e ; SAY over")
+    s.states("done", "done", "done", "done", "done", secs=40)
+    s.until(lambda e: e["data"].get("state") == "done" and "Four" in str((e["data"].get("result") or {}).get("text")), secs=20)
+    time.sleep(1)
+    text = "\n".join(s.notices())
+    for title in ("One", "Two", "Three", "Four", "Five"): assert text.count(f'title="{title}"') == 1, (title, text)
+    s.close()
+
+
+def test_opening_a_child_shows_all_of_it_and_then_what_it_does():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Slow one => SHELL echo first & SLOW 40 & SAY the end ; SAY ok")
+    row = s.rows(lambda r: r and r[0].get("doing", {}).get("what") == "writing")[0]
+    time.sleep(0.6)
+    past = s.watch(row["child_id"])
+    user = next(e for e in past if e["data"].get("state") == "user")
+    assert user["data"]["token"].startswith("DO: SHELL") and user["data"]["sender"] == "agent" and user["data"]["running"] > 0.3, user
+    assert past[0]["data"]["model"] == "fake-1" and [e for e in past if e["data"].get("state") == "tool_output"], past[:3]
+    assert not any(e["data"].get("status") for e in past if e["type"] == "token"), "a replay is not taken for a turn that runs"
+    before = said(past)
+    assert before.startswith("word0 word1 "), before
+    assert sum(e["data"].get("state") == "content" for e in past) == 1, "what streamed is one event"
+    s.child(lambda e: e["data"].get("state") == "done")
+    live = [e["data"]["event"] for e in s.heard if e["type"] == "child" and "event" in e["data"]]
+    whole = "".join(f"word{n} " for n in range(40)) + "the end "
+    assert said(live) == whole, said(live)
+    # And again, when it is finished: from the disk, and the same.
+    again = s.watch(row["child_id"])
+    assert said(again) == whole, said(again)
+    assert [e["data"].get("state") for e in again if e["type"] == "token"][-1] == "turn_end"
+    # Nothing comes from one that nobody looks at.
+    s.cmd("child.watch")
+    at = len(s.heard)
+    s.cmd("child.input", child_id=row["child_id"], text="DO: SAY psst")
+    s.states("running", since=at); s.states("done", since=at)
+    assert not [e for e in s.heard[at:] if e["type"] == "child"]
+    s.close()
+
+
+def test_a_message_reaches_a_working_child_and_only_that_one():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Left => SLOW 15 & SHELL true & SAY left ; SPAWN Right => SLOW 30 & SAY right ; SAY ok")
+    left = s.rows(lambda r: len(r) == 2 and all(x.get("doing", {}).get("what") == "writing" for x in r))[0]
+    s.watch(left["child_id"])
+    id_ = s.cmd("child.input", child_id=left["child_id"], text="DO: SAY as the user said")
+    s.child(lambda e: e["id"] == id_ and e["data"].get("type") == "chat_queued")
+    s.child(lambda e: e["id"] == id_ and e["data"].get("type") == "chat_read")
+    # The screen drew that line when it was typed, so it does not come back.
+    s.states("done", "done")
+    assert not [e for e in s.heard if e["type"] == "child" and (e["data"].get("event") or {}).get("id") == id_ and e["data"]["event"]["data"].get("state") == "user"]
+    results = {t["title"]: t["result"].strip() for t in tasks(s.id)}
+    assert results == {"Left": "as the user said", "Right": "right"}, results
+    assert len(tasks(s.id)) == 2, "it joined the task that was running"
+    asked = next(r for r in fake_model.REQUESTS if "as the user said" in json.dumps(r["messages"]))
+    assert "<user_message>\\nDO: SAY as the user said" in json.dumps(asked["messages"]), "whose words they are"
+    # To one that is finished it is the next task of the same chat, and nobody but the user asked for it.
+    turns = sum(e["data"].get("state") == "done" and e["type"] == "token" for e in s.heard)
+    at = len(s.heard)
+    s.cmd("child.input", child_id=left["child_id"], text="DO: SAY and more")
+    s.child(lambda e: e["data"].get("state") == "done", since=at)
+    s.states("done", "done", since=at)
+    time.sleep(1)
+    task = tasks(s.id)[-1]
+    assert (task["child_id"], task["title"], task["asked_by"]) == (left["child_id"], "Left", "user"), task
+    kept = store.read_jsonl(store.path(left["child_id"]) / "messages.jsonl")
+    assert [r["text"][:9] for r in kept if r["t"] == "user" and not r.get("note")] == ["DO: SLOW ", "DO: SAY a"], "it is one chat"
+    # The parent hears of that with the next message.
+    s.ask("DO: SAY thanks")
+    assert sum("DO: SAY and more" in n for n in s.notices()) == 1, s.notices()
+    s.close()
+
+
+def test_stopping_one_leaves_the_others():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Left => SLOW 100 ; SPAWN Right => SLOW 40 ; SAY ok")
+    left = s.rows(lambda r: len(r) == 2 and all(x.get("doing", {}).get("what") == "writing" for x in r))[0]
+    at = time.monotonic()
+    s.cmd("child.cancel", child_id=left["child_id"])
+    s.states("cancelled", "running")
+    assert time.monotonic() - at < 3
+    s.states("cancelled", "done")
+    s.until(lambda e: e["data"].get("state") == "notice" and "The user stopped this" in e["data"]["token"])
+    s.close()
+
+
+def test_stopping_one_at_any_moment_stops_it():
+    s = Screen(mode="off")
+    for n, wait in enumerate((0, 0.3, 0.6, 0.9, 1.2)):
+        at = len(s.heard)
+        s.cmd("child.new", text="DO: SLOW 200")
+        row = s.rows(lambda r: len(r) == n + 1, since=at)[-1]
+        time.sleep(wait)
+        began = time.monotonic()
+        s.cmd("child.cancel", child_id=row["child_id"])
+        s.rows(lambda r: len(r) == n + 1 and r[-1]["state"] == "cancelled", since=at)
+        assert time.monotonic() - began < 4, wait
+    s.close()
+
+
+def test_a_cancel_of_the_parent_stops_what_it_started():
+    s = Screen(mode="off")
+    s.cmd("child.new", text="DO: SLOW 40 ; SAY mine")
+    id_ = s.cmd("chat", text="DO: SPAWN Its own => SLOW 200 ; SLOW 200")
+    s.rows(lambda r: len(r) == 2 and all(x.get("doing", {}).get("what") == "writing" for x in r))
+    s.cmd("cancel")
+    s.until(lambda e: e["id"] == id_ and e["data"].get("state") == "cancelled")
+    s.states("running", "cancelled")
+    s.states("done", "cancelled")
+    time.sleep(1)
+    turns = [e for e in s.heard if e["type"] == "token" and e["data"].get("state") == "done"]
+    assert not turns, "being stopped is no reason for the parent to start again"
+    s.ask("DO: SAY go on")
+    assert any("Its own was stopped" in n for n in s.notices()), s.notices()
+    s.close()
+
+
+def test_two_children_ask_at_once_and_each_gets_its_own_answer():
+    s = Screen()
+    s.ask("DO: SPAWN Left => SHELL touch left.txt & SAY left ; SPAWN Right => SHELL touch right.txt & SAY right ; SAY ok")
+    rows = s.states("waiting_user", "waiting_user")
+    assert [r["ask"]["kind"] for r in rows] == ["permission"] * 2 and not any(r["ask"]["parent"] for r in rows), rows
+    assert not [e for e in s.heard if e["type"] == "permission"], "it is not asked in the parent's chat"
+    left, right = rows
+    # The later one first. A request that is open is there when the child is opened.
+    past = s.watch(right["child_id"])
+    assert past[-1]["type"] == "permission" and past[-1]["data"]["args"]["command"] == "touch right.txt", past[-1]
+    s.cmd("child.answer", child_id=right["child_id"], id=right["ask"]["id"], reply={"allow": True})
+    s.child(lambda e: e["data"].get("type") == "answered" and e["id"] == right["ask"]["id"])
+    s.states("waiting_user", "done")
+    assert (Path(HOME) / "right.txt").exists() and not (Path(HOME) / "left.txt").exists()
+    s.cmd("child.answer", child_id=left["child_id"], id=left["ask"]["id"], reply={"allow": False})
+    s.states("done", "done")
+    assert not (Path(HOME) / "left.txt").exists()
+    s.close()
+
+
+def test_a_question_goes_to_the_parent_and_then_to_the_person():
+    s = Screen()
+    s.ask("DO: SPAWN Painter => ASK which colour & SAY painted ; SAY the ANSWER is known")
+    s.until(lambda e: e["data"].get("state") == "notice" and e["data"]["token"].startswith("Painter has a question"))
+    s.states("done")
+    kept = store.read_jsonl(store.path(tasks(s.id)[0]["child_id"]) / "messages.jsonl")
+    assert any("Blue" in json.dumps(r.get("result")) for r in kept if r["t"] == "tool"), kept
+    s.close()
+    # A parent that reads it and says nothing leaves it to the person.
+    s = Screen()
+    s.ask("DO: SPAWN Painter => ASK which colour & SAY painted ; SAY hm")
+    row = s.rows(lambda r: r and r[0]["state"] == "waiting_user")[0]
+    assert row["ask"]["kind"] == "question" and not row["ask"]["parent"], row
+    s.cmd("child.answer", child_id=row["child_id"], id=row["ask"]["id"], reply={"choice": "Red"})
+    s.states("done")
+    s.close()
+
+
+def test_the_parent_cannot_allow_anything_or_give_more_than_it_has():
+    s = Screen()
+    s.ask('DO: SPAWN Open @{"mode": "off"} => SAY no ; SAY ok')
+    s.ask('DO: SPAWN Nowhere @{"cwd": "/no/such/folder"} => SAY no ; SAY ok')
+    s.ask('DO: SPAWN Who @{"provider": "nobody"} => SAY no ; SAY ok')
+    s.ask('DO: SPAWN Tools @{"tools": ["roster"]} => SAY no ; SAY ok')
+    for part, said_ in zip(("asks more", "there is no folder", "nobody", "cannot have these tools"), s.refusals(), strict=True):
+        assert part in said_, s.refusals()
+    s.ask("DO: SPAWN Touch => SHELL touch no.txt ; SAY ok")
+    row = s.states("waiting_user")[0]
+    s.ask("DO: CHILD " + json.dumps({"action": "answer", "task_id": tasks(s.id)[0]["task_id"], "question_id": row["ask"]["id"], "answer": "yes"}))
+    assert "only the user" in s.refusals()[-1]
+    s.close()
+
+
+def test_the_person_starts_one_beside_an_empty_chat():
+    s = Screen(mode="off")
+    at = len(s.heard)
+    s.cmd("child.new", text="DO: SLOW 10 ; SAY checked the prices")
+    row = s.rows(lambda r: r and r[0]["priority"])[0]
+    s.states("done")
+    time.sleep(1)
+    assert not [e for e in s.heard if e["type"] == "token"], "the agent does not hear of it"
+    assert store.read_json(store.path(row["child_id"]) / "meta.json")["started_by"] == "user"
+    asked = next(r for r in fake_model.REQUESTS if "checked the prices" in json.dumps(r["messages"]))
+    assert "The user started you" in json.dumps(asked["messages"]) and "<parent_message>" not in json.dumps(asked["messages"][1:])
+    # The chat it belongs to can be found again, and it is not beside it.
+    sid = s.id
+    s.cmd("session.new")
+    s.cmd("session.list")
+    listed = s.until(lambda e: e["type"] == "sessions")["data"]["sessions"]
+    assert sid in [m["id"] for m in listed] and row["child_id"] not in [m["id"] for m in listed]
+    s.close()
+
+
+def test_another_chat_pauses_them_and_coming_back_goes_on():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Steps => " + " & ".join(["SLOW 5"] * 12) + " & SAY through ; SAY ok")
+    s.rows(lambda r: r and r[0].get("doing", {}).get("what") == "writing")
+    sid = s.id
+    s.cmd("session.new")
+    s.until(lambda e: e["type"] == "children" and e["data"]["children"] == [], since=len(s.heard) - 1)
+    time.sleep(1.5)             # the step that was running is let through
+    asked = len([r for r in fake_model.REQUESTS if "through" in json.dumps(r["messages"])])
+    pid = workers(sid)
+    time.sleep(1.5)
+    assert len([r for r in fake_model.REQUESTS if "through" in json.dumps(r["messages"])]) == asked, "it went on without its parent"
+    assert pid and workers(sid) == pid
+    at = len(s.heard)
+    s.cmd("session.load", id=sid)
+    s.states("running", since=at)
+    s.states("done", since=at)
+    assert workers(sid) in ([], pid) and tasks(sid)[0]["result"].strip() == "through"
+    s.close()
+
+
+def test_closing_ends_them_and_a_message_goes_on_from_there():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Long => SHELL echo found-it & SLOW 300 ; SPAWN Short => SAY short ; SAY ok")
+    s.rows(lambda r: len(r) == 2 and r[0].get("doing", {}).get("what") == "writing" and r[1]["state"] == "done")
+    sid = s.id
+    assert len(workers(sid)) >= 1
+    s.close()
+    end = time.monotonic() + 10
+    while workers(sid) and time.monotonic() < end: time.sleep(0.1)
+    assert not workers(sid)
+    s = Screen(mode="off")
+    s.cmd("session.load", id=sid)
+    row = s.states("failed", "done")[0]
+    assert "CuaCode closed" in row["said"], row
+    assert any(e["data"].get("state") == "tool_output" for e in s.watch(row["child_id"])), "what it had done is there"
+    s.cmd("child.input", child_id=row["child_id"], text="DO: SAY going on")
+    s.child(lambda e: e["data"].get("state") == "done")
+    s.states("done", "done")
+    asked = next(r for r in reversed(fake_model.REQUESTS) if "going on" in json.dumps(r["messages"]))
+    assert "found-it" in json.dumps(asked["messages"]), "it remembers"
+    s.close()
+
+
+def test_a_parent_that_is_killed_takes_them_along():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Long => SLOW 300 ; SAY ok")
+    s.rows(lambda r: r and r[0].get("doing", {}).get("what") == "writing")
+    s.proc.send_signal(signal.SIGKILL)
+    end = time.monotonic() + 10
+    while workers(s.id) and time.monotonic() < end: time.sleep(0.1)
+    assert not workers(s.id)
+
+
+def test_a_child_that_dies_is_said_to_have_failed_and_makes_room():
+    s = Screen(mode="off")
+    s.ask("DO: " + " ; ".join(f"SPAWN N{n} => SLOW 100" for n in range(5)) + " ; SAY ok")
+    rows = s.states("running", "running", "running", "running", "queued")
+    s.rows(lambda r: r and r[0].get("doing", {}).get("what") == "writing")
+    victim = next(p for p in workers(s.id))
+    os.kill(victim, signal.SIGKILL)
+    rows = s.rows(lambda r: len(r) == 5 and any(x["state"] == "failed" for x in r) and r[4]["state"] == "running")
+    assert "process ended" in next(r for r in rows if r["state"] == "failed")["said"], rows
+    s.close()
+
+
+def test_a_child_whose_model_refuses_has_failed_with_the_reason():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Broken => FAIL ; SAY ok")
+    row = s.states("failed")[0]
+    assert "the model said no" in row["said"] or "refused" in row["said"].lower() or row["said"], row
+    s.until(lambda e: e["data"].get("state") == "notice" and e["data"]["token"].startswith("Broken failed"))
+    s.close()
+
+
+def test_the_parent_goes_on_with_a_child_and_waits_for_one():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWNWAIT Quick => SAY it is 42 ; SEND SAY second answer ; SAY ok")
+    outs = [e["data"]["result"] for e in s.heard if e["data"].get("state") == "tool_output"]
+    assert outs[0]["result"]["state"] == "done" and "result" not in outs[0]["result"], outs
+    s.until(lambda e: e["data"].get("state") == "notice" and "second answer" in e["data"]["token"])
+    assert not any("it is 42" in n for n in s.notices()), "it was heard as the answer to the call"
+    assert len({t["child_id"] for t in tasks(s.id)}) == 1 and len(tasks(s.id)) == 2
+    s.close()
+
+
+def test_a_stricter_mode_holds_for_a_turn_that_is_running():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Later => SLOW 20 & SHELL touch strict.txt ; SAY ok")
+    s.rows(lambda r: r and r[0].get("doing", {}).get("what") == "writing")
+    s.cmd("permission.mode", mode="ask")
+    s.states("waiting_user")
+    assert not (Path(HOME) / "strict.txt").exists()
+    s.close()
+
+
+def test_the_same_chat_in_two_windows_has_one_that_runs_them():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Long => SLOW 60 & SAY fine ; SAY ok")
+    s.rows(lambda r: r and r[0].get("doing", {}).get("what") == "writing")
+    other = Screen(mode="off")
+    other.cmd("session.load", id=s.id)
+    other.until(lambda e: e["type"] == "children" and e["data"]["children"])
+    other.cmd("child.new", text="DO: SAY no")
+    other.until(lambda e: "open in another window" in str(e["data"].get("error")))
+    other.close()
+    s.states("done")
+    s.close()
+
+
+def test_a_child_cannot_be_opened_as_a_chat_and_goes_with_its_parent():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN One => SAY a ; SAY ok")
+    s.states("done")
+    sid, child = s.id, tasks(s.id)[0]["child_id"]
+    s.cmd("session.load", id=child)
+    s.until(lambda e: "belongs to another one" in str(e["data"].get("error")))
+    s.until(lambda e: e["data"].get("state") == "done" and "heard One" in str((e["data"].get("result") or {}).get("text")))
+    s.cmd("session.new")
+    s.cmd("session.delete", id=sid)
+    s.until(lambda e: e["data"].get("state") == "deleted")
+    assert not store.path(sid).exists() and not store.path(child).exists()
+    s.close()
+
+
+def test_what_was_saved_by_the_first_version_opens():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Old => SAY from before ; SAY ok")
+    s.states("done")
+    s.close()
+    sid = s.id
+    task = tasks(sid)[0]
+    old = {"task_id": task["task_id"], "child_id": task["child_id"], "title": "Old", "origin": "parent", "provider": "openai",
+           "model": "fake-1", "effort": "", "mode": "off", "tools": None, "apps": [], "cwd": HOME, "policy": {"max_rounds": 0},
+           "state": "done", "paused": False, "stop": "done", "started": task["started"], "ended": task["ended"], "active_seconds": 4.5,
+           "result": "from before", "notices": [], "delivered": True, "delivered_at": "", "parent_text": "x"}
+    (store.path(sid) / "children.json").write_text(json.dumps({"tasks": [old], "pending_questions": []}))
+    chat = store.path(task["child_id"]) / "messages.jsonl"
+    lines = chat.read_text().splitlines()
+    first = json.loads(lines[0])
+    first["text"] = "<child_agent>\nYou are a child agent.\n</child_agent>\n\n" + first["text"]
+    chat.write_text("\n".join([json.dumps(first), *lines[1:]]) + "\n")
+    s = Screen(mode="off")
+    s.cmd("session.load", id=sid)
+    row = s.states("done")[0]
+    assert row["secs"] == 4.5 and row["said"] == "from before", row
+    past = s.watch(row["child_id"])
+    assert next(e for e in past if e["data"].get("state") == "user")["data"]["token"] == "DO: SAY from before"
+    s.cmd("child.input", child_id=row["child_id"], text="DO: SAY still works")
+    s.child(lambda e: e["data"].get("state") == "done")
+    s.close()
+
+
+if __name__ == "__main__":
+    only, failed = (sys.argv[1:] or [""])[0], 0
+    for name, fn in list(globals().items()):
+        if not name.startswith("test_") or only not in name: continue
+        began = time.monotonic()
+        try: fn(); print(f"ok   {name} ({time.monotonic() - began:.1f}s)", flush=True)
+        except Exception as e:
+            failed += 1
+            print(f"FAIL {name}: {type(e).__name__} {e}", flush=True)
+    sys.exit(1 if failed else 0)

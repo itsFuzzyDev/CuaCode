@@ -108,12 +108,14 @@ class Session:
     # replay only reads the keys it knows, so `ts` never reaches the provider.
     def add_user(self, text: str, images: list = None, note: bool = False,
                  said: list = None, show: str = None, clock: str = "", voice: bool = False,
-                 sender: str = "user"):
+                 sender: str = ""):
         # Asked before the record is appended, and at all because add_user also carries
         # runtime notices: a background job finishing must not name the conversation.
         first = not any(r.get("t") == "user" for r in self._records) and \
                 not any(r.get("t") == "user" for r in self._pending)
-        rec = {"t": "user", "ts": store.now_iso(), "text": text, "sender": sender or "user"}
+        rec = {"t": "user", "ts": store.now_iso(), "text": text}
+        # Who wrote it, where that is not the person: `agent` for the one that started this chat.
+        if sender == "agent": rec["sender"] = sender
         # Runtime text the worker put in front of the model rather than the person's own
         # words: a stale todo, a steer note, a job that finished. Still a user record,
         # because that is the turn the provider was handed -- but a reopened
@@ -172,9 +174,8 @@ class Session:
         about this machine: a reopened conversation has to be able to say a peer said
         this, and who the peer was. replay folds it into the user turn it rode, the
         same way and for the same reason."""
-        self._pending.append({"t": "peer", "ts": store.now_iso(), "sender": "agent",
-                              "from": from_id, "from_name": from_name,
-                              "from_cwd": from_cwd, "text": text})
+        self._pending.append({"t": "peer", "ts": store.now_iso(), "from": from_id,
+                              "from_name": from_name, "from_cwd": from_cwd, "text": text})
 
     def set_title(self, title: str, source: str = "auto"):
         self.meta["title"], self.meta["title_source"] = title, source

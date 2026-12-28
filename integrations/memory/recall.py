@@ -131,8 +131,13 @@ def _session_hits(q: set, path: str, sid: str, deictic: bool) -> list:
     worth of screenshots.
     """
     here = os.path.abspath(os.path.expanduser(path)) if path else ""
-    metas = [m for m in store.list_sessions()[:SESSION_POOL]
-             if m.get("id") != sid and (m.get("title") or m.get("cwd"))
+    # What a child did is in the chat that started it, as its result.
+    chats = store.list_sessions()
+    # A child knows of the chat it was started from.
+    kin = {sid, *(m.get("parent") for m in chats if m.get("id") == sid)}
+    whole = [m for m in chats if not m.get("parent")]
+    metas = [m for m in whole[:SESSION_POOL]
+             if m.get("id") not in kin and (m.get("title") or m.get("cwd"))
              and int(m.get("turns") or 0) >= MIN_TURNS]
     if not metas: return []
     docs = [tokens(" ".join([m.get("title", ""), os.path.basename(m.get("cwd", "") or ""),

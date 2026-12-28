@@ -1,7 +1,6 @@
 """The `workflow` tool: run one stored orchestration script.
 
-The installed list is read off disk at load time by describe() and schema(), as
-in the agent tool.
+The installed list is read off disk at load time by describe() and schema().
 """
 from handler.agent import workflow as wf, ephemeral
 from tools.loader import brief_body

@@ -34,9 +34,6 @@ if "--wire" in argv:
     print(json.dumps(wire_doc(), indent=2))
     sys.exit(0)
 
-child = argv.index("--child") if "--child" in argv else -1
-parent = argv[child + 1] if child >= 0 and child + 1 < len(argv) else ""
-if child >= 0 and not parent:
-    print("main.py --child needs the parent session id", file=sys.stderr)
-    sys.exit(2)
-serve(Worker(IPC(), detached="--detached" in argv, child_parent=parent))
+# A worker that another one runs, for an agent that chat started: `--child <that chat>`.
+parent = argv[argv.index("--child") + 1] if "--child" in argv[:-1] else ""
+serve(Worker(IPC(), detached="--detached" in argv, parent=parent))

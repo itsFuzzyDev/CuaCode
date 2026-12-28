@@ -15,7 +15,10 @@ any frontend works with the same worker.
 main.py                 the IPC loop: commands in, token/status events out
 handler/agent/main.py   generate(), the round loop of every agent run
 handler/agent/          providers (ollama/openai/anthropic dialects), effort ladder,
-                        subagent runner, workflow runner, parallel/pipeline
+                        subagent runner (ephemeral.py), workflow runner, parallel/pipeline
+handler/children.py     the agents a chat starts with the child tool: a worker process each,
+                        children.json, and what the parent hears of them
+handler/applocks.py     one agent in a Mac app at a time, over every worker
 handler/goals.py        /goal: the command, and when a turn continues
 handler/session/        conversation records, replay, blobs, ~/.cuacode paths
 handler/config.py       providers, keys, models, learned quirks
@@ -48,8 +51,10 @@ config.json      providers, API keys (0600), model, params, model_params,
                  learned quirks
 AGENTS.md        the user's standing instructions, in every system prompt
 sessions/        one directory per conversation, canonical records
-                 (todo.json, blobs/, screenshots/, notebook/)
-subagents/*.md   subagents the agent tool runs
+                 (todo.json, blobs/, screenshots/, notebook/). A chat that started
+                 other agents has children.json, and each of those has its own directory
+                 with `parent` in its meta.json
+subagents/*.md   subagents that workflows run
 workflows/*.py   scripts the workflow tool runs
 skills/<name>/   skills, each with a SKILL.md. `always: true` in one's
                  frontmatter, or its name in config.json's always_skills,
@@ -132,8 +137,18 @@ The cost of each round is stored on the assistant record (`u`) and added up in `
 `./run.sh --usage` add up all sessions. Input is counted as billed, which includes the prompt again in every
 round.
 
-Subagents and workflows use the same `generate()`. A subagent has its own system prompt, fewer tools and a
-schema to fill in. A workflow is a script that runs several subagents.
+The child tool starts full agents. Each has its own chat and its own `main.py --child <parent>` process,
+which `handler/children.py` drives over the same pipe a frontend uses. The user knows them as subagents: the
+box around the message shows how many there are, and `/subagents` or a click on it opens the list. From there
+the user can open one, write to it, answer it, stop it, or start one of their own. They hold still while
+another chat is open and stop when CuaCode closes, but their chats stay and a message continues one. Only
+Clovi can show them, so the tool is not there in other frontends.
+
+`/settings`, Subagents says how many run at once and how much you use them (`subagents` in `config.json`). A
+chat is told of it with the next message.
+
+The subagent files in `~/.cuacode/subagents` and workflows are something else, and use the same `generate()`. Such
+a subagent has its own system prompt, fewer tools and a schema to fill in. A workflow is a script that runs several subagents.
 
 A subagent uses the conversation's model unless its frontmatter names another. `model:` changes the model at
 the same provider. `provider:` uses another entry in `config.json` and that entry's model. Use a small model

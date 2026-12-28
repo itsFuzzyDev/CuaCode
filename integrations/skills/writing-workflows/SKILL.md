@@ -1,13 +1,13 @@
 ---
 name: writing-workflows
-description: Write a workflow, a script that runs several subagents in a fixed order. Use when a job has the same steps every time and one agent call is not enough.
+description: Write a workflow, a script that runs several subagents in a fixed order. Use when a job has the same steps every time.
 ---
 A workflow is a Python file with a `run(args)`. Write it to
 `~/.cuacode/workflows/<name>.py` with the file tool; you can run it from your
 next turn. Never write to the repo's `integrations/workflows/`.
 
-Write one when a job has the same stages every time. For a single agent call, use
-the agent tool.
+Write one when a job has the same stages every time. To hand one job to another
+agent, use the child tool.
 
 ## The file
 

@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["spawn", "send", "status", "list", "answer", "cancel"],
+      "description": "What to do"
+    },
+    "title": {"type": "string", "description": "spawn: two to four words for the user's list"},
+    "task": {"type": "string", "description": "spawn: everything the child needs to know, since it cannot see this chat"},
+    "wait": {"type": "boolean", "description": "spawn: wait up to 45 seconds for the result"},
+    "cwd": {"type": "string", "description": "spawn: the folder it works in, such as a git worktree"},
+    "tools": {"type": "array", "items": {"type": "string"}, "description": "spawn: the only tools it may use"},
+    "mode": {"type": "string", "enum": ["ask", "auto", "bypass", "off"], "description": "spawn: a permission mode that asks more than yours"},
+    "provider": {"type": "string", "description": "spawn: another provider than yours"},
+    "model": {"type": "string", "description": "spawn: another model than yours"},
+    "effort": {"type": "string", "description": "spawn: another effort than yours"},
+    "child_id": {"type": "string", "description": "send: which child"},
+    "text": {"type": "string", "description": "send: the message"},
+    "task_id": {"type": "string", "description": "status, answer, cancel: which task"},
+    "question_id": {"type": "string", "description": "answer: which question"},
+    "answer": {"type": "string", "description": "answer: the answer"}
+  },
+  "required": ["action"]
+}
