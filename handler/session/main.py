@@ -70,8 +70,7 @@ class Session:
 
     @property
     def goal(self) -> dict:
-        """What has to be true before the agent stops: `text`, when it was `since`, and how many
-        `checks` there were. Empty with no goal."""
+        """The /goal of this conversation, empty when there is none. `handler/goals.py` has its fields."""
         return self.meta.get("goal") or {}
 
     def set_goal(self, goal: dict = None):
@@ -155,7 +154,7 @@ class Session:
         self._pending.append({"t": "end", "ts": store.now_iso(), "how": how})
 
     def add_goal(self, text: str, tone: str):
-        """How a goal came out. For the screen that reopens this conversation, as an ending is."""
+        """How a goal ended, for a screen that opens this conversation again. No model gets it."""
         self._pending.append({"t": "goal", "ts": store.now_iso(), "text": text, "tone": tone})
 
     def add_recall(self, text: str):

@@ -11,7 +11,7 @@ record in the place of everything before that.
   left to a small helper and is not made out of other summaries.
 - **What the person said**, word for word. A summary of a correction is not the
   correction, and a model that lost one does the wrong thing with confidence.
-- **What the runtime knows for a fact**: the plan, the files that were changed, the
+- **What the runtime knows for a fact**: the plan, the files that were changed and read, the
   skills in force. Read out of the records, never remembered by a model.
 - **An index of sections.** The past cut into stretches of about SECTION_TOKENS, each
   summarized once from its own records and then left alone. `history` opens one.
@@ -73,6 +73,7 @@ SAID_ONE = 4000            # one message: a pasted log is not worth its length t
 SKILL_SHARE = 0.08         # of the target, for the skills in force
 SKILL_MOST = 24_000
 FILES_MOST = 40
+READ_MOST = 15             # files that were only read, by their paths
 FOLD_TO = 0.60             # of the trigger: compact down to here, not to the line
 MIN_FOLD_RECORDS = 3       # two records are not worth a model call
 MIN_SAVING_CHARS = 4000    # nor is freeing almost nothing
@@ -96,29 +97,26 @@ FAILED = "summary failed, open full if you need it"
 
 SUMMARY_PROMPT = """You summarize one stretch of a working conversation so an agent can find it again later.
 
-Everything before and after this stretch is kept or summarized elsewhere and you
-will not see it, so write only about what is here.
+You see only this stretch. What came before and after it is kept elsewhere, so write only about
+what is here.
 
 Write four fields:
 
-- long: what the user asked, in their words where the wording matters. What was
-  decided and why, including options rejected and the reason. What was built or
-  changed, by path. Exact file paths, function names, commands, identifiers,
-  versions and numbers, verbatim. What is still open, broken or unverified. Dead
-  ends, and anything that would be actively wrong to repeat.
-- short: one or two sentences, compressed from long. Concrete: name the task and
-  the outcome. Never write this on its own; it is a summary of long.
-- use_when: one line saying when to read this before acting. Name the files,
-  features and nouns a later task would mention, so the section can be found.
-- topic: two to five words naming the task, not the activity. "searchbar
-  multi-select", not "working on the TUI".
+- long: what the user asked, in their own words where the wording matters. What was decided and why,
+  with the options that were rejected. What was built or changed, by path. File paths, function names,
+  commands, identifiers, versions and numbers, copied exactly. What is still open, broken or not
+  checked. What was tried and failed, and what must not be tried again.
+- short: one or two sentences that summarize long. Name the task and the outcome.
+- use_when: one line that says when to read this section. Name the files, features and other words a
+  later task would mention.
+- topic: two to five words that name the task, such as "searchbar multi-select". "Working on the TUI"
+  is too vague.
 
 Rules:
-- No preamble. No "this conversation covered". Start with the content.
-- Facts, not narration. "port 8080 is taken by an old dev server" beats "we
-  discussed the port situation".
-- Never invent a detail to fill a gap. If the stretch does not say, leave it out.
-- Keep long under {budget} words. Shorter is better when nothing is lost.
+- Start with the content. Do not write an introduction such as "this conversation covered".
+- Write facts: "port 8080 is taken by an old dev server". Do not write "we discussed the port".
+- If the stretch does not say something, leave it out. Never invent a detail.
+- Keep long under {budget} words, and shorter if nothing is lost.
 - Write in the language the conversation is in."""
 
 SUMMARY_SCHEMA = {"properties": {
@@ -130,34 +128,33 @@ SUMMARY_SCHEMA = {"properties": {
     "topic": {"type": "string", "description": "Two to five words naming the task."}},
     "required": ["long", "short", "use_when", "topic"]}
 
-STATE_PROMPT = """You are part-way through a long working conversation, and the earlier part of it is about to leave your context. Write the note you will carry on from.
+STATE_PROMPT = """You are in the middle of a long working conversation, and its earlier part is about to leave your context. Write the note that you will continue from.
 
-You will have this note, the person's messages word for word, and the most recent
-messages as they were. Everything else you read here will be gone. Write what you would
-otherwise get wrong or have to find out again.
+Afterwards you will have this note, the person's messages word for word, and the latest messages as
+they were. Everything else here will be gone. Write down what you would otherwise get wrong or have to
+find out again.
 
 Use these headings, and leave one out when there is nothing under it:
 
 ## Goal
-What the person wants now, in their terms. When they changed their mind, the latest.
+What the person wants now, in their own terms. If they changed their mind, write the latest.
 
 ## How they want it done
-Every standing instruction, correction and preference: what they like, what they
-rejected and why, what not to touch. These are the easiest to lose and cost the most.
+Every instruction, correction and preference that still holds: what they like, what they rejected and
+why, what not to touch. Do not leave any out.
 
 ## Done
-What is finished, and which of it was checked and how. Do not call a thing done or
-verified that the conversation does not show was.
+What is finished, what was checked, and how. Call something done or checked only if the conversation
+shows it.
 
 ## In progress
-Exactly where the work is: the file, the function, what was just tried and what
-came of it.
+Where the work is now: the file, the function, what was just tried and what happened.
 
 ## Next
-The next concrete step, then what follows it.
+The next step, and what comes after it.
 
 ## Open
-Broken, unverified, waiting on the person, or asked for and not started.
+What is broken, not checked, waiting for the person, or asked for and not started.
 
 ## Facts to keep
 Paths, names, commands that work, ports, ids, versions, numbers, exactly as written.
@@ -167,12 +164,12 @@ Decisions and the reason for each.
 What was tried and failed, and why.
 
 Rules:
-- Under {budget} words. If it runs long, cut finished work first and what the person
-  asked for last.
-- Facts, not narration, and no preamble.
-- The end of the conversation is what is true. Where the previous note disagrees with
-  what came after it, the previous note is out of date.
-- Never invent a detail to fill a gap.
+- Stay under {budget} words. If it gets too long, cut finished work first, and what the person asked
+  for last.
+- Write facts, without an introduction.
+- The end of the conversation is the latest state. If the previous note disagrees with what came after
+  it, the previous note is out of date.
+- Never invent a detail.
 - Write in the language the conversation is in."""
 
 STATE_SCHEMA = {"properties": {
@@ -410,25 +407,50 @@ def changed_files(records: list) -> list[str]:
 _SKILL = re.compile(r'<skill name="([^"]*)" dir="([^"]*)">.*?</skill>', re.S)
 
 
-def skills_text(records: list, room: int) -> str:
-    """The skills loaded in these records, newest first: in full while there is room,
-    and past that by the file to read."""
+def read_files(records: list, changed: list, base: str) -> list[str]:
+    """Paths the file tool read that are not in `changed`: the most read first, then the newest."""
+    def full(path: str) -> str: return str((Path(base) / Path(path).expanduser()).resolve())
+    skip = {full(re.sub(r" \((moved|deleted)\)$", "", p)) for p in changed}
+    times, last = {}, {}
+    for n, (call, result) in enumerate(_results(records)):
+        args = call.get("args") or {}
+        path = str(args.get("path") or "")
+        if call.get("name") != "file" or args.get("action") != "read" or not path or "error" in result: continue
+        if full(path) in skip: continue
+        times[full(path)] = times.get(full(path), 0) + 1
+        last[full(path)] = (n, path)
+    order = sorted(times, key=lambda p: (times[p], last[p][0]), reverse=True)
+    return [last[p][1] for p in order]
+
+
+def _loaded_skills(records: list) -> dict:
+    """`{name: (dir, block)}` for each skill loaded in these records, the one loaded last at the end."""
     found = {}
-    for rec, pair in [(r, None) for r in records if r.get("t") in ("user", "recall")] + \
-                     [(None, p) for p in _results(records) if p[0].get("name") == "skill"]:
-        if pair:
-            got = pair[1].get("result")
-            if isinstance(got, dict) and got.get("name"):
-                found[got["name"]] = (got.get("dir") or "", f"<skill name=\"{got['name']}\" dir=\"{got.get('dir') or ''}\">\n"
-                                      f"{got.get('instructions') or ''}\n</skill>")
-        else:
-            for m in _SKILL.finditer(rec.get("text") or ""): found[m[1]] = (m[2], m[0])
-    out = []
-    for name, (where, body) in reversed(found.items()):
-        if len(body) <= room:
-            room -= len(body); out.append(body)
-        else: out.append(f"{name}: read {where}/SKILL.md before going on with what it is for")
-    return "\n\n".join(out)
+    def add(name: str, where: str, block: str):
+        found.pop(name, None)          # loaded again, it moves to the end
+        found[name] = (where, block)
+    for rec in records:
+        if rec.get("t") in ("user", "recall"):
+            for m in _SKILL.finditer(rec.get("text") or ""): add(m[1], m[2], m[0])
+        elif rec.get("t") == "tool" and rec.get("name") == "skill" and isinstance(rec.get("result"), dict):
+            got = rec["result"].get("result")
+            if not isinstance(got, dict) or not got.get("name"): continue
+            name, where = got["name"], got.get("dir") or ""
+            add(name, where, f"<skill name=\"{name}\" dir=\"{where}\">\n{got.get('instructions') or ''}\n</skill>")
+    return found
+
+
+def skills_text(records: list, room: int) -> tuple[str, list[dict]]:
+    """The skills loaded in these records as text, the one loaded last first. A skill that does not fit
+    in `room` is only named, with the file to read. Also returns each skill's `name`, and `whole` for
+    whether its text is there."""
+    out, skills = [], []
+    for name, (where, block) in reversed(_loaded_skills(records).items()):
+        whole = len(block) <= room
+        if whole: room -= len(block)
+        out.append(block if whole else f"{name}: read {where}/SKILL.md before you use it again")
+        skills.append({"name": name, "whole": whole})
+    return "\n\n".join(out), skills
 
 
 def plan_text(session_dir) -> str:
@@ -655,18 +677,22 @@ def entry(n: int, got: dict, archive: str, a: int, b: int, records: list) -> dic
 
 
 def record_text(state: str, sections: list, asked: str = "", plan: str = "",
-                files: list = (), skills: str = "") -> str:
+                files: list = (), skills: str = "", read: list = ()) -> str:
     """The compact record's text. Rebuilt every time, never carried forward."""
-    parts = ["# Where things stand\n\n" + (state.strip() or "(no note could be written: go by the messages "
-                                             "below, and read a section before relying on what happened in it)")]
+    parts = ["# Where things stand\n\n" + (state.strip() or "(No note could be written. Use the messages below, "
+                                             "and read a section before you rely on what happened in it.)")]
     if plan: parts.append("# The to-do list\n\n" + plan)
     if files:
         more = f"\n- and {len(files) - FILES_MOST} more" if len(files) > FILES_MOST else ""
         parts.append("# Files changed so far, newest first\n\n" + "\n".join(f"- {f}" for f in files[:FILES_MOST]) + more)
-    if skills: parts.append("# Skills loaded earlier\n\nNobody is asking for these again. Follow one where "
-                             "what you are doing still calls for it.\n\n" + skills)
+    if read:
+        parts.append("# Files read and not changed, most used first\n\n"
+                     "These are only the paths. Read a file again when you need it.\n\n"
+                     + "\n".join(f"- {f}" for f in read[:READ_MOST]))
+    if skills: parts.append("# Skills loaded earlier\n\nFollow one of these if it still applies to what "
+                             "you are doing.\n\n" + skills)
     lines = ["# Sections, oldest first", "",
-             "The past, as it was when each was written. `history(id)` opens one."]
+             "Each describes how things were when it was written. `history(id)` opens one."]
     for n, s in enumerate(sections):
         topic = (s.get("topic") or "untitled").strip().rstrip(".")
         # What came of it, for the ones still likely to matter. The rest say when to look.
@@ -831,7 +857,16 @@ def check():
     assert changed_files(work) == ["/b", "/a"], changed_files(work)
     assert still_read(work, "/") == {str(Path(p).resolve()) for p in ("/b", "/d")}, still_read(work, "/")
     skill = [{"t": "recall", "text": 'skill loaded: x\n\n<skill name="x" dir="/s/x">\nbe brief\n</skill>'}]
-    assert "be brief" in skills_text(skill, 500) and skills_text(skill, 5).startswith("x: read /s/x/SKILL.md")
+    assert "be brief" in skills_text(skill, 500)[0] and skills_text(skill, 5)[0].startswith("x: read /s/x/SKILL.md")
+    # The one loaded last has the room, whoever loaded it, and loading one again counts.
+    old = did("skill", {"name": "old"}, {"result": {"name": "old", "dir": "/s/old", "instructions": "y" * 60}})
+    for order, whole in ((old + skill, "x"), (skill + old, "old"), (old + skill + old, "old")):
+        got = skills_text(order, 110)[1]
+        assert [g["name"] for g in got if g["whole"]] == [whole] and got[0]["name"] == whole, got
+    # What was read is told apart from what was changed, however either was written.
+    looked = sum((did("file", {"action": "read", "path": p}, {"result": {}}) for p in ("/w/one", "two", "/w/two", "a", "/w/gone", "/w/new")), [])
+    looked += did("file", {"action": "read", "path": "/w/never"}, {"error": "no such file"})
+    assert read_files(looked, ["/w/a", "gone (deleted)"], "/w") == ["/w/two", "/w/new", "/w/one"], read_files(looked, ["/w/a", "gone (deleted)"], "/w")
 
     # Three sections, cut on user turns, covering the fold exactly once. One block
     # is a request and the work after it, sized at one section.

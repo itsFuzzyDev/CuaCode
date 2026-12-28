@@ -791,7 +791,22 @@ pub fn compacted(did: &Compacted) -> String {
     out.join(", ")
 }
 
-/// What there is to read about it: the note the model goes on from, and what went wrong.
+/// Each path cut to its file name, with as many folders before it as it takes to tell it from the others.
+pub fn short_paths(paths: &[String]) -> Vec<String> {
+    let end = |path: &str, parts: usize| {
+        let all: Vec<&str> = path.split('/').collect();
+        all[all.len().saturating_sub(parts)..].join("/")
+    };
+    let short = |path: &String| {
+        let most = path.split('/').count();
+        let alone = |parts: &usize| paths.iter().filter(|p| *p != path).all(|p| end(p, *parts) != end(path, *parts));
+        end(path, (1..most).find(alone).unwrap_or(most))
+    };
+    paths.iter().map(short).collect()
+}
+
+/// The page about a compaction: what went wrong, the note the model continues from, and the files and
+/// skills it still knows.
 pub fn compacted_page(did: &Compacted) -> String {
     let mut out = Vec::new();
     if did.stale {
@@ -806,6 +821,18 @@ pub fn compacted_page(did: &Compacted) -> String {
     } else {
         out.push(did.note.trim().to_string());
     }
+    let mut list = |head: &str, mut rows: Vec<String>, more: usize| {
+        if more > 0 {
+            rows.push(format!("and {more} more"));
+        }
+        if !rows.is_empty() {
+            out.push(format!("## {head}\n{}", rows.iter().map(|row| format!("- {row}")).collect::<Vec<_>>().join("\n")));
+        }
+    };
+    let code = |paths: &[String]| paths.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>();
+    list("Files changed", code(&did.changed), did.changed_more);
+    list("Files read", code(&did.read), 0);
+    list("Skills", did.skills.iter().map(|s| if s.whole { s.name.clone() } else { format!("{}, which it has to read again", s.name) }).collect(), 0);
     out.join("\n\n")
 }
 

@@ -56,8 +56,8 @@ def _is_command(env: Envelope) -> bool:
 
 
 def _is_goal(env: Envelope) -> bool:
-    """Whether it is only a /goal, the one command that a running turn reads: with a goal set the
-    turn may not end for hours, and this is what ends it."""
+    """Whether this message is a /goal and nothing else. It is the one command that a running turn acts
+    on, because a turn with a goal can last for hours."""
     from handler.agent import inline
     said = inline.parse(str((env.data or {}).get("text") or ""))
     return [name for name, _ in said.blocking + said.parallel] == ["goal"]
@@ -249,7 +249,7 @@ class IPC:
         return self._take(lambda e: not _is_command(e))
 
     def take_goals(self) -> list[dict]:
-        """The same for each `/goal` typed meanwhile, which the worker acts on before the model reads it."""
+        """The same for each `/goal`. The worker runs it before the model reads it."""
         return self._take(_is_goal)
 
     def _take(self, wanted: Callable[[Envelope], bool]) -> list[dict]:

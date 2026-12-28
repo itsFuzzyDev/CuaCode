@@ -49,7 +49,7 @@ def blank() -> dict:
         # did before there was a setting.
         "compactor": {"provider": "", "model": ""},
         "permission": {"mode": "ask", "provider": "", "model": ""},
-        # Who checks whether a /goal is met. Blank is the conversation's own.
+        # The model that checks whether a /goal is met. Blank is the conversation's own.
         "goal": {"provider": "", "model": ""},
         # Where a chat is compacted the first time, where after that, and how much of its
         # recent end stays. None is by the model's size, the same as the first, and a share.

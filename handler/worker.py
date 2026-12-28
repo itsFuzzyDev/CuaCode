@@ -19,8 +19,10 @@ from functools import partial
 from urllib.parse import urlsplit
 
 from handler import cachelife, compaction, computer, config, context, environment, faults, gate, peers, usage, version
-from handler.agent import compact, goal, inline, interrupt, stepname
+from handler.agent import compact, inline, stepname
 from handler.agent.main import compacting, failure, generate
+from handler.faults import Refused
+from handler.goals import Goals
 from tools.loader import registry
 from handler.agent import providers
 from handler.session import store
@@ -84,10 +86,6 @@ SIDE_JOBS = {"vision": "images", "steps": "step names", "compactor": "chat summa
              "permission": "auto approvals", "goal": "goal checks"}
 
 
-class Refused(ValueError):
-    """A /command that did nothing, with the whole sentence that says why."""
-
-
 class Worker:
     """One process's agent. One conversation at a time, swapped by session.new/load."""
 
@@ -118,10 +116,7 @@ class Worker:
         # Set when a turn is cancelled, spent on the next one. It has to travel between
         # turns: it is a user message, and the user is about to send one of their own.
         self.pending_note = ""
-        # A /goal that was typed into a turn and set, for the model to read at the next round.
-        self._set_midway = []
-        # Whether a tool ran since the goal was last checked, and how many checks found none did.
-        self._acted, self._still = False, 0
+        self.goals = Goals(self)
         # The last title sent, so the same one is not sent twice. None rather than "",
         # because "no name yet" is worth saying once: after a swap the title is stale.
         self._last_title = None
@@ -225,7 +220,7 @@ class Worker:
         and which of those are set for this chat only."""
         out = {"provider": self.sess.provider, "model": self.sess.meta.get("model", ""),
                "effort": self.sess.effort, "mode": self.mode, "own": self.own_names(),
-               "goal": self.goal_fields(),
+               "goal": self.goals.fields(),
                **self.cache_fields()}
         # No window beats a window somebody invented.
         if window := config.context_window(self.sess.provider, self.sess.meta.get("model", "")):
@@ -451,22 +446,25 @@ class Worker:
         """
         res = inline.parse(text)
         names = res.blocking or res.parallel
-        notices = []
+        notices, keep = [], not res.blocking
         for name, arg in names:
             # With an argument it changed something, and without one it was a question.
             tone = "good" if arg else "info"
             try: notice = self.run_inline(name, arg)
-            except Refused as e: notice, tone = str(e), "warn"
+            except Refused as e:
+                notice, tone = str(e), "warn"
+                # `/goal resume` without a goal has nothing in it for the model.
+                if name == "goal": keep = False
             except ValueError as e: notice, tone = f"/{name} did not work. {e}", "warn"
             if notice: notices.append((notice, tone))
         if res.blocking and res.text.strip():
             # Said, because the rest of the line is a request nobody is answering.
             notices.append(("Only the command ran. The rest of your message was not sent.", "warn"))
-        return (None if res.blocking else res.text), notices
+        return (res.text if keep else None), notices
 
     def run_inline(self, name, arg) -> str:
         """Run one inline command, returning the notice line to show the user."""
-        if name == "goal": return self.goal_command(arg)
+        if name == "goal": return self.goals.command(arg)
         arg, here = inline.scoped(arg)
         if name == "provider":
             if not arg: return f"The provider is {self.settings['provider']}, with {self.model_name()}"
@@ -545,87 +543,6 @@ class Worker:
             return f"CuaCode {version.stamp()}. `cuacode doctor` checks for a newer one."
         return None
 
-    # ---- the goal ----
-
-    def goal_fields(self, checking: bool = False) -> dict:
-        """The goal as a frontend is told of it, empty with none."""
-        return {**self.sess.goal, "checking": checking} if self.sess.goal else {}
-
-    def goal_command(self, arg: str) -> str:
-        """`/goal`: set one, ask about it with nothing after it, or `clear` it."""
-        now = self.sess.goal
-        if arg == "clear":
-            if not now: raise Refused("There is no goal to clear")
-            self.sess.set_goal()
-            return "The goal is cleared"
-        if arg:
-            self.sess.set_goal({"text": arg, "since": int(time.time()), "checks": 0})
-            self._still = 0
-            # The note that goes to the model with it says so on the screen.
-            return ""
-        if not now: return "There is no goal. Set one with /goal and what has to be true, such as /goal all tests pass"
-        last = f"\nStill missing at the last check: {now['last']}" if now.get("last") else ""
-        return f"The goal is: {now['text']}\n{self._spent_on(now)}{last}\n/goal clear ends it."
-
-    @staticmethod
-    def _spent_on(now: dict) -> str:
-        n, mins = now.get("checks", 0), max(int(time.time()) - now.get("since", 0), 0) // 60
-        return f"Checked {n} time{'' if n == 1 else 's'} in {f'{mins // 60}h {mins % 60:02d}m' if mins >= 60 else f'{mins}m'}."
-
-    def _hear_goals(self):
-        """Act on each /goal typed into this turn. One that was set waits for `steer`."""
-        for m in getattr(self.ipc, "take_goals", list)():
-            left, notices = self.inline(m["text"])
-            for notice, tone in notices:
-                self.ipc.send("token", {"state": "notice", "token": notice, "tone": tone, "status": "running"})
-            self.ipc.send("status", {"state": "goal", "goal": self.goal_fields()})
-            if left: self._set_midway.append(m)
-
-    def steer(self) -> list:
-        """What was typed since the last round, for the model."""
-        self._hear_goals()
-        got, self._set_midway = self._set_midway, []
-        return got + self.ipc.take_steer()
-
-    def unfinished(self, stop):
-        """Whether the agent may stop, asked by generate() when it wants to. None lets it, and
-        anything else is what it goes on with. Only a goal that is not met does that: when nobody
-        could say, or only the person can go on, the turn ends and the goal stays set."""
-        self._hear_goals()
-        now = self.sess.goal
-        # Set a moment ago, and the model has not read it.
-        if self._set_midway: return ""
-        if not now: return None
-        self._acted, self._still = False, 0 if self._acted else self._still + 1
-        yield {"type": "goal", "checking": True}
-        token = interrupt.Token()
-        state, got = interrupt.run(partial(goal.judge, now, self.sess.records(), self._spent_on(now), interrupt.ctx_with(self.ctx, token)),
-                                   stop=stop, token=token, label="checking the goal")
-        self._hear_goals()
-        if state != "done" or self.sess.goal is not now:
-            # Stopped, or it is another goal by now, or none.
-            yield {"type": "goal"}
-            return "" if self._set_midway else None
-        reason, verdict = got.get("reason", ""), got.get("verdict")
-        said, tone = "", "warn"
-        if verdict == "met":
-            self.sess.set_goal()
-            said, tone = f"Goal met: {reason}", "good"
-        else:
-            self.sess.set_goal({**now, "checks": now.get("checks", 0) + 1, **({"last": reason} if reason else {})})
-            if verdict == "blocked": said = f"The goal needs you: {reason}"
-            elif verdict != "not_met":
-                said = (f"It could not be checked whether the goal is met, so the agent stopped. The error was: {got.get('error') or 'no answer'}\n"
-                        "The goal is still set. Send a message to go on.")
-            elif self._still >= goal.STILL:
-                said = (f"Stopped, because {goal.STILL} checks in a row found that nothing had been done. Still missing: {reason}\n"
-                        "The goal is still set. Send a message to go on.")
-        yield {"type": "goal"}
-        if not said: return goal.unmet(now["text"], reason)
-        self.sess.add_goal(said, tone)
-        yield {"type": "notice", "local": True, "tone": tone, "text": said}
-        return None
-
     def fold_now(self) -> str:
         """Compact the conversation this instant and say what it bought.
 
@@ -687,7 +604,7 @@ class Worker:
         self.ctx["session"] = self.sess
         naming.set_live(self.sess)
         peers.become(self.sess.id)
-        self.pending_note, self._set_midway = "", []
+        self.pending_note, self.goals = "", Goals(self)
 
     def load_session(self, sid: str) -> None:
         """Open a conversation from disk and put it behind everything."""
@@ -701,8 +618,7 @@ class Worker:
         self.sess.commit()
         self.drop_empty()
         self.sess = loaded
-        # Its goal goes on from here. The time it was closed was not spent on it.
-        if self.sess.goal: self.sess.meta["goal"] = {**self.sess.goal, "since": int(time.time()), "checks": 0}
+        self.goals.opened()
         self.settle()
         self.messages = self.sess.messages()
         self.ctx["session"] = self.sess
@@ -710,7 +626,7 @@ class Worker:
         # The pid follows the session: a peer has to stop believing a worker
         # is holding the conversation it just navigated away from.
         peers.become(self.sess.id)
-        self.pending_note, self._set_midway = "", []
+        self.pending_note = ""
 
     # ---- the turn ----
 
@@ -788,8 +704,8 @@ class Worker:
                              **self.settings_fields()}
             return
         if any(name == "goal" for name, _ in inline.parse(text).parallel):
-            yield "status", {"state": "goal", "goal": self.goal_fields()}
-        self._acted, self._still = False, 0
+            yield "status", {"state": "goal", "goal": self.goals.fields()}
+        self.goals.begin_turn()
         # An allowlist naming a tool that is not installed is a typo, not a request
         # for a smaller toolbox: an agent with no tools would spend a turn finding
         # out, and report it as the model's failure rather than the caller's.
@@ -885,9 +801,8 @@ class Worker:
         # The block itself still rides beside the message for the model; on a peer turn
         # the peer state already said all of it, and drawing it twice is a row nobody
         # can read.
-        named = "" if peer_tag else computer.mentioned(text)
-        aim = "" if peer_tag else goal.mentioned(text)
-        for extra in (self.pending_note, *notes, docs, skill_block, named, aim):
+        about = [] if peer_tag else [computer.mentioned(text), self.goals.note(text)]
+        for extra in (self.pending_note, *notes, docs, skill_block, *about):
             if not extra: continue
             self.sess.add_recall(extra)
             providers.append_user_text(self.messages[-1], extra)
@@ -942,7 +857,7 @@ class Worker:
             """Called all over generate(), so a deadline is a cancel that costs
             nothing to add: the loop already checks this between chunks, between
             calls and inside its waits."""
-            return ipc.cancelled() or out_of_time()
+            return ipc.cancelled() or out_of_time() or self.goals.pausing
 
         # `None` until the loop object exists: everything from here to the first
         # chunk is inside the try, because beginning a run and then raising out of
@@ -960,7 +875,7 @@ class Worker:
                            cancelled=stop_now,
                            # A callable, not a list: generate() asks at the one point a
                            # user message is legal.
-                           steer=self.steer, unfinished=self.unfinished,
+                           steer=self.goals.steer, unfinished=self.goals.unfinished,
                            # Which mailbox the round seam drains. Not `ctx["session_dir"]`,
                            # which a subagent shares: a subagent is not the agent peers
                            # are talking to.
@@ -1042,7 +957,7 @@ class Worker:
                     # round goes back to its end and not to a place in the old one.
                     if chunk.get("stage") == "done": round_mark = len(self.messages)
                 elif typ == "goal":
-                    yield "status", {"state": "goal", "goal": self.goal_fields(bool(chunk.get("checking")))}
+                    yield "status", {"state": "goal", "goal": self.goals.fields(bool(chunk.get("checking")))}
                 elif typ == "retry":
                     # No "status" key, same as rate: a frontend must not be knocked off
                     # thinking or tooling by it.
@@ -1126,7 +1041,7 @@ class Worker:
                 elif typ == "tool_output":
                     result = chunk.get("result", {})
                     name = chunk.get("name")
-                    self._acted = True
+                    self.goals.worked = True
                     # Taken before the record is added: this is the index the call is
                     # filed under, and what tool.detail is asked for.
                     idx = sum(1 for r in self.sess.history() if r.get("t") == "tool")

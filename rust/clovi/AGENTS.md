@@ -114,19 +114,30 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
   is not asked for from another computer.
 - **A question stays in the chat with its answer under it**, on a `└` line. The answer is what went
   to the worker (`Transcript::asked`), so one that was turned down says that nobody answered.
+- **A compaction says what the model still knows.** Under its line are the files it changed, the files
+  it read and its skills, one line each, with as many names as fit. Opened, it shows the note and all
+  of the paths. The worker sends the same lists it gave the model (`compacted` in `WIRE.md`).
 - **What a message asks for by its name hangs from it**: each skill that was loaded, and computer
-  use, on a `└` line. "Also sent" is for what nobody asked for. The words "computer use", or asking
-  for it as "use my computer" does, light up as they are written (`composer::named`, `draw::glow`),
-  move while they are written, wait to be read or are worked on, and are still after that. Said more than once they are
-  all lit, and the first has the icon. `handler/computer.py` looks for the same words and tells the
-  model, so change both, and `rust/fixtures/computer_use.json`, which the tests of both read.
+  use, on a `└` line. "Also sent" is for what nobody asked for. "computer use" and
+  requests such as "use my computer" light up as they are written (`composer::named`,
+  `draw::glow`). The light moves until the agent has finished with the message. Every mention is lit,
+  and the first has the icon. `handler/computer.py` matches the same words. Change both together, and
+  `rust/fixtures/computer_use.json`, which the tests of both read.
 - **What a message loads has a colour of its own in it**, with a little of it behind the words: a
   file (`theme::file`) and a skill (`theme::skill`), only one that there is. Something new that a
   message can load by its name gets one too, and a `└` line. Those are still. Only computer use moves.
-- **A goal is on the line under the message** for as long as it is set, also while nothing runs,
-  since the next message goes on with it. The pill says when it is being checked. What a check found
-  is on a `└` line, and how the goal came out is a notice. The worker has all of it
-  (`handler/agent/goal.py`). Enter on `/goal` in the list writes it out, because it needs words.
+  `/goal` is the only command with a colour (`theme::goal`), because it is the only one that changes
+  what the model does. `goal:` has it too, once words follow (`composer::goal`). `inline.parse` has the
+  same rule. Change both together, and `rust/fixtures/goal.json`, which the tests of both read.
+- **A goal is a pill over the chat** (`draw::goal_pill`) for as long as it is set. It starts in the empty
+  row under the name. The person can drag it anywhere over the chat, and `goal_at` in `clovi.json`
+  keeps the place as a share of the room, so that it fits any window. Under the pointer it shows the
+  whole goal. A press pauses or resumes it. While nothing works on the goal, the pill says "waiting"
+  or "paused" in amber, because the person has to act.
+- **What happens to a goal is in the chat.** What a check found missing is on a `└` line, and how the
+  goal ended is a notice. The pill at the message says when a check runs. The worker does all of this
+  (`handler/goals.py`). Enter on `/goal` in the list writes it out and opens a list of what can follow
+  it (`menu::goals`).
 - **A selection stays marked** until a key or a press, and the chat goes on under it. The "Reply"
   button by it puts it in the message as a chip (`Chip::Quote`), which goes out as `> ` lines.
 - **How the agent looks on the screen is the worker's to keep** (`app.look`, `looks.json`), since

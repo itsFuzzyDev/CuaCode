@@ -400,9 +400,8 @@ impl Draft {
 
     // ---- drawing
 
-    /// Which picture each unit is, counting from one. A character is `FIRST` or `REST` where it is
-    /// of words that name computer use, `FIRST` only once: it is one thing however often it is
-    /// said, so it has one icon. Zero for everything else.
+    /// Which picture each unit is, counting from one. A character in words that name computer use is
+    /// `REST`, and the very first one is `FIRST`, which is where the icon goes. Zero for all else.
     fn numbers(&self) -> Vec<usize> {
         let mut n = 0;
         let mut out: Vec<usize> = self
@@ -495,7 +494,8 @@ impl Draft {
     /// `is_skill` is whether there is a skill called this.
     pub fn runs(&self, (from, to): (usize, usize), is_skill: impl Fn(&str) -> bool) -> Vec<(String, Style)> {
         let numbers = self.numbers();
-        let skills = skills(&self.chars(), is_skill);
+        let said = self.chars();
+        let (skills, goal) = (skills(&said, is_skill), goal(&said));
         let fg = |colour| Style::new().fg(colour);
         let mut out: Vec<(String, Style)> = Vec::new();
         for at in from..to {
@@ -504,6 +504,7 @@ impl Draft {
                     out.extend(icons::pointer().filter(|_| numbers[at] == FIRST));
                     (c.to_string(), fg(theme::computer()))
                 }
+                Unit::Char(c) if goal.is_some_and(|(from, to)| (from..to).contains(&at)) => (c.to_string(), theme::goal(theme::page())),
                 Unit::Char(c) if skills.iter().any(|&(from, to)| (from..to).contains(&at)) => (c.to_string(), theme::skill(theme::page())),
                 Unit::Char(c) => (c.to_string(), fg(theme::text())),
                 Unit::Chip(chip @ Chip::File(_)) => (label(chip, 0), theme::file(theme::page())),
@@ -535,23 +536,23 @@ impl Draft {
 const FIRST: usize = 1;
 const REST: usize = 2;
 
-/// Where computer use is named in this, each from where to where: "computer use", or asking for
-/// it as "use my computer" does. The worker looks for the same (`handler/computer.py`), to tell the
-/// model of it, and `fixtures/computer_use.json` holds both to it.
+/// Where `said` names computer use, each as (start, end): "computer use", or a request such as "use my
+/// computer". `handler/computer.py` matches the same words, and the tests of both read
+/// `fixtures/computer_use.json`.
 pub fn named(said: &[char]) -> Vec<(usize, usize)> {
     let (mut out, mut at) = (Vec::new(), 0);
     while at < said.len() {
-        let to = asked(said, at);
-        out.extend(to.map(|to| (at, to)));
-        at = to.unwrap_or(at + 1);
+        let end = named_from(said, at);
+        out.extend(end.map(|end| (at, end)));
+        at = end.unwrap_or(at + 1);
     }
     out
 }
 
-/// Where computer use ends when it is named from here on: not in a longer word, nor in a path,
-/// nor where the next word makes it another thing, as in "use computer vision".
-fn asked(said: &[char], from: usize) -> Option<usize> {
-    // The longer of two that start the same is first.
+/// The end of the words that name computer use and start at `from`, if there are any. Not inside a
+/// longer word or a path, and not where the next word changes the meaning ("use computer vision").
+fn named_from(said: &[char], from: usize) -> Option<usize> {
+    // Where two start the same, the longer one comes first.
     const DOING: &[&str] = &["using", "use", "controlling", "control", "operating", "operate", "take over", "take control of"];
     const OTHER: &[&str] = &[
         "use", "vision", "science", "graphics", "algebra", "architecture", "engineering", "network", "networks", "networking", "program",
@@ -594,6 +595,16 @@ pub fn skills(said: &[char], is_skill: impl Fn(&str) -> bool) -> Vec<(usize, usi
         .map(|at| (at, at + 1 + said[at + 1..].iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-')).count()))
         .filter(|&(from, to)| is_skill(&said[from + 1..to].iter().collect::<String>()))
         .collect()
+}
+
+/// Where a message starts with `/goal`, or with `goal:` and words after it, as (start, end).
+/// `inline.parse` in the worker has the same rule.
+pub fn goal(said: &[char]) -> Option<(usize, usize)> {
+    let start = said.iter().position(|c| !c.is_whitespace())?;
+    let end = start + said[start..].iter().take_while(|c| !c.is_whitespace()).count();
+    let word: String = said[start..end].iter().collect();
+    let more = said[end..].iter().any(|c| !c.is_whitespace());
+    (word == "/goal" || word == "goal:" && more).then_some((start, end))
 }
 
 /// What a menu puts in place of the word that opened it.

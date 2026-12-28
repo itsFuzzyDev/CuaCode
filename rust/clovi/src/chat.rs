@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use cuacode::steps::{self, Block, JOIN, Kind, Step, Tone, Turn};
 use cuacode::transcript::{Mood, Outcome, Row, Transcript};
-use cuacode::wire::Context;
+use cuacode::wire::{Compacted, Context, KeptSkill};
 use cuacode_term::markdown::formatted;
 use cuacode_term::picture::Pictures;
 use cuacode_term::text::{Link, Run, clip, clip_runs, columns, runs_width, wrap_runs};
@@ -17,7 +17,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::blocks::{self, Piece};
-use crate::composer::{named, skills};
+use crate::composer::{goal, named, skills};
 use crate::icons;
 use crate::menu::Item;
 use crate::prose::{self, Refs};
@@ -435,8 +435,7 @@ impl Chat {
         // The dot that is in the message box while somebody talks.
         let sign = if *voice { ("\u{25cf}", theme::blue()) } else { (">", theme::gray()) };
         let mark = |first| if first { Some(sign) } else { None };
-        // Only the first words that name computer use have it.
-        let mut icon = icons::pointer();
+        let mut paint = Paint::new(text, theme::raised(), theme::bright());
         for line in text.split('\n') {
             let first = mark(self.lines.len() == start);
             // What it is a reply to has a bar beside it, as a quote in an answer does.
@@ -444,7 +443,7 @@ impl Chat {
                 self.flow(row, self.margin, first, &[("│ ".to_string(), fg(theme::faint()))], &[(quoted.to_string(), fg(theme::soft()))], inner);
                 continue;
             }
-            self.wrapped(row, self.margin, first, &chips(line, look, theme::raised(), theme::bright(), &mut icon), inner);
+            self.wrapped(row, self.margin, first, &paint.line(line, look), inner);
         }
         // A picture is named in the text where it was sent from here. Reopened, or sent
         // from another frontend, its name is all there is.
@@ -747,10 +746,16 @@ impl Chat {
             Row::Notice { head, mood, .. } if log.compacted(row).is_some() => {
                 self.one(row, Some(Press::Toggle(row)), verb(head, news(*mood).1, fg(theme::soft())), width);
                 self.mark(look.is_open(row), news(*mood).1);
-                if let Some(did) = log.compacted(row).filter(|_| look.is_open(row)) {
+                let Some(did) = log.compacted(row) else { return };
+                if look.is_open(row) {
                     for runs in formatted(&steps::compacted_page(did), fg(theme::soft()), width.saturating_sub(self.margin + 2)) {
                         self.wrapped(row, self.margin + 2, None, &runs, width);
                     }
+                    return;
+                }
+                // Shortened to one line for each kind. Opened, all of it is there.
+                for (n, runs) in still_known(did, width.saturating_sub(self.margin + 2)).into_iter().enumerate() {
+                    self.wrapped(row, self.margin + 2, (n == 0).then_some(("└", theme::faint())), &runs, width);
                 }
             }
             // What it asked, and under it what was answered, as what a message loaded is
@@ -939,7 +944,7 @@ fn for_the_model(log: &Transcript, block: &Block) -> Option<usize> {
 }
 
 /// What the message asked for by its name, out of what went to the model beside it: the skills
-/// that were loaded, computer use, and a goal, which says here too that it is not met yet. One note can have several.
+/// that were loaded, computer use, and what is said about a goal. One note can have several.
 fn asked(told: &str) -> Vec<Vec<Run>> {
     let (mut out, mut head) = (Vec::new(), "");
     let gray = fg(theme::gray());
@@ -1017,6 +1022,53 @@ fn lead(margin: usize, mark: Mark) -> Run {
     (format!("{}{mark} ", " ".repeat(margin.saturating_sub(2))), fg(colour))
 }
 
+/// How wide the labels in `still_known` are.
+const LABEL: usize = 15;
+
+/// What the model still knows after a compaction: a line for each kind, with a label and as many names
+/// as fit in `room`.
+fn still_known(did: &Compacted, room: usize) -> Vec<Vec<Run>> {
+    let paths: Vec<String> = did.changed.iter().chain(&did.read).cloned().collect();
+    let mut changed: Vec<Run> = steps::short_paths(&paths).into_iter().map(|name| (name, fg(theme::soft()))).collect();
+    let read = changed.split_off(did.changed.len());
+    let skill = |s: &KeptSkill| match s.whole {
+        true => (s.name.clone(), theme::skill(theme::page())),
+        false => (format!("{} (to read again)", s.name), fg(theme::gray())),
+    };
+    let kinds = [
+        ("Files changed", changed, did.changed_more),
+        ("Files read", read, 0),
+        ("Skills", did.skills.iter().map(skill).collect(), 0),
+    ];
+    kinds.into_iter().filter(|(_, names, _)| !names.is_empty()).map(|(label, names, more)| names_line(label, &names, more, room)).collect()
+}
+
+/// A label, as many names as fit in `room` and at least one, and how many are left out. `more` is how
+/// many there are beyond `names`.
+fn names_line(label: &str, names: &[Run], more: usize, room: usize) -> Vec<Run> {
+    let left_out = |shown: usize| match names.len() - shown + more {
+        0 => String::new(),
+        n => format!("  +{n}"),
+    };
+    let width = |shown: usize| {
+        let words: usize = names[..shown].iter().map(|(name, _)| columns(name)).sum();
+        LABEL + words + 2 * (shown - 1) + columns(&left_out(shown))
+    };
+    let shown = (1..=names.len()).rev().find(|&n| width(n) <= room).unwrap_or(1);
+    let mut out = vec![(format!("{label:<LABEL$}"), fg(theme::gray()))];
+    for (n, name) in names[..shown].iter().enumerate() {
+        if n > 0 {
+            out.push(("  ".into(), fg(theme::faint())));
+        }
+        out.push(name.clone());
+    }
+    let left_out = left_out(shown);
+    if !left_out.is_empty() {
+        out.push((left_out, fg(theme::faint())));
+    }
+    out
+}
+
 /// Figures with dots between them, the dots quieter than the figures.
 pub fn dotted(text: &str, colour: Color) -> Vec<Run> {
     text.split_inclusive(JOIN)
@@ -1043,31 +1095,64 @@ fn hanging(runs: &[Run]) -> (Vec<Run>, Vec<Run>) {
     }
 }
 
-/// A line you wrote, in `words` on `ground`, with what was a chip in the colour it had.
-/// Computer use has its colour, and `icon` the first time, as it had while it was written.
-pub fn chips(line: &str, look: &Look, ground: Color, words: Color, icon: &mut Option<Run>) -> Vec<Run> {
-    let plain = fg(words);
-    chipped(line, look, ground, plain).into_iter().flat_map(|(text, style)| if style == plain { naming(&text, look, ground, plain, icon) } else { vec![(text, style)] }).collect()
+/// Draws the lines of one message as they looked in the message box: chips, skills, `/goal` and
+/// computer use in their colours.
+pub struct Paint {
+    ground: Color,
+    plain: Style,
+    /// The icon of computer use, until the first words that name it take it.
+    icon: Option<Run>,
+    /// Whether `/goal` is still to come. It is the first word of the message.
+    goal: bool,
 }
 
-/// Words with computer use named in them, wherever that is, and the skills asked for.
-fn naming(text: &str, look: &Look, ground: Color, plain: Style, icon: &mut Option<Run>) -> Vec<Run> {
-    let said: Vec<char> = text.chars().collect();
-    let skills = skills(&said, |name| look.skills.iter().any(|item| item.value == name));
-    let mut found: Vec<_> = named(&said).into_iter().map(|at| (at, false)).chain(skills.into_iter().map(|at| (at, true))).collect();
-    found.sort_unstable();
-    let (mut out, mut at) = (Vec::new(), 0);
-    for ((from, to), skill) in found {
-        out.push((said[at..from].iter().collect(), plain));
-        if !skill {
-            out.extend(icon.take());
-        }
-        out.push((said[from..to].iter().collect(), if skill { theme::skill(ground) } else { fg(theme::computer()) }));
-        at = to;
+impl Paint {
+    /// For the message `text`, drawn in the colour `words` on `ground`.
+    pub fn new(text: &str, ground: Color, words: Color) -> Paint {
+        let goal = goal(&text.chars().collect::<Vec<_>>()).is_some();
+        Paint { ground, plain: fg(words), icon: icons::pointer(), goal }
     }
-    out.push((said[at..].iter().collect(), plain));
-    out.retain(|(text, _): &Run| !text.is_empty());
-    out
+
+    pub fn line(&mut self, line: &str, look: &Look) -> Vec<Run> {
+        let mut out = Vec::new();
+        let mut rest = line;
+        if self.goal && !line.trim().is_empty() {
+            self.goal = false;
+            let start = line.len() - line.trim_start().len();
+            let end = line[start..].find(char::is_whitespace).map_or(line.len(), |n| start + n);
+            out.push((line[..start].to_string(), self.plain));
+            out.push((line[start..end].to_string(), theme::goal(self.ground)));
+            rest = &line[end..];
+        }
+        for (text, style) in chipped(rest, look, self.ground, self.plain) {
+            if style == self.plain {
+                out.extend(self.words(&text, look));
+            } else {
+                out.push((text, style));
+            }
+        }
+        out.retain(|(text, _)| !text.is_empty());
+        out
+    }
+
+    /// Words with no chip in them: the skills and computer use among them get their colours.
+    fn words(&mut self, text: &str, look: &Look) -> Vec<Run> {
+        let said: Vec<char> = text.chars().collect();
+        let skills = skills(&said, |name| look.skills.iter().any(|item| item.value == name));
+        let mut found: Vec<_> = named(&said).into_iter().map(|at| (at, false)).chain(skills.into_iter().map(|at| (at, true))).collect();
+        found.sort_unstable();
+        let (mut out, mut at) = (Vec::new(), 0);
+        for ((from, to), skill) in found {
+            out.push((said[at..from].iter().collect(), self.plain));
+            if !skill {
+                out.extend(self.icon.take());
+            }
+            out.push((said[from..to].iter().collect(), if skill { theme::skill(self.ground) } else { fg(theme::computer()) }));
+            at = to;
+        }
+        out.push((said[at..].iter().collect(), self.plain));
+        out
+    }
 }
 
 fn chipped(line: &str, look: &Look, ground: Color, plain: Style) -> Vec<Run> {
@@ -1205,6 +1290,24 @@ mod tests {
         let open = said(true);
         assert_eq!(open[1], format!("▾ {line}"));
         assert!(open.iter().any(|l| l.contains("1 of 13")) && open.iter().any(|l| l.contains("Rip out the old CSS")), "{open:?}");
+    }
+
+    #[test]
+    fn a_compaction_says_what_the_model_still_knows() {
+        let log = log(&[r##"{"type":"token","id":"a","data":{"state":"notice","token":"Compacted the chat","compacted":{"freed":9000,"note":"n","changed":["rust/clovi/src/draw.rs","rust/clovi/src/main.rs","rust/quik/src/main.rs"],"changed_more":2,"read":["tools/_mac.py"],"skills":[{"name":"unslop","whole":true},{"name":"how","whole":false}]}}}"##]);
+        let said = |all, width| Chat::build(&log, &Look { all, ..Look::default() }, width).lines.iter().map(|l| text(&l.line).trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+        // Two files of one name are told apart, and no other is any longer for it.
+        assert_eq!(said(false, 90)[1..], [
+            "└ Files changed  draw.rs  clovi/src/main.rs  quik/src/main.rs  +2",
+            "Files read     _mac.py",
+            "Skills         unslop  how (to read again)",
+        ]);
+        // One line each, however little room there is.
+        let narrow = said(false, 50);
+        assert!(narrow.len() == 4 && narrow[1].ends_with("draw.rs  clovi/src/main.rs  +3") || narrow[1].ends_with("draw.rs  +4"), "{narrow:?}");
+        // Opened, all of them are there, once.
+        let open = said(true, 90);
+        assert!(open.iter().any(|l| l.contains("rust/quik/src/main.rs")) && open.iter().any(|l| l.contains("and 2 more")) && !open.iter().any(|l| l.contains('└')), "{open:?}");
     }
 
     #[test]

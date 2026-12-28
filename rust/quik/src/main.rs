@@ -5801,7 +5801,7 @@ mod tests {
     #[test]
     fn a_compaction_opens_on_the_note() {
         let mut app = App::new(None);
-        app.feed(wire::parse(r###"{"type":"token","id":"a","data":{"state":"notice","token":"Compacted the chat, which freed about 274k tokens","compacted":{"freed":273604,"said":24,"sections":13,"failed":1,"note":"## Goal\nRip out the old CSS","stale":false}}}"###).unwrap());
+        app.feed(wire::parse(r###"{"type":"token","id":"a","data":{"state":"notice","token":"Compacted the chat, which freed about 274k tokens","compacted":{"freed":273604,"said":24,"sections":13,"failed":1,"note":"## Goal\nRip out the old CSS","stale":false,"changed":["app/old.css"]}}}"###).unwrap());
         let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
         term.draw(|f| draw(f, &mut app)).unwrap();
         app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
@@ -5809,7 +5809,7 @@ mod tests {
         assert!(rows[0].contains("Compacted the chat") && rows[0].contains("274k tokens freed"), "{rows:?}");
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let page: Vec<String> = app.opened.as_ref().expect("nothing opened").lines.iter().map(Line::to_string).collect();
-        assert!(page.iter().any(|l| l.contains("Rip out the old CSS")), "{page:?}");
+        assert!(page.iter().any(|l| l.contains("Rip out the old CSS")) && page.iter().any(|l| l.contains("app/old.css")), "{page:?}");
     }
 
     /// ctrl-o opens the calls: the conversation's own rows, newest first, so a

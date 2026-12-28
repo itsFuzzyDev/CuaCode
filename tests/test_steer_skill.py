@@ -161,7 +161,7 @@ for text, is_ in (("use computer use.", True), ("(computer use)", True), ("COMPU
                   ("a supercomputer use", False), ("see docs/computer-use.md", False), ("computer-use/main.py", False),
                   ("> computer use\n\nwhat is this?", False), ("> it said\n\ncomputer use", True), ("", False), (None, False)):
     check(f"mentioned in {text!r}: {is_}", bool(computer.mentioned(text)) == is_)
-# What clovi lights up is what the model is told of: its test reads the same file.
+# clovi's test reads the same file, so that it lights up the same words.
 for text, marked in json.loads((Path(__file__).resolve().parent.parent / "rust/fixtures/computer_use.json").read_text()):
     check(f"named in {text!r}: {marked}", [m.group() for m in computer._NAMED.finditer(text)] == marked)
 

@@ -92,6 +92,8 @@ pub enum Hit {
     Reply,
     /// The warning that the provider has let go of the chat. A press writes `/compact`.
     Cache,
+    /// The goal over the chat. A press pauses or resumes it, and a drag moves it.
+    Goal,
     /// The window being watched, or what the pill says about it.
     Watch,
     /// The newest message that has not been read, which comes back to be changed.
@@ -130,6 +132,14 @@ pub struct After {
 const COMPACT: &str = "/compact";
 /// How long without a key or the pointer counts as having been away.
 const AWAY: Duration = Duration::from_secs(60);
+
+/// The goal while it is held with the mouse.
+#[derive(Clone, Copy)]
+pub struct GoalDrag {
+    /// The column of the goal that is under the pointer.
+    pub column: u16,
+    pub moved: bool,
+}
 
 pub struct App {
     pub sess: Option<Session>,
@@ -184,7 +194,7 @@ pub struct App {
     /// What the screen last said about the cache, and since when a light goes over that.
     cached: Option<Cache>,
     lit: Option<Instant>,
-    /// When the message came to name computer use, while it does.
+    /// When the message first named computer use, while it does.
     pub named: Option<Instant>,
     /// When somebody last did anything here, the pointer too.
     here: Instant,
@@ -204,6 +214,10 @@ pub struct App {
     /// What the pointer is on.
     pub over: Option<Hit>,
     pressed: Option<Position>,
+    /// Every place the top left corner of the goal can have.
+    pub goal_room: Rect,
+    /// The goal while the button is down on it.
+    pub goal_drag: Option<GoalDrag>,
     pub select: Option<Select>,
     /// The words of a selection that stays, for a key to copy, where letting go does not.
     pub held: Option<String>,
@@ -348,6 +362,8 @@ impl App {
             copied: None,
             over: None,
             pressed: None,
+            goal_room: Rect::default(),
+            goal_drag: None,
             select: None,
             held: None,
             quit_asked: None,
@@ -1416,7 +1432,7 @@ impl App {
             // The provider being chosen from, or with no name the one in use.
             Kind::Models => ("model.list", if menu.provider.is_empty() { json!({}) } else { json!({ "name": menu.provider }) }),
             Kind::Sessions => ("session.list", json!({})),
-            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
+            Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
         };
         self.act(action, fields);
     }
@@ -1467,6 +1483,9 @@ impl App {
     /// Open, filter or close the list for the word being typed.
     fn follow_word(&mut self) {
         let (from, word) = self.draft.word();
+        if let Some(typed) = self.after_goal() {
+            return self.offer_goals(from, &typed);
+        }
         let mut chars = word.chars();
         let kind = chars.next().and_then(Kind::of);
         let typed = chars.as_str();
@@ -1494,6 +1513,29 @@ impl App {
         if let Some(menu) = &mut self.menu {
             menu.filter(typed, &self.recent);
         }
+    }
+
+    /// Show what can follow `/goal` in place of the word at `from`, which has `typed` so far. With
+    /// nothing that fits, the word is the goal itself and there is no list.
+    fn offer_goals(&mut self, from: usize, typed: &str) {
+        let rows = menu::goals(&self.snap().goal, self.running(), typed);
+        let keep = self.menu.as_ref().is_some_and(|m| m.anchor.is_none() || (m.kind == Kind::Goal && m.items == rows));
+        if keep || self.dismissed == Some(from) {
+            return;
+        }
+        self.menu = None;
+        if !rows.is_empty() {
+            let mut menu = Menu::new(Kind::Goal, Some(from));
+            menu.fill(rows, &self.recent);
+            self.menu = Some(menu);
+        }
+    }
+
+    /// The first word after `/goal `, while the caret is at its end.
+    fn after_goal(&self) -> Option<String> {
+        let said = self.draft.plain().filter(|said| said.chars().count() == self.draft.caret())?;
+        let typed = said.strip_prefix("/goal ")?.trim_start_matches(' ');
+        (!typed.contains(char::is_whitespace)).then(|| typed.to_string())
     }
 
     /// Take the row the list is on. `run` is enter, and without it, which is tab, a command
@@ -1628,8 +1670,8 @@ impl App {
             return;
         }
         let from = anchor.unwrap_or(0);
-        // A goal is nothing without its words, so they are asked for first.
-        let run = run && !(kind == Kind::Commands && value == "goal" && self.snap().goal.text.is_empty());
+        // `/goal` is written out and not run, because its own list comes next.
+        let run = run && !(kind == Kind::Commands && value == "goal");
         match kind {
             // Only when it is all there is: with a message under it, enter would take a
             // whole message for a command.
@@ -1637,7 +1679,17 @@ impl App {
                 self.draft.set("");
                 self.command(&value, "");
             }
-            Kind::Commands => self.draft.finish_word(from, Fill::Text(format!("/{value} "))),
+            Kind::Commands => {
+                self.draft.finish_word(from, Fill::Text(format!("/{value} ")));
+                if value == "goal" {
+                    self.follow_word();
+                }
+            }
+            Kind::Goal if run && !self.snap().goal.text.is_empty() => {
+                self.draft.set("");
+                self.send_text(&format!("/goal {value}"));
+            }
+            Kind::Goal => self.draft.finish_word(from, Fill::Text(value)),
             Kind::Skills => self.draft.finish_word(from, Fill::Text(format!("${value} "))),
             Kind::Files => {
                 let folder = self.folder();
@@ -2154,6 +2206,8 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.since_key = Instant::now();
                 self.pressed = Some(at);
+                let top = self.hits.iter().rev().find(|(rect, _)| rect.contains(at));
+                self.goal_drag = top.filter(|(_, hit)| *hit == Hit::Goal).map(|(rect, _)| GoalDrag { column: at.x - rect.x, moved: false });
                 if self.held.is_some() && self.hit(at) != Some(Hit::Reply) {
                     (self.select, self.held) = (None, None);
                 }
@@ -2161,6 +2215,12 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) => self.drag(at),
             MouseEventKind::Up(MouseButton::Left) => {
                 let pressed = self.pressed.take();
+                if self.goal_drag.take().is_some_and(|drag| drag.moved) {
+                    if let Err(e) = self.recent.put_goal() {
+                        self.say(format!("Where the goal is could not be saved. The error was: {e}"));
+                    }
+                    return;
+                }
                 // Words are only still marked here when the press was on what answers them.
                 if self.held.is_some() {
                     if self.hit(at) == Some(Hit::Reply) {
@@ -2234,6 +2294,14 @@ impl App {
     /// what is under the pointer does not move out from under it.
     fn drag(&mut self, at: Position) {
         let Some(from) = self.pressed else { return };
+        if let Some(drag) = &mut self.goal_drag {
+            drag.moved |= from != at;
+            if drag.moved {
+                let corner = Position::new(at.x.saturating_sub(drag.column), at.y);
+                self.recent.goal = crate::draw::share_of(self.goal_room, corner);
+            }
+            return;
+        }
         if self.held.is_some() || self.opened.is_some() || !self.area.contains(from) || (self.select.is_none() && from == at) {
             return;
         }
@@ -2345,6 +2413,13 @@ impl App {
                 self.go_ask(ask);
             }
             Hit::Newest => self.follow(),
+            Hit::Goal => {
+                // The worker reads it between two steps, so an earlier press can still be waiting.
+                if !steps::waiting(&self.log).iter().any(|(said, _)| said.starts_with("/goal")) {
+                    let pause = self.running() && self.snap().goal.paused == 0;
+                    self.send_text(if pause { "/goal pause" } else { "/goal resume" });
+                }
+            }
             Hit::Cache => {
                 // What was being written waits, or it would be taken for a part of the command.
                 if !self.draft.is_empty() && self.draft.plain().as_deref() != Some(COMPACT) {

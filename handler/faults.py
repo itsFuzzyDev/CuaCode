@@ -16,6 +16,10 @@ import sys
 _seen: set[str] = set()
 
 
+class Refused(ValueError):
+    """A /command that did nothing, with the whole sentence that says why."""
+
+
 def note(subject: str, error, next_move: str = "") -> str:
     """Say one failure, and return the sentence it said.
 

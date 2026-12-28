@@ -59,10 +59,9 @@ APPENDIX = f"""
 
 ## Returning your result
 
-Finish by calling `{SUBMIT}`. Its arguments are the entire result -- the caller
-sees nothing else you write, so do not summarize your findings in prose as
-well. If the material does not answer the question, say so *in the fields*
-rather than leaving them empty or refusing to call it."""
+Finish by calling `{SUBMIT}`. The caller sees only its arguments and nothing else
+you write. If the material does not answer the question, still call it and say so
+in the fields."""
 
 def _submit_tool(schema: dict, box: dict) -> Tool:
     """The caller's schema, wearing a tool for a hat.

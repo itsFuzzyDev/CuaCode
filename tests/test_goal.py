@@ -1,11 +1,11 @@
-"""A turn with a /goal goes on until another model says that it is met.
+"""A turn with a /goal continues until the checker says the goal is met.
 
-It is one turn for all of it, so what ends one, Esc or a budget, ends this too, and nothing may keep
-it going by accident: no answer about the goal is never taken for "not met".
+Esc and a budget still end it, and a check that gives no answer ends it too.
 
     python3 tests/test_goal.py
 """
 import copy
+import json
 import os
 import sys
 import tempfile
@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["CUACODE_HOME"] = tempfile.mkdtemp(prefix="goal-check-")
 
-from handler import commands
-from handler.agent import goal
+from handler import commands, goals
+from handler.agent import goal, inline
 from handler.agent import main as loop
 from handler.agent.providers.base import Delta
 from handler.protocol import IPC, Envelope
@@ -45,8 +45,8 @@ class FakeIPC:
 
 
 def start(verdicts, tools=True):
-    """A worker whose model uses a tool and then stops, over and over, and whose checks come out
-    like this, one after another. One that is a function is called."""
+    """A worker whose model calls a tool and then stops, again and again. The checker answers with
+    `verdicts` in order: a (verdict, reason), an exception to raise, or a function to call for one."""
     SENT.clear(), CHECKS.clear()
     left = list(verdicts)
 
@@ -69,12 +69,17 @@ def start(verdicts, tools=True):
     return w
 
 
+def notices_in(tokens):
+    """The notices, without the related chats and project docs that any message can bring up."""
+    said = [d["token"] for d in tokens if d.get("state") == "notice"]
+    return [n for n in said if "\n<recall" not in n and "\n<project_docs>" not in n]
+
+
 def run(w, text, **more):
     events = list(w.turn(text, **more))
     tokens = [d for kind, d in events if kind == "token"]
     ends = [d["state"] for d in tokens if d.get("state") in ("done", "cancelled", "error")]
-    # Without what is found for any message: related chats, and docs nobody has read.
-    return events, ends, [d["token"] for d in tokens if d.get("state") == "notice" and "\n<recall" not in d["token"] and "\n<project_docs>" not in d["token"]]
+    return events, ends, notices_in(tokens)
 
 
 def test_it_goes_on_until_it_is_met():
@@ -99,8 +104,7 @@ def test_it_goes_on_until_it_is_met():
     assert [m["role"] for m in again.messages()] == [m["role"] for m in now]
     w.ipc.sent.clear()
     commands.replay(w, Envelope("cmd", "1", {}))
-    back = [d["token"].split("\n")[0] for kind, d in w.ipc.sent
-            if d.get("state") == "notice" and "\n<recall" not in d["token"] and "\n<project_docs>" not in d["token"]]
+    back = [n.split("\n")[0] for n in notices_in(d for _, d in w.ipc.sent)]
     assert back == [n.split("\n")[0] for n in notices], back
 
 
@@ -110,6 +114,7 @@ def test_what_ends_it_without_being_met():
         w = start([verdict])
         _, ends, notices = run(w, "/goal deploy it")
         assert ends == ["done"] and notices[-1].startswith(says), (ends, notices)
+        assert "/goal clear" in notices[-1] or "Send a message" in notices[-1], "and it says what to do"
         assert w.sess.goal["text"] == "deploy it", "it is still set, for the next message"
     # The next message goes on with it.
     w = start([("blocked", "which account"), ("met", "it is up")])
@@ -118,11 +123,10 @@ def test_what_ends_it_without_being_met():
     # An agent that only talks is not asked for ever.
     w = start([("not_met", "nothing was run")] * 9, tools=False)
     _, ends, notices = run(w, "/goal deploy it")
-    assert ends == ["done"] and len(CHECKS) == goal.STILL and notices[-1].startswith("Stopped, because"), notices
+    assert ends == ["done"] and len(CHECKS) == goals.IDLE_CHECKS and notices[-1].startswith("Stopped, because"), notices
 
 
 def test_a_stop_and_a_budget_end_it():
-    w = start([])
     def esc():
         w.ipc.stopped = True
         threading.Event().wait(0.3)
@@ -151,10 +155,55 @@ def test_the_command_alone():
     w = start([])
     ask = lambda text: run(w, text)[2]
     assert ask("/goal")[0].startswith("There is no goal") and ask("/goal clear") == ["There is no goal to clear"]
-    w.goal_command("all tests pass")
+    w.goals.command("all tests pass")
     assert ask("/goal")[0].startswith("The goal is: all tests pass\nChecked 0 times")
     assert ask("/goal stop") == ["The goal is cleared"] and w.sess.goal == {}
     assert SENT == [] and CHECKS == [], "none of it is for a model"
+
+
+def test_it_is_paused_and_goes_on():
+    # Paused while it works, the turn ends at the next step with the goal kept, and what else was
+    # typed is left for the next turn.
+    w = start([("met", "it is up")])
+    left = []
+    w.ipc.take_steer = lambda: left.append("taken") or []
+    w.ipc.goals.append("/goal pause")
+    events, ends, notices = run(w, "/goal deploy it")
+    assert ends == ["cancelled"] and len(SENT) == 1 and not CHECKS and not left, (ends, len(SENT), CHECKS, left)
+    assert w.sess.goal["paused"] and w.sess.goal["text"] == "deploy it"
+    assert w.goals.command("").endswith("/goal resume goes on with it, and /goal clear ends it.")
+    # A message in between is only a message. The model hears once that it is paused.
+    assert run(w, "what is this for?")[1] == ["done"] and "Goal paused" in str(SENT[-1]) and not CHECKS
+    run(w, "and that?")
+    assert str(SENT[-1]).count("Goal paused") == 1 and not CHECKS
+    # It is still paused in a chat that is opened again, and the time in between does not count.
+    old = w.sess.id
+    w.new_session()
+    w.load_session(old)
+    assert w.sess.goal["paused"] and not run(w, "hello")[2][-1].startswith("Goal met")
+    w.sess.set_goal({**w.sess.goal, "since": 1000, "paused": 1060})
+    _, ends, notices = run(w, "/goal resume")
+    assert ends == ["done"] and notices[0].startswith("Goal resumed\n") and "deploy it" in notices[0], notices
+    assert notices[-1] == "Goal met: it is up" and w.sess.goal == {} and "in 1m" in CHECKS[0]
+
+
+def test_pausing_while_it_is_checked_ends_the_turn_as_done():
+    w = start([lambda: w.ipc.goals.append("/goal pause") or ("not_met", "more")])
+    _, ends, notices = run(w, "/goal deploy it")
+    assert ends == ["done"] and w.sess.goal["paused"] and not any("not met" in n for n in notices), (ends, notices)
+    # And resumed inside a turn, the model has the goal in front of it.
+    w = start([("met", "it is up")])
+    w.goals.command("deploy it"), w.goals.command("pause")
+    w.ipc.goals.append("/goal resume")
+    _, ends, notices = run(w, "what is this for?")
+    assert ends == ["done"] and notices[-1] == "Goal met: it is up" and "Goal resumed" in str(SENT[-1]) and "deploy it" in str(SENT[-1])
+
+
+def test_with_no_goal_there_is_nothing_to_go_on_with():
+    w = start([])
+    for word in ("pause", "resume", "clear"):
+        assert run(w, f"/goal {word}")[2] == [f"There is no goal to {word}"]
+    assert SENT == [], "and the model is not asked"
 
 
 def test_a_new_chat_has_none_and_an_old_one_keeps_its_own():
@@ -167,6 +216,23 @@ def test_a_new_chat_has_none_and_an_old_one_keeps_its_own():
     assert w.sess.goal["text"] == "deploy it" and w.sess.goal["checks"] == 0
 
 
+def test_what_sets_one():
+    """The composer lights the same ones, from the same file."""
+    said = json.loads((ROOT / "rust/fixtures/goal.json").read_text())
+    for text, word in said["sets"]:
+        got = inline.parse(text)
+        assert got.parallel == [("goal", text.strip()[len(word):].strip())] and not got.blocking, (text, got)
+        assert got.text.strip() == text.strip() and goal.mentioned(text), text
+    for text, _ in said["asks"]:
+        got = inline.parse(text)
+        assert [name for name, _ in got.blocking] == ["goal"] and not got.parallel and not goal.mentioned(text), (text, got)
+    for text in said["is_not"]:
+        got = inline.parse(text)
+        assert not got.parallel and not got.blocking and got.text == text, (text, got)
+    assert inline.parse("goal: clear").blocking == [("goal", "clear")]
+    assert inline.parse("goal:").text == "goal:", "nothing after it is only a word"
+
+
 def test_a_goal_typed_into_a_turn_is_read_in_it():
     ipc = IPC.__new__(IPC)
     ipc._steer_lock, ipc._steer, ipc.sees = threading.Lock(), [], lambda: True
@@ -176,6 +242,16 @@ def test_a_goal_typed_into_a_turn_is_read_in_it():
     assert [m["text"] for m in ipc.take_goals()] == ["/goal clear", "/goal it works"]
     assert [m["text"] for m in ipc.take_steer()] == ["words"]
     assert [e.data["text"] for e in ipc._steer] == ["/model x"], "that one is for after the turn"
+
+
+def test_the_checker_has_what_the_person_said_since():
+    w = start([("blocked", "a win"), ("met", "it is enough")])
+    run(w, "before all this")
+    run(w, "/goal win a round")
+    assert "(nothing)" in CHECKS[0], CHECKS[0]
+    run(w, "no win needed")
+    said = CHECKS[1].split("since the goal was set")[1].split("The end of the conversation")[0]
+    assert "no win needed" in said and "before all this" not in said and "/goal" not in said, said
 
 
 def test_the_end_of_the_conversation_is_what_is_read():

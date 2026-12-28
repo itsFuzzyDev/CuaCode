@@ -7,18 +7,17 @@ from handler.session import store
 # something models did without it: started over, reported on the compaction, or edited a
 # file from memory.
 COMPACTED = """<compacted>
-This conversation outgrew the context, so its earlier part was compacted into what is
-below. You are the same agent in the same conversation, part-way through the work. Go on
-from the messages after this block. Do not start over, do not redo what is listed as done,
-and do not bring up the compaction unless you are asked about it.
+This conversation became too long for the context, so its earlier part was compacted into the text
+below. You are the same agent in the same conversation, in the middle of the work. Continue from the
+messages after this block. Do not start over, do not redo what is listed as done, and do not mention
+the compaction unless you are asked about it.
 
-- What the person said is below word for word and it all still holds, a later message over
-  an earlier one. Where the note disagrees with their words or with the files, the note is
-  wrong.
-- File contents and command output from before this point are gone. Read a file again
-  before you change it.
-- When a detail matters and is not here, look before you guess: `history(id)` gives a
-  section's summary, and `history(id, mode="full")` its original messages.
+- What the person said is below, word for word, and all of it still holds. A later message wins over
+  an earlier one. If the note disagrees with their words or with the files, the note is wrong.
+- File contents and command output from before this point are gone. Read a file again before you
+  change it.
+- If you need a detail that is not here, look it up and do not guess. `history(id)` gives a section's
+  summary, and `history(id, mode="full")` gives its original messages.
 
 """
 

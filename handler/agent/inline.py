@@ -14,6 +14,7 @@ the rest of the message still generates.
 Dispatch lives in main.py, which holds the session and the config; this only
 decides what in the text is a command and what a command needs.
 """
+import re
 from dataclasses import dataclass
 
 from handler.agent.effort import LADDER
@@ -30,7 +31,7 @@ COMMANDS = (
     ("vision",   "Choose which provider reads images", True),
     ("effort",   "Set how hard it thinks: off, low, medium, high or max", True),
     ("cwd",      "Change the folder it works in", True),
-    ("goal",     "Keep working until something is true, such as: all tests pass", True),
+    ("goal",     "Keep working until something is true, such as: all tests pass. Or pause, resume, status, clear", True),
     ("compact",  "Summarize older messages to free up context, or set when that happens", True),
     ("context",  "Show what is using the context", False),
     ("usage",    "Show the tokens your chats have used", False),
@@ -48,8 +49,18 @@ ALIASES = {"compress": "compact"}
 # space in it, and every other command keeps the word rule.
 PATHS = frozenset({"cwd"})
 
-# What ends a goal, in place of one: `/goal clear`.
-GOAL_OVER = frozenset({"clear", "stop", "off", "none", "reset", "cancel"})
+# Words after /goal that are not a goal. "/goal done" ends the goal and does not set one called done.
+GOAL_WORDS = {
+    **dict.fromkeys(("clear", "stop", "off", "none", "reset", "cancel", "end", "done", "finish", "finished",
+                     "waive", "waived"), "clear"),
+    "pause": "pause",
+    "resume": "resume", "continue": "resume",
+    "status": "", "show": "",
+}
+
+# `/goal`, or `goal:` with words after it. Lower case only, because a pasted brief often starts with
+# "Goal:". `composer::goal` in clovi lights up the same words.
+_GOAL = re.compile(r"/goal(?=\s|$)|goal:(?=\s+\S)")
 
 # Said after the argument, the choice is for this chat and no other: `/model x -s`.
 THIS_CHAT = "-s"
@@ -110,14 +121,22 @@ def parse(text: str) -> Result:
     as `text`, so a parallel command leaves its message intact for the model. `cwd`'s argument is a path and takes the
     characters a word refuses (`/cwd /home/me/work`).
 
-    `/goal` takes all that is left of the message. One that sets a goal is work for the model too,
-    so it is parallel and its words stay in the text. Asking for the goal or ending it is not.
+    `/goal` takes the whole rest of the message. Setting or resuming a goal is parallel, because the
+    model gets the message too. Asking for it, pausing it and clearing it are blocking.
     """
     blocking, parallel, out = [], [], []
     i, n = 0, len(text or "")
     prose = False
     while i < n:
         c = text[i]
+        if not prose and (i == 0 or text[i - 1].isspace()) and (said := _GOAL.match(text, i)):
+            arg = text[said.end():].strip()
+            arg = GOAL_WORDS.get(arg.lower(), arg)
+            if arg in ("", "clear", "pause"): blocking.append(("goal", arg))
+            else:
+                parallel.append(("goal", arg))
+                out.append(text[i:])
+            break
         if not prose and c == "/" and (i == 0 or text[i - 1].isspace()) and i + 1 < n and text[i + 1].isalpha():
             # The name is the longest run of letters after the slash; a word
             # glued to it (providerfr) is not a command, so the next char must
@@ -129,14 +148,6 @@ def parse(text: str) -> Result:
             if name in _ALL and (j >= n or text[j].isspace()):
                 k = j
                 arg = ""
-                if name == "goal":
-                    arg = text[k:].strip()
-                    if arg.lower() in GOAL_OVER: arg = "clear"
-                    if arg in ("", "clear"): blocking.append((name, arg))
-                    else:
-                        parallel.append((name, arg))
-                        out.append(text[i:])
-                    break
                 # Only blocking commands take an argument (/provider fr);
                 # context and usage read nothing, so anything after is prose.
                 if name in _BLOCKING:

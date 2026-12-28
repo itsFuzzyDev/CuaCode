@@ -98,6 +98,21 @@ pub struct Compacted {
     pub note: String,
     /// The note is the one from the compaction before: a new one could not be written.
     pub stale: bool,
+    /// Files the model still knows by path, but not what is in them. `changed_more` counts the changed
+    /// ones that are not listed, and `read` has those it only read.
+    pub changed: Vec<String>,
+    pub changed_more: usize,
+    pub read: Vec<String>,
+    /// The skills it still has.
+    pub skills: Vec<KeptSkill>,
+}
+
+/// A skill after a compaction. Without `whole` the model has only the path of its file.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct KeptSkill {
+    pub name: String,
+    pub whole: bool,
 }
 
 /// The window the agent works in, behind the person's own: a `status` with `state: screen`.
@@ -225,18 +240,38 @@ pub struct Payload {
     pub result: Option<Value>,
 }
 
-/// What has to be true before the agent stops.
+/// The /goal of a chat: what has to be true before the agent stops. No text means there is none.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Goal {
-    /// Empty with no goal.
-    #[serde(default)]
     pub text: String,
-    /// How often it was found not to be met.
-    #[serde(default)]
+    /// How many checks found it not met.
     pub checks: i64,
-    /// Whether that is being found out now.
-    #[serde(default)]
+    /// Whether a check is running.
     pub checking: bool,
+    /// What the latest check found missing.
+    pub last: String,
+    /// When it was set, in seconds since 1970.
+    pub since: i64,
+    /// When it was paused, or zero.
+    pub paused: i64,
+}
+
+impl Goal {
+    /// The text on one line.
+    pub fn words(&self) -> String {
+        self.text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// `Checked 3 times in 12m 05s`. The time since it was paused does not count.
+    pub fn spent(&self) -> String {
+        if self.checks == 0 {
+            return "Not checked yet".into();
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let until = if self.paused > 0 { self.paused } else { now };
+        format!("Checked {} in {}", crate::steps::count(self.checks as usize, "time"), crate::steps::clock((until - self.since).max(0) as f64))
+    }
 }
 
 /// A name for an attachment. The payloads never come back on a replay: a

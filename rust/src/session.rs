@@ -188,8 +188,9 @@ pub fn compact_state(snap: &mut Snapshot, stage: &str, folded: i64, freed: i64) 
 impl Snapshot {
     /// The goal on one line, for the row that says what this chat runs on.
     pub fn goal_words(&self) -> Option<String> {
-        let words = self.goal.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        (!words.is_empty()).then(|| format!("Goal: {words}"))
+        let words = self.goal.words();
+        let said = if self.goal.paused > 0 { "Goal, paused" } else { "Goal" };
+        (!words.is_empty()).then(|| format!("{said}: {words}"))
     }
 
     /// `Compacting the chat, 3 of 14`, while one is going on.

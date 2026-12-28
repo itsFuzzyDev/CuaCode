@@ -45,6 +45,29 @@ def a_worker(rounds=60):
     return w
 
 
+def test_what_it_still_knows_is_said():
+    """The model and the person get the same lists, also when the chat is opened again."""
+    w = a_worker(rounds=0)
+    home = w.ctx.get("cwd") or str(Path.home())
+    def did(name, args, result):
+        w.sess.add_assistant("", "work " * 400, [{"function": {"name": name, "arguments": args}}])
+        w.sess.add_tool(name, {"result": result})
+    did("file", {"action": "edit", "path": f"{home}/src/a.py"}, {"edited": 1})
+    did("file", {"action": "read", "path": f"{home}/src/b.py"}, {"content": "b"})
+    did("skill", {"name": "how"}, {"name": "how", "dir": "/s/how", "instructions": "be brief"})
+    for _ in range(60): did("shell", {}, "ok")
+    w.sess.commit()
+    w.messages = w.sess.messages()
+    SENT.clear()
+    assert w.fold_now() == ""
+    said = next(d["compacted"] for _, d in SENT if d.get("compacted"))
+    assert (said["changed"], said["read"], said["skills"]) == (["src/a.py"], ["src/b.py"], [{"name": "how", "whole": True}]), said
+    record = store.read_jsonl(w.sess.dir / "messages.jsonl")[0]
+    assert record["shown"]["read"] == ["src/b.py"], "for a chat that is opened again"
+    first = str(w.messages[0]["content"])
+    assert "src/a.py" in first and "src/b.py" in first and "be brief" in first
+
+
 def test_one_asked_for_by_hand():
     w = a_worker()
     before = len(w.messages)

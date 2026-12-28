@@ -21,6 +21,8 @@ use crate::when::{self, Style};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Commands,
+    /// What can follow `/goal`.
+    Goal,
     Skills,
     Files,
     Dirs,
@@ -64,7 +66,7 @@ impl Kind {
     /// What a picker is for, at the top of it.
     pub fn title(self) -> &'static str {
         match self {
-            Kind::Commands | Kind::Skills | Kind::Files => "",
+            Kind::Commands | Kind::Goal | Kind::Skills | Kind::Files => "",
             Kind::Dirs => "Choose a folder",
             Kind::Providers => "Choose a provider",
             Kind::Models => "Choose a model",
@@ -160,7 +162,7 @@ pub struct Menu {
     /// Where the word it reads starts on the line. `None` is a picker.
     pub anchor: Option<usize>,
     pub typed: String,
-    items: Vec<Item>,
+    pub items: Vec<Item>,
     /// The rows that match, best first, with the characters of each that did.
     pub shown: Vec<(usize, Vec<usize>)>,
     pub at: usize,
@@ -442,15 +444,19 @@ pub struct Recent {
     pub copy: bool,
     /// How large the window it works in is shown, until the key for it is pressed.
     pub preview: Size,
+    /// Where the goal is, across and down, in thousandths of the room for it.
+    pub goal: (u16, u16),
 }
 
 impl Default for Recent {
     fn default() -> Recent {
-        Recent { path: None, lists: Default::default(), hours: String::new(), date: String::new(), voice: false, dictation: Default::default(), notify: Default::default(), copy: true, preview: Size::default() }
+        Recent { path: None, lists: Default::default(), hours: String::new(), date: String::new(), voice: false, dictation: Default::default(), notify: Default::default(), copy: true, preview: Size::default(), goal: GOAL_AT }
     }
 }
 
 const REMEMBERED: usize = 50;
+/// Where the goal starts: at the right end of the empty row under the name, where it covers nothing.
+const GOAL_AT: (u16, u16) = (1000, 0);
 
 impl Recent {
     /// A file that is missing or unreadable is only a list with no order yet.
@@ -459,7 +465,7 @@ impl Recent {
         let lists = file.get("recent").and_then(Value::as_object).cloned().unwrap_or_default();
         let (hours, date) = (text(&file, "time").to_string(), text(&file, "date").to_string());
         let voice = file["voice"].as_bool().unwrap_or(false);
-        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, dictation: voice::Settings::read(&file), notify: notify::Settings::read(&file), copy: file[COPY].as_bool().unwrap_or(true), preview: Size::of(text(&file, PREVIEW)) }
+        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, dictation: voice::Settings::read(&file), notify: notify::Settings::read(&file), copy: file[COPY].as_bool().unwrap_or(true), preview: Size::of(text(&file, PREVIEW)), goal: serde_json::from_value(file["goal_at"].clone()).unwrap_or(GOAL_AT) }
     }
 
     fn read(path: &Path) -> serde_json::Map<String, Value> {
@@ -509,6 +515,11 @@ impl Recent {
     pub fn copies(&mut self, on: bool) -> std::io::Result<()> {
         self.copy = on;
         self.save(COPY, json!(on))
+    }
+
+    /// Keep the goal where it is now.
+    pub fn put_goal(&self) -> std::io::Result<()> {
+        self.save("goal_at", json!(self.goal))
     }
 
     /// Turn the size of the preview on to the next one.
@@ -605,6 +616,35 @@ pub fn currently(items: &mut [Item], snap: &Snapshot) {
             item.hint = format!("{what} (now {now})");
         }
     }
+}
+
+/// Goals to choose from while there is none, to show what one looks like.
+const EXAMPLE_GOALS: [&str; 3] =
+    ["all tests pass", "the app builds and starts with no errors", "every page works on a phone, or stop after 10 tries"];
+
+/// What can follow `/goal` and starts with `typed`: what can be done with the goal, the likeliest
+/// first, or examples when there is none.
+pub fn goals(goal: &cuacode::wire::Goal, running: bool, typed: &str) -> Vec<Item> {
+    let mut out = Vec::new();
+    if goal.text.is_empty() {
+        for (n, text) in EXAMPLE_GOALS.into_iter().enumerate() {
+            out.push(Item::new(text, if n == 0 { "an example, or type your own" } else { "" }, text));
+        }
+    } else {
+        let paused = goal.paused > 0;
+        if paused || !running {
+            out.push(Item::new("resume", "Go on with the goal", "resume"));
+        }
+        if !paused {
+            let hint = if running { "Stop after this step and keep the goal" } else { "Keep the goal, and only chat until you resume it" };
+            out.push(Item::new("pause", hint, "pause"));
+        }
+        out.push(Item::new("status", "Show the goal and what is still missing", "status"));
+        out.push(Item::new("clear", "End the goal", "clear"));
+    }
+    let typed = typed.to_lowercase();
+    out.retain(|item| item.value.starts_with(&typed));
+    out
 }
 
 /// The fixed values a command takes, as the worker's list gives them.
