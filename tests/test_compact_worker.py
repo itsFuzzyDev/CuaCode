@@ -16,6 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["CUACODE_HOME"] = tempfile.mkdtemp(prefix="compact-worker-")
+# A frontend that stays. With stdin closed the worker takes it to be gone, and stops.
+sys.stdin = os.fdopen(os.pipe()[0])
 
 from handler import protocol, worker
 from handler.agent import compact

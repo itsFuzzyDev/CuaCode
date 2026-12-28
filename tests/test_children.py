@@ -404,6 +404,15 @@ def test_a_child_that_dies_is_said_to_have_failed_and_makes_room():
     s.close()
 
 
+def test_a_turn_that_starts_as_the_frontend_leaves_does_not_keep_the_worker():
+    from handler.protocol import IPC
+    ipc = IPC.__new__(IPC)
+    ipc._cancel, ipc._eof, ipc._running, ipc.background = (threading.Event() for _ in range(4))
+    ipc._eof.set()
+    ipc.begin_run()
+    assert ipc.eof() and ipc.cancelled()
+
+
 def test_a_child_whose_model_refuses_has_failed_with_the_reason():
     s = Screen(mode="off")
     s.ask("DO: SPAWN Broken => FAIL ; SAY ok")

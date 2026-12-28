@@ -221,7 +221,8 @@ class IPC:
         run. A background press with nothing running was aimed at nothing."""
         self._cancel.clear()
         self.background.clear()
-        self._eof.clear()
+        # Not `_eof`: a frontend that is gone stays gone, and a turn that starts as it leaves,
+        # such as one for the result of a child, would have the worker run on for ever.
         # Last, after the two clears: setting it earlier would hold back a chat
         # envelope belonging to the run that has not started, stranding it a turn.
         self._running.set()
