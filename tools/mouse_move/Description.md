@@ -7,7 +7,5 @@ needs_sight: True
 require_permissions: False
 platforms: [windows, linux]
 ---
-Moves the mouse cursor to the given (x, y) screen coordinate.
-Coordinates should match the logical pixel grid shown in the most
-recent screenshot - use the labeled gridlines to pick a target.
-Does not click; use the click tool for that.
+Moves the mouse to a screen coordinate (x, y) without clicking. Read the coordinate off the grid in the
+latest screenshot, in logical pixels.

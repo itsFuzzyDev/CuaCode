@@ -14,29 +14,27 @@ active: True
 require_permissions: False
 platforms: [darwin]
 ---
-Draws on the person's screen, over an app's window, to show them something: where to click, what
-you mean, how things belong together. Clicks go through the drawings. It does nothing in the app.
+Draws on the person's screen, over an app's window, to show them something. Clicks go through the
+drawings, and nothing happens in the app.
 
-It is for when they want to see or learn something themselves, or ask about what is in front of
-them. When they want it done, do it with `act`.
+Use it when they want to see or learn something themselves, or ask about what is in front of them. When
+they want it done, use `act`.
 
-A mark is an object with one of these. Any of them can have a "note", a few plain words beside it:
-- {"circle": 12, "note": "Exports the file"} around an element of the last look, or around
-  [x, y], or around the part [x, y, width, height].
-- {"arrow": [[x, y], 12]} from one to the other. Each is a number or [x, y].
-- {"line": [[x, y], [x, y], ...]} through all of these places, for anything else you draw.
-- {"note": "Your layers are here", "at": 12} words by themselves. Without "at" they are at the
+A mark is an object with one of these keys. Any of them can have a "note", a few words shown beside it:
+- {"circle": 12, "note": "Exports the file"} circles an element of the last look. It also takes [x, y],
+  or [x, y, width, height] for a part of the window.
+- {"arrow": [[x, y], 12]} points from the first to the second. Each is a number or [x, y].
+- {"line": [[x, y], [x, y], ...]} draws through those places.
+- {"note": "Your layers are here", "at": 12} shows words by themselves. Without "at" they are at the
   bottom of the window.
 
-Numbers and places are those of the last look at that window, so look at it first. Marks stay
-with what they are on when the window moves or scrolls, and they stay after your reply. A circle or
-an arrow on something small, such as a button, is gone once the person has clicked that. Pass clear=true to take the earlier ones away
-first, when they are no longer about the same thing.
+Numbers and places come from the last look at that window, so look at it first. Marks move with what
+they are on, and they stay after your reply. A circle or an arrow on something small, such as a button,
+goes away once the person clicks it. Pass clear=true to remove the earlier marks first.
 
-To take somebody through steps, pass wait=60. The call then lasts until they have clicked what is
-circled or pointed at, and returns a fresh look, so that you can show the next step. Give several steps at once with
-in_turn=true when all of them are in the window already: each comes up when the one before it was
-clicked.
+To take somebody through steps, pass wait=60. The call then waits until they click what you marked and
+returns a new look, so that you can show the next step. If all the steps are already in the window, pass
+them together with in_turn=true. Each one appears after the one before it was clicked.
 
-Without `app` it takes one note, which comes up on a card for somebody who is in another app and
-does not see the chat. Use that for a short answer. When they are at the chat it is not shown.
+Without `app` you can pass one note, which appears on a card. Use that for a short answer when the
+person is in another app. It is not shown when they are at the chat.

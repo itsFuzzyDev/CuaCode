@@ -4,39 +4,22 @@ output:
   todo: list
 active: True
 ---
-Your plan for the task in front of you, and where you are in it. One list per
-conversation; it survives a reload and never leaks into another chat.
+Keeps your plan for the current task, one list per conversation. It is still there after a reload.
 
-Use it for anything that takes more than about three steps, anything you will be
-in the middle of when the screen changes under you, and anything the user gave
-you as a list. Do not use it for a single action -- a plan with one step in it is
-noise.
+Use it when a task has more than about three steps, or when the user gives you a list. Do not use it for
+a single action.
 
-How it is meant to go:
+1. `plan` every step you can see before you do any of them. Write short commands, such as "read
+   handler/context.py". Check the order, and merge steps that are really one.
+2. `start` a step when you begin it. One step is in progress at a time, and starting another sets the
+   first back to pending.
+3. `done` marks it finished. Do this right after each step. The result names the next one.
+4. `note` records something a later step needs, such as a path, a number or a decision.
+5. `add` steps you find on the way. `drop` a step that turns out not to be needed, and give the reason,
+   because the user may disagree.
 
-1. `plan` with every step you can see, before doing any of them. Writing the
-   steps out is the point of the tool: it is where you notice the ordering, the
-   step that depends on something you have not checked, and the two steps that
-   are really one. Short imperative lines -- "read handler/context.py", not "I
-   will now investigate the context module".
-2. `start` the step you are about to do. Exactly one is in progress at a time;
-   starting another puts the previous one back to pending and says so.
-3. `done` it the moment it is actually done, not in a batch at the end. The
-   result hands you the next step, so there is no reason to guess at it.
-4. `note` on a step when it turned something up that a later step needs -- a
-   path, a number, a decision. The list is what you will re-read in twenty
-   rounds, and by then "check the config" will not remind you of anything.
-5. `add` when the work reveals steps the plan missed. `drop` with a reason when
-   a step turns out to be unnecessary -- that is not the same as done, and a
-   dropped step the user disagrees with is worth them seeing.
+Every action returns the whole list. Call `list` when you have not seen it for a while, and always before
+you tell the user you are finished. Do not say so while steps are open.
 
-Every action returns the whole list, so the current state of the plan is always
-in your most recent tool result. `list` exists for when it is not -- after a long
-detour, before you tell the user you have finished, or when the runtime tells you
-the list has gone untouched. Check it before claiming the task is complete:
-"all done" while two steps are still open is the failure this tool exists to
-prevent.
-
-Keep the list honest. It is the user's view of what you are doing, not a
-performance -- do not fill it with steps you have already finished, and do not
-leave it describing work you abandoned.
+The user reads this list to follow your work. Do not add steps you have already finished, and remove the
+ones you gave up on.

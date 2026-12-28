@@ -8,26 +8,16 @@ active: True
 require_permissions: True
 backgroundable: True
 ---
-Fetches a single web page and returns its content. Requires an absolute URL
-including scheme (https://...). Cannot access pages behind auth or paywalls.
+Fetches one web page and returns its content. Pass a full URL (https://...). It cannot open pages behind
+a login or a paywall.
 
-One URL per call. Fetching is expensive - use websearch snippets to decide
-which page is worth fetching, then read the result before fetching another.
+A fetch costs more than a search, so choose the page from WebSearch snippets, and read one result before
+you fetch the next.
 
-Modes:
-digest -
-  Hands the page to a temporary subagent along with your goal. Its context is
-  discarded; you never see the raw page. Costs one extra model call, returns a
-  fraction of the tokens. Use this first, almost always.
-  Comes back as {answer, found, quotes, next_urls}: found is false when the
-  page never addressed your goal, quotes are verbatim, and next_urls are links
-  the subagent thinks look more promising than this page was. Anything you
-  need word-for-word beyond the quotes wants full instead.
+digest is the default mode. A subagent reads the page for your goal, and you get {answer, found, quotes,
+next_urls}. found is false when the page does not answer the goal. quotes are exact text from the page.
+next_urls are links that may answer it better.
 
-full -
-  Returns the page as markdown, nav/ads/scripts stripped. Images are replaced
-  with [image: alt text] placeholders - this tool returns text only.
-  Use when you need the page exactly as written - code samples, config
-  snippets, exact numbers, anything you'll copy. Costs the full page in
-  tokens. Long pages are truncated with a note; re-fetch in digest mode
-  instead of paging through.
+full returns the page as markdown, without navigation, ads and scripts. Images become [image: alt text].
+Use it when you need the exact text, such as code, config or numbers. A long page is cut off with a note.
+Use digest for those.

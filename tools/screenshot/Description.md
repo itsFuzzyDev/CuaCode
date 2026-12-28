@@ -8,16 +8,10 @@ active: True
 require_permissions: False
 platforms: [windows, linux]
 ---
-Takes a screenshot with a labeled pixel-coordinate grid overlaid.
-Grid lines are labeled with their (x,y) logical pixel position - use
-these labels to determine precise coordinates for click/type actions.
-Coordinates are in logical (not retina/physical) pixels, the same unit
-click and mouse_move take. Captures every monitor as one image; the
-labels are desktop coordinates, so they aim at any screen.
+Takes a screenshot of every monitor as one image, with a grid on top. Each grid line is labeled with its
+position in logical pixels, the unit that click and mouse_move take.
 
-Pass region=[x, y] to zoom into that point before clicking a small
-target: the tool crops around it and magnifies by `zoom` (default 2x)
-with a finer grid. Grid labels remain true screen coordinates, so read
-them straight off the zoomed image for click/mouse_move. Recommended
-flow for small targets: full screenshot -> pick rough spot -> zoomed
-screenshot at that spot -> click exact coordinate.
+To hit a small target, pass region=[x, y]. The tool crops around that point and enlarges it by `zoom`
+(default 2x) with a finer grid. The labels are still real screen coordinates, so pass them to click and
+mouse_move unchanged. Take a full screenshot first to find roughly where the target is, then zoom in and
+read the exact coordinate.

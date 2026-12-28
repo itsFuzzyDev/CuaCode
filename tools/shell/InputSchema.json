@@ -10,7 +10,7 @@
         },
         "timeout": {
             "type": "number",
-            "description": "Seconds before the command is killed (default 30, max 120)"
+            "description": "Seconds before the command is killed (default 30, max 600)"
         }
     },
     "required": ["command"]

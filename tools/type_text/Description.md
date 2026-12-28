@@ -5,6 +5,5 @@ output:
 active: True
 platforms: [windows, linux]
 ---
-Types the given text at the current cursor/focus position, as if
-typed on a keyboard. Make sure the correct field or window is
-focused (e.g. via click) before calling this.
+Types text where the keyboard focus is. Check that the right field has the focus before you call it, for
+example by clicking it.

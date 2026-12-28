@@ -25,17 +25,15 @@ TEXTUAL = ("text/html", "application/xhtml", "text/plain", "text/markdown",
 
 DIGEST_PROMPT = """You read one web page and report what it says about a single goal.
 
-You have no tools and no way to fetch anything else -- the page is already in
-front of you, in full. Work only from it.
+You have no tools and cannot fetch anything else. Work only from the page below.
 
 Rules:
-- Answer the goal, not the page. Skip everything the goal did not ask for.
-- Quote verbatim for anything exact: numbers, flags, names, code, limits.
-  Paraphrase is fine for explanation and wrong for values.
-- If the page does not address the goal, say so plainly and set found false.
-  A confident answer assembled out of a page that never said it is the one
-  failure that costs more than fetching nothing.
-- Never guess at what a truncated page probably said next."""
+- Answer only the goal. Leave out everything else on the page.
+- Quote numbers, flags, names, code and limits exactly. You can put
+  explanations in your own words.
+- If the page does not answer the goal, say so and set found to false. Never
+  put together an answer that the page does not give.
+- If the page is cut off, do not guess how it goes on."""
 
 DIGEST = AgentSpec(
     name="digest", tools=[], effort="low", max_rounds=3, system=DIGEST_PROMPT,

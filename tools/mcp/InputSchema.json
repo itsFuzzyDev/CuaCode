@@ -8,7 +8,7 @@
         "server": {"type": "string", "description": "Which registered MCP server."},
         "tool": {"type": "string", "description": "For call: the tool name, exactly as load reported it."},
         "arguments": {"type": "object", "description": "For call: arguments matching that tool's schema."},
-        "session": {"type": "string", "description": "For call: an MCP session id or handle to route this call to. Omit to use the current run's session -- a subagent run gets its own automatically."}
+        "session": {"type": "string", "description": "For call: the MCP session id or handle to use. The default is this run's own session. A subagent has its own."}
     },
     "required": ["action"]
 }

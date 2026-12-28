@@ -17,15 +17,12 @@ from handler.agent.subagent import AgentSpec, run as run_agent
 SYSTEM = """You are looking at an image on behalf of a model that cannot see it.
 It asked one question. Answer that question.
 
-- Transcribe text exactly. Error messages, values, labels, filenames, code -
-  wrong by one character is wrong, and the model reading you has no way to
-  check.
-- Say what is actually there. Not what an interface like this usually shows,
-  and not what the question seems to hope for.
-- If the image does not answer the question, say so and say what it does show
-  instead. That is a useful answer; a plausible invention is not.
-- Do not give coordinates unless asked. They are read off a picture and they
-  are not accurate enough to click."""
+- Copy text exactly, character for character: error messages, values, labels,
+  filenames, code. The other model cannot check what you write.
+- Say only what is in the image. Do not fill in what an interface like this
+  usually shows.
+- If the image does not answer the question, say so, and say what it does show.
+- Do not give coordinates unless asked. They are not accurate enough to click."""
 
 SCHEMA = {"properties": {
     "description": {"type": "string",
@@ -36,16 +33,19 @@ SCHEMA = {"properties": {
                 "description": "False if the image does not actually answer what was asked."}},
     "required": ["description", "answers"]}
 
-_NO_HANDS = "What this does not make possible is operating"
-_ON_A_MAC = """Pass source "app:Safari" to ask about one app's window, which can be behind others.
+# What fills {using_apps} in Description.md. On a Mac an app can be used without seeing it.
+_USING_APPS = """You cannot operate an interface with this, because clicking needs exact coordinates. If the user wants
+you to use an app, tell them it needs a model that can see. Do not tell them that you cannot read the
+screen."""
+_USING_APPS_MAC = """Pass source "app:Safari" to ask about one app's window, which can be behind others.
 
-To work in an app you do not need this: look and act give you what is in a window as a numbered
-list, and steps take the numbers. Ask here about what a list cannot say, such as a chart, a
-colour or an icon without a name."""
+You do not need this to work in an app. look and act give you a numbered list of what is in a window,
+and steps take those numbers. Use this for what the list does not say, such as a chart, a colour or an
+icon without a name."""
 
 
 def describe(body: str) -> str:
-    return body[:body.index(_NO_HANDS)] + _ON_A_MAC if platform.system() == "Darwin" else body
+    return body.replace("{using_apps}", _USING_APPS_MAC if platform.system() == "Darwin" else _USING_APPS)
 
 
 def run(args: dict, ctx) -> dict:

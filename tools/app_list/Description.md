@@ -6,6 +6,5 @@ output:
 active: True
 require_permissions: False
 ---
-Lists applications on the machine: currently running/visible apps,
-and all installed applications. Use this to check an app's exact
-name before calling app_open.
+Lists the apps that are running and all apps that are installed. Use it to get an app's exact name
+before you call app_open.

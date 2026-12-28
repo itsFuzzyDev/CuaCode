@@ -5,37 +5,23 @@ output:
   job: object
 active: True
 ---
-Look in on calls that are running without you.
+Checks on calls that are running in the background.
 
-A job gets here one of two ways. You started it yourself, by passing
-background: true to a tool that offers it - worth doing when the call is slow
-and you have something else to get on with, and not worth doing when the next
-thing you do depends on the answer. Or the user pushed a call you were already
-waiting on into the background, in which case you got a job id back where you
-expected a result and the work is still going.
-
-Either way the call is unchanged: same tool, same arguments, same result when
-it lands. The only difference is that you were handed an id instead of made to
-wait.
+A call gets here in one of two ways. You passed background: true to a tool that takes it, or the user
+moved a call you were waiting on into the background. The call itself does not change, and its result
+is the same.
 
 Actions:
 
-  list    every job and its state - running, killing, done, error - with how
-          long each has been going. Pass state to filter.
-  output  the result of one job. A job still running comes back with its state
-          and no result key; that is not an empty result, it is not finished.
-          Reading is free and repeatable.
-  kill    ask a running job to stop. Cooperative: a tool that watches for it
-          stops within a moment, one that does not runs to the end and its
-          result is discarded. Reports which of the two happened.
-  wait    block until one job finishes, up to timeout seconds (default 30).
-          Use it when you have run out of other work; polling list in a loop
-          just burns rounds.
+  list    Every job with its state (running, killing, done, error) and how long it has run. Pass
+          state to filter.
+  output  The result of one job. If the job is still running you get its state and no result. You can
+          read it as often as you like.
+  kill    Asks a job to stop. Some tools stop within a moment. Others run to the end, and their result
+          is thrown away. The answer says which of the two happened.
+  wait    Waits until one job finishes, up to timeout seconds (default 30). Use it when you have no
+          other work. Do not call list in a loop.
 
-You are told once, between rounds, when a job finishes - a line naming the id,
-not the result. Fetch what you actually want to read. If nothing you have been
-asked to do depends on a finished job, you do not have to read it at all; say
-it finished and move on.
+When a job finishes you get one line with its id. Read the result only if your work needs it.
 
-Job ids are per run of the app. A job does not survive the app closing, and
-nothing here reaches back into an earlier session.
+A job ends when the app closes, and job ids are not valid in a later run of the app.

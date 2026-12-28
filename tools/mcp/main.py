@@ -59,8 +59,8 @@ def schema() -> dict:
                               "description": "For call: arguments matching that tool's schema."},
                 "session": {"type": "string",
                              "description": "For call: an MCP session id or handle to route this "
-                                            "call to. Omit to use the current run's session -- a "
-                                            "subagent run gets its own automatically."}},
+                                            "call to. Leave out to use the current run's session. "
+                                            "A subagent has its own."}},
             "required": ["action"]}
 
 

@@ -9,10 +9,7 @@ needs_sight: True
 require_permissions: False
 platforms: [windows, linux]
 ---
-Scrolls at the given (x, y) position. dy positive scrolls down,
-negative scrolls up. dx positive scrolls right, negative scrolls left.
+Scrolls at a position (x, y). Positive dy scrolls down and positive dx scrolls right.
 
-Scroll distance is approximate and varies by app - it does not map
-precisely to pixels. Scroll in small steps (e.g. dy=100-200) and take
-a screenshot between scrolls to check progress, rather than trying to
-scroll the exact right amount in one call.
+The distance differs per app and does not match pixels. Scroll in small steps, such as dy=100-200, and
+take a screenshot after each.

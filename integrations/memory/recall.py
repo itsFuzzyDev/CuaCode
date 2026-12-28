@@ -194,18 +194,15 @@ def block(text: str, sid: str = "", path: str = None, apps: list = None) -> list
     if mem:
         out.append(f"{len(mem)} related {'memory' if len(mem) == 1 else 'memories'} found\n\n"
                    "<recall-memories>\n"
-                   "Memories that your tool list does *not* carry here -- they belong to another\n"
-                   "project or to an app that is not on screen, so this is the only mention of them\n"
-                   "you will get. Matched by word overlap on the name and the line, which is a guess.\n"
-                   "Nothing has been read. `memory` with action `load` opens one; ignore the rest\n"
-                   "silently -- do not mention them.\n"
+                   "Memories from another project or app that share words with this message. They are not\n"
+                   "in your memory tool's list, and they may not matter here. `memory` with action `load`\n"
+                   "opens one. Do not mention the ones you ignore.\n"
                    + "\n".join(mem) + "\n</recall-memories>")
     if ses:
         out.append(f"{len(ses)} related chat{'' if len(ses) == 1 else 's'} found\n\n"
                    "<recall-sessions>\n"
-                   "Past conversations, matched on their titles, directories and the files they read.\n"
-                   "A match is a guess, not evidence. `memory` with action `session` and the id reads\n"
-                   "one back as text if it bears on what was asked; ignore the rest silently -- do not\n"
-                   "mention them.\n"
+                   "Earlier conversations whose title, directory or files match this message. They may not\n"
+                   "matter here. `memory` with action `session` and the id returns one as text. Do not\n"
+                   "mention the ones you ignore.\n"
                    + "\n".join(ses) + "\n</recall-sessions>")
     return out

@@ -142,10 +142,9 @@ def invocation(text: str) -> str:
             continue
         blocks.append(f"Loaded the skill {s.name}\n\n"
                       f"<skill name=\"{s.name}\" dir=\"{s.path}\">\n"
-                      "The user asked for this skill by name. These are its instructions;\n"
-                      "follow them for the message it came with.\n\n"
+                      "The user asked for this skill by name. Follow these instructions for this message.\n\n"
                       f"{s.body}\n"
-                      + (f"\nFiles next to it, on disk, unread: {', '.join(s.files)}\n" if s.files else "")
+                      + (f"\nFiles in its folder that you have not read: {', '.join(s.files)}\n" if s.files else "")
                       + "</skill>")
     return "\n\n".join(blocks)
 
@@ -170,16 +169,14 @@ def always_block() -> str:
             continue
         used += len(s.body)
         loaded.append(f"<skill name=\"{s.name}\" dir=\"{s.path}\">\n{s.body}\n"
-                      + (f"\nFiles next to it, on disk, unread: {', '.join(s.files)}\n" if s.files else "")
+                      + (f"\nFiles in its folder that you have not read: {', '.join(s.files)}\n" if s.files else "")
                       + "</skill>")
     if not loaded and not dropped: return ""
     cut = (f"\n[not loaded, no room left under {MAX_ALWAYS} characters: "
-           f"{', '.join(dropped)}. Unmark one of the others or move detail into "
-           "files beside it.]\n") if dropped else ""
+           f"{', '.join(dropped)}. Unmark another one, or move details into "
+           "files next to it.]\n") if dropped else ""
     return ("<always_on_skills>\n"
-            "These skills were marked always-on, so their instructions are here in full\n"
-            "rather than waiting behind the skill tool. They are in force for every turn\n"
-            "of this conversation without being asked for. Do not load them again -- they\n"
-            "are not in the skill tool's list, and this is the same text it would return.\n\n"
+            "These skills are always on. Follow them in every turn. This is their full text, so do\n"
+            "not load them with the skill tool.\n\n"
             + "\n\n".join(loaded) + cut + "\n</always_on_skills>") if loaded else (
             "<always_on_skills>" + cut + "</always_on_skills>")

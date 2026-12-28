@@ -1,13 +1,13 @@
 ---
 name: writing-workflows
-description: Write a workflow - a script that runs several subagents in a fixed order, concurrently. Use when a job is the same shape every time and one agent call is not enough.
+description: Write a workflow, a script that runs several subagents in a fixed order. Use when a job has the same steps every time and one agent call is not enough.
 ---
 A workflow is a Python file with a `run(args)`. Write it to
-`~/.cuacode/workflows/<name>.py` with the file tool; it is runnable on your
+`~/.cuacode/workflows/<name>.py` with the file tool; you can run it from your
 next turn. Never write to the repo's `integrations/workflows/`.
 
-Reach for one when the ordering is worth writing down: the same fan-out, the
-same stages, every time. If the job is one agent call, it is one agent call.
+Write one when a job has the same stages every time. For a single agent call, use
+the agent tool.
 
 ## The file
 
@@ -29,41 +29,33 @@ in scope. Standard Python otherwise.
 
 ## The verbs
 
-- `agent(name_or_spec, prompt, **overrides)` - runs a subagent, returns its
-  output alone, or `None` if it failed. Overrides are spec fields:
-  `effort="high"`, `max_rounds=20`. Pass an `AgentSpec(...)` built inline for
-  an agent that only exists inside this workflow.
-- `pipeline(items, *stages)` - every item through every stage independently.
-  No barrier: item A can be in stage three while B is in stage one. Stages are
-  called `(previous_result, original_item, index)`. **This is the default.**
-- `parallel(thunks)` - runs zero-argument callables and waits for all of them.
-  A barrier. Correct only when a stage genuinely needs every earlier result at
-  once: dedup across the whole set, an early exit on a total, a synthesis that
-  compares findings to each other.
-- `log(message)` - a progress line the user sees.
+- `agent(name_or_spec, prompt, **overrides)` runs a subagent and returns its
+  output, or `None` if it failed. Overrides are spec fields, such as
+  `effort="high"` or `max_rounds=20`. For an agent that only this workflow uses,
+  pass an `AgentSpec(...)`.
+- `pipeline(items, *stages)` takes every item through every stage. Items do not
+  wait for each other. Each stage is called with `(previous_result, original_item,
+  index)`. Use this by default.
+- `parallel(thunks)` runs functions without arguments and waits for all of them.
+  Use it only when the next step needs all the results together, such as removing
+  duplicates or comparing findings.
+- `log(message)` shows the user a line of progress.
 
-If you wrote `results = parallel(...)`, then a `flatten`/`map`/`filter`, then
-another `parallel`, the barrier is not doing anything: put the transform inside
-a pipeline stage instead.
+If you only map or filter between two `parallel` calls, use a pipeline and do that
+in a stage.
 
-## Rules that bite
+## Rules
 
-- A failed agent is `None` in the results, never an exception. Filter before
-  you index: `[r for r in results if r]`.
-- Say what you dropped. If you cap at the first ten items, `log` it - a
-  silently truncated run reads as a complete one.
-- Loops need a real exit condition. `MAX_AGENTS` (60) is a backstop against a
-  runaway, not a budget to spend.
-- Skip work that has become pointless. One read needs no reconciling; zero
-  results need no synthesis stage.
-- Concurrency is per call, and nesting `parallel` inside a `pipeline` stage
-  multiplies threads. Fine for tens of items, not for thousands.
+- A failed agent is `None` in the results. Filter first: `[r for r in results if r]`.
+- If you leave items out, such as all after the first ten, `log` it.
+- Give every loop an exit condition. `MAX_AGENTS` (60) only stops a runaway loop.
+- Skip a stage that has nothing to do, such as combining zero results.
+- `parallel` inside a `pipeline` stage multiplies the threads. That works for tens
+  of items and not for thousands.
 
 ## Check it
 
-Run it once with real args through the workflow tool. The result carries `log`
-and `agents` - if `agents` is far higher than you expected, a loop is not
-exiting.
+Run it once with real args through the workflow tool. The result has `log`
+and `agents`. If `agents` is much higher than you expected, a loop does not exit.
 
-`integrations/workflows/research.py` is a complete worked example; read it with
-the file tool.
+`integrations/workflows/research.py` is a complete example.
