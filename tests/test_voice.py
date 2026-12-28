@@ -84,6 +84,28 @@ def test_the_model_and_the_person_are_told_the_same():
     assert store.spoken("x", {"where": "in Firefox", "pointed": "They did"}) == "[voice, in Firefox] x\n<pointing>They did</pointing>"
 
 
+def test_a_circle_in_the_terminal_this_chat_is_in_is_left_out():
+    if sys.platform != "darwin": return
+    from tools import _mac
+    real = _mac.terminal
+    try:
+        _mac.terminal = lambda: "cmux"
+        # What the helper used to send for a circle drawn in the chat's own terminal.
+        at = {"app": "cmux", "how": "circled", "words": [], "picture": "abc"}
+        d = {"voice": "at this chat", "images": [{"name": "a", "b64": "x"}], "pointed": dict(at)}
+        assert protocol.spoken(d, True) == {"context": {"where": "at this chat"}}, d
+        assert "pointed" not in d and [i["name"] for i in d["images"]] == ["a"], d
+        assert store.spoken("move these", d["voice"]) == "[voice, at this chat] move these"
+        # With no known place for the chat, only the bare voice mark remains.
+        d = {"voice": True, "pointed": dict(at)}
+        assert protocol.spoken(d, True) == {} and d["voice"] is True and not d.get("images"), d
+        # A circle in another app still goes along.
+        d = {"voice": "in Firefox", "pointed": {**at, "app": "Firefox"}}
+        assert protocol.spoken(d, True)["context"]["app"] == "Firefox", d
+    finally:
+        _mac.terminal = real
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

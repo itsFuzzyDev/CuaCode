@@ -70,13 +70,23 @@ def _said_from():
     return _mac.place() or True
 
 
+def _own_terminal(at: dict) -> bool:
+    """Whether the mouse was in the terminal this chat runs in. The agent cannot use that app, so
+    words or a circle from it would only mislead it. Older voice helpers still send them."""
+    if sys.platform != "darwin": return False
+    from tools import _mac
+    clean = lambda s: " ".join(str(s or "").split()).casefold()
+    app = clean(at.get("app"))
+    return bool(app) and app == clean(_mac.terminal())
+
+
 def spoken(data: dict, sees: bool) -> dict:
     """Put what the mouse was on while a message was said into it, and give what the model gets
     besides the words, for the screen to show. The picture goes with the ones that were attached,
     and only to a model that can see: nobody attached this one, so nobody is told it was not sent."""
     voice, at = data.get("voice"), data.pop("pointed", None)
     if not voice: return {}
-    if not isinstance(at, dict): return {"context": got} if (got := heard(voice)) else {}
+    if not isinstance(at, dict) or _own_terminal(at): return {"context": got} if (got := heard(voice)) else {}
     # An app's own words, which must not read as the end of the block they are in.
     clean = lambda s, n: " ".join(re.sub(r"[<>]", "", str(s)).split())[:n]
     b64 = at.get("picture") if sees else None

@@ -197,7 +197,9 @@ settings has all of it but what the mouse is on, which is under "Computer use".
 - **What the mouse is on** goes along with the words (`Pointer.swift`, `pointed`), unless "Show
   screen context" is off, which is `voice_point`. It is looked at only for words that are sent. There is
   a picture only for a circle, only where macOS allows pictures already, and only when all of what
-  is there was gone through and has no password field. The worker writes the sentence about it.
+  is there was gone through and has no password field. Nothing in the terminal this chat runs in
+  goes along, resting or circled, because the agent cannot use that app. The worker writes the
+  sentence about it.
 - **A spoken message shows what the model got with it**, all of it: where they were, what the mouse
   was on and the picture. That is only ever what the worker says it sent (`context`), and never
   what this screen thinks it did.

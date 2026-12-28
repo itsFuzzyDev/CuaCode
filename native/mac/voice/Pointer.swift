@@ -29,7 +29,8 @@ struct Spot { let at: CGPoint, time: Double }
 
 final class Pointer {
     private var path: [Spot] = [], timer: Timer?, began = Date()
-    /// The program the chat is in and those above it. A mouse left lying there points at nothing.
+    /// The program the chat is in and those above it. Nothing there goes along: the agent cannot use
+    /// that app, so what the mouse finds in it cannot be acted on.
     let host: Set<pid_t>
     /// Places that are not meant: those on the pill.
     var skips: (CGPoint) -> Bool = { _ in false }
@@ -161,7 +162,7 @@ final class Pointer {
               let pid = w[kCGWindowOwnerPID as String] as? pid_t, let id = w[kCGWindowNumber as String] as? UInt32 else { return nil }
         let app = NSRunningApplication(processIdentifier: pid), name = app?.localizedName ?? w[kCGWindowOwnerName as String] as? String ?? ""
         guard !secret(app?.bundleIdentifier ?? "", name) else { return nil }
-        if case .rested = shape, host.contains(pid) { return nil }
+        if host.contains(pid) { return nil }
 
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.25)
