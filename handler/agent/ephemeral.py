@@ -1,16 +1,13 @@
-"""Agents as functions: a prompt in, a validated dict out.
+"""Ephemeral agents: a prompt in, a validated dict out, with no chat saved.
 
-There is no second agent loop here. generate() already drives a provider-
-agnostic round loop taking its tools, system prompt and message list as
-arguments, so a subagent is that loop pointed at a different system prompt with
-a narrower tool set and a message list nobody keeps. What this module adds is a
-schema the agent is made to fill and a definite answer about whether it did.
+These are internal model runs, not managed children. generate() already drives
+a provider-agnostic round loop taking its tools, system prompt and messages as
+arguments. An ephemeral run points that loop at a throwaway system prompt and a
+message list nobody keeps. It may use tools and take several rounds.
 
 The forcing is a tool, not a provider's JSON mode: every dialect here speaks
-tool calls already, whereas native structured output is spelled differently by
-each provider and not at all by most of the openai-compatible servers. A
-subagent starts cold, seeing only a rendered prompt string, which is what keeps
-run() a function of its arguments.
+tool calls already. A run starts cold, seeing only a rendered prompt string,
+which keeps run() a function of its arguments.
 """
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -22,10 +19,10 @@ from handler.agent import providers
 
 SUBMIT = "submit_result"
 
-# Tools that start another agent. Stripped from a subagent's tool list once the
+# Tools that start another agent. Stripped from an ephemeral run's tool list once the
 # nesting limit is reached, so depth is bounded by what is offered rather than by
 # asking a model not to recurse.
-SPAWNERS = ("agent", "workflow")
+SPAWNERS = ("workflow",)
 MAX_DEPTH = 1
 
 _depth = ContextVar("subagent_depth", default=0)

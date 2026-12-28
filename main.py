@@ -34,4 +34,9 @@ if "--wire" in argv:
     print(json.dumps(wire_doc(), indent=2))
     sys.exit(0)
 
-serve(Worker(IPC(), detached="--detached" in argv))
+child = argv.index("--child") if "--child" in argv else -1
+parent = argv[child + 1] if child >= 0 and child + 1 < len(argv) else ""
+if child >= 0 and not parent:
+    print("main.py --child needs the parent session id", file=sys.stderr)
+    sys.exit(2)
+serve(Worker(IPC(), detached="--detached" in argv, child_parent=parent))

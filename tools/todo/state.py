@@ -42,8 +42,8 @@ def now() -> str:
 def _depth() -> int:
     """How many agents deep this call is; 0 in the main loop."""
     try:
-        from handler.agent import subagent
-        return subagent.depth()
+        from handler.agent import ephemeral
+        return ephemeral.depth()
     except Exception as e:
         # 0 means "the main loop", and a plan filed under the main loop from
         # inside an agent writes where the parent's list lives.

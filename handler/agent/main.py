@@ -533,7 +533,7 @@ def _rate(phase: str, think_chars: int, reply_chars: int,
 def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settings: dict = None,
              system="", cancelled=None, ask=None, auto=None, allow: list = None, extra: dict = None,
              provider_obj=None, detach=None, steer=None, peer_sid=None, owns_chat=True,
-             unfinished=None):
+             unfinished=None, pause=None, child_notices=None):
     """The agent loop for a whole turn, and the subagent loop. Yields typed chunks: round, thinking,
     content, tool_calls, model, usage, rate, assistant, tool_output, done, background, retry, cancelled,
     failed, notice, peer_waiting. mark is the round's rollback point; steer is asked once per round,
@@ -615,6 +615,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         # Rollback point for this round. A cancel rewinds to here: an assistant
         # message whose tool_calls have no results is rejected. Earlier rounds stay.
         mark = len(messages)
+        if pause: pause()
         yield {"type": "round"}
         thinking, content, calls, last = "", "", [], None
         # Carried before the clear: the provider's own count beats any estimate of ours.
@@ -884,6 +885,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             yield {"type": "cancelled", "messages": messages, "note": INTERRUPT_NOTE}
 
         for call in parsed:
+            if pause: pause()
             # Cheap pre-check: a cancel that arrived between calls should not pay for
             # starting one first. The call itself is watched from the thread below.
             if stop():
@@ -980,8 +982,10 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         mail = got_mail or (peers.drain(peer_sid) if peer_sid else [])
         if mail: peers.ack([r.get("id") for r in mail])
         told = _peer_note(mail) if mail else ""
+        kids = (child_notices() or []) if child_notices else []
+        kid_text = "\n\n".join(k.get("text", "") for k in kids if k.get("text"))
         runtime = "\n\n".join(n for n in (missing, _finished_note(), stale) if n)
-        note = "\n\n".join(n for n in (said, skill_blocks, told, runtime) if n)
+        note = "\n\n".join(n for n in (said, skill_blocks, told, kid_text, runtime) if n)
         # Steered attachments ride the same message through the adapter, and are
         # dropped for a blind model: the names stay in the note, beating a 400.
         steer_images = [a["b64"] for m in typed for a in (m.get("images") or [])] if vision else []
@@ -999,8 +1003,10 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                              "images": [a.get("name") or "image" for a in (m.get("images") or [])],
                              **({"voice": m["voice"]} if m.get("voice") else {})}
                             for m in typed],
-                   "show": "\n\n".join(n for n in (skill_blocks, runtime, told) if n),
+                   "show": "\n\n".join(n for n in (skill_blocks, runtime, told, kid_text) if n),
                    "from_user": bool(said), "goal": bool(missing),
+                   "sender": "agent" if kids else "user",
+                   "child_wake_ids": [k["task_id"] for k in kids if k.get("task_id")],
                    # Named on the record for the same reason as in the note: a reopened
                    # conversation has to say a picture was sent here.
                    "images": [a for m in typed for a in (m.get("images") or [])] if steer_images else []}

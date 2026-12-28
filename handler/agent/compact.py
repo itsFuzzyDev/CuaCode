@@ -556,7 +556,7 @@ def compactor(cfg: dict = None) -> dict:
 
 
 def _ask(system: str, schema: dict, prompt: str, ctx=None, who: dict = None, effort: str = "low") -> dict:
-    from handler.agent.subagent import AgentSpec, run as run_agent
+    from handler.agent.ephemeral import AgentSpec, run as run_agent
     who = who or compactor()
     spec = AgentSpec(name="compactor", tools=[], effort=effort, max_rounds=2,
                      system=system, schema=schema,

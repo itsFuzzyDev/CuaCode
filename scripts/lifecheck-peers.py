@@ -127,11 +127,11 @@ check("and not twice", peers.drain(mine.id), [])
 print("a subagent does not read the worker's mailbox")
 # A subagent shares its parent's ctx, session_dir included, so a seam that trusted ctx
 # would hand a peer's words to an agent that is not the one being talked to.
-from handler.agent import subagent
+from handler.agent import ephemeral
 peers.send(mine.id, "only the worker should see this", colleague.id)
-token = subagent._depth.set(1)
+token = ephemeral._depth.set(1)
 check("the seam is silent at depth", peers.drain(mine.id), [])
-subagent._depth.reset(token)
+ephemeral._depth.reset(token)
 check("and reads again at depth 0", len(peers.drain(mine.id)), 1)
 peers.ack([r["id"] for r in peers.claimed()])
 
@@ -175,7 +175,7 @@ print("init")
 init = call({"action": "init"})
 check("init reports me", init["me"]["id"], mine.id)
 check("init reports peers", [p["id"] for p in init["peers"]], [colleague.id])
-check("init is one call not two tools", set(tools).issuperset({"roster"}) and "agent" in tools)
+check("init is one call not two tools", set(tools).issuperset({"roster", "child"}) and "agent" not in tools)
 
 print("the same directory written another way")
 # The bug this covers: cwd used to be compared as a string. A session opened from

@@ -6,7 +6,7 @@ redirect budget, byte cap, timeout and reachable hosts are policy.
 import ipaddress, os, re, socket
 from urllib.parse import urlparse
 
-from handler.agent.subagent import AgentSpec, run as run_agent
+from handler.agent.ephemeral import AgentSpec, run as run_agent
 from tools.loader import brief_body
 
 # The page itself is in the conversation; the row says how much of it came back.

@@ -14,7 +14,7 @@ os.environ["CUACODE_HOME"] = tempfile.mkdtemp(prefix="scope-check-")
 for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"): os.environ.pop(key, None)
 
 from handler import commands, config
-from handler.agent import subagent
+from handler.agent import ephemeral
 from handler.protocol import Envelope
 from handler.worker import Worker
 
@@ -83,7 +83,7 @@ def test_for_this_chat_only():
     config.set_compact(5000)
     assert on_file() == FILE
     # What a chat starts is on what the chat is on.
-    got, _, _ = subagent._settings(subagent.AgentSpec(name="x"), {})
+    got, _, _ = ephemeral._settings(ephemeral.AgentSpec(name="x"), {})
     assert (got["provider"], got["model"], got["effort"]) == ("openai", "o1", "high")
     assert next(r for r in config.listing() if r["active"])["name"] == "openai"
     # The next message still goes there, and a new chat does not.

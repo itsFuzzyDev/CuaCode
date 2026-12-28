@@ -108,6 +108,9 @@ class IPC:
         # Whether the model takes pictures, which the worker knows.
         self.sees: Callable[[], bool] = lambda: True
         self._cancel = threading.Event()
+        # A child worker holds between steps while its parent view is away. The
+        # reader thread sets and clears it; the round loop waits at safe points.
+        self._paused = threading.Event()
         # Handed straight to generate(), which clears it as it consumes it:
         # one press moves one call.
         self.background = threading.Event()
@@ -154,7 +157,17 @@ class IPC:
                 action = (env.data or {}).get("action") if env.type == "cmd" else None
                 # Where they were when they said it, and not when it is read: that can be later.
                 if action == "chat" and env.data.get("voice"): env.data["voice"] = _said_from()
-                if action == "cancel": self._cancel.set()
+                if action == "cancel":
+                    self._cancel.set()
+                    self._paused.clear()
+                if action == "pause":
+                    self._paused.set()
+                    self.send("status", {"state": "paused"}, id_=env.id)
+                    continue
+                if action == "resume":
+                    self._paused.clear()
+                    self.send("status", {"state": "resumed"}, id_=env.id)
+                    continue
                 # Same reason: anything meant to reach a call already in flight
                 # has to be flagged from the reader thread.
                 elif action == "background": self.background.set()
@@ -208,6 +221,17 @@ class IPC:
         """Whether a turn is in flight. Read by the main loop, which must not hand an
         idle agent peer mail the round seam is already going to deliver."""
         return self._running.is_set()
+
+    def wait_if_paused(self) -> float:
+        """Hold at a safe step until resumed or cancelled. Returns seconds held."""
+        began = None
+        while self._paused.is_set() and not self.cancelled():
+            if began is None: began = time.monotonic()
+            time.sleep(0.02)
+        return 0.0 if began is None else time.monotonic() - began
+
+    def paused(self) -> bool:
+        return self._paused.is_set()
 
     def begin_run(self):
         """Drop anything that arrived while idle so it cannot act on the next

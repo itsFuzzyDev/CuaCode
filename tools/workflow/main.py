@@ -3,7 +3,7 @@
 The installed list is read off disk at load time by describe() and schema(), as
 in the agent tool.
 """
-from handler.agent import workflow as wf, subagent
+from handler.agent import workflow as wf, ephemeral
 from tools.loader import brief_body
 from handler import faults
 
@@ -40,6 +40,6 @@ def schema() -> dict:
 
 def run(args: dict, ctx) -> dict:
     # A workflow spawns agents, so a subagent running one is recursion.
-    if subagent.depth() > 0:
+    if ephemeral.depth() > 0:
         return {"error": "subagents cannot run workflows"}
     return wf.run(args["workflow"], args.get("args") or {}, ctx=ctx)
