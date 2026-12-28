@@ -554,7 +554,7 @@ impl Recent {
 /// The commands this screen answers itself, with the other name one may have.
 pub const LOCAL: &[(&str, &str, &str)] = &[
     ("config", "settings", "Change the settings"),
-    ("new", "", "Start a new chat"),
+    ("new", "clear", "Start a new chat"),
     ("resume", "", "Open an older chat"),
     ("permissions", "", "Choose when it asks for permission"),
     ("voice", "", "Turn dictation on or off"),
@@ -1253,6 +1253,14 @@ mod tests {
         menu.fill(commands(&reply), &Recent::default());
         menu.filter("comp", &Recent::default());
         assert_eq!((menu.chosen().unwrap().shown().as_str(), menu.shown[0].1.as_slice()), ("/compact (compress)", &[1, 2, 3, 4][..]));
+    }
+
+    #[test]
+    fn clear_starts_a_new_chat() {
+        let mut menu = Menu::new(Kind::Commands, Some(0));
+        menu.fill(commands(&json!({})), &Recent::default());
+        menu.filter("clear", &Recent::default());
+        assert_eq!(menu.chosen().unwrap().value, "new");
     }
 
     #[test]
