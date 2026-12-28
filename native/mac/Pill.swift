@@ -13,6 +13,8 @@ final class Pill: NSObject {
     private var panel: NSPanel?, face: NSView = Face(), icon = NSImageView(), words = NSTextField(labelWithString: "")
     private var watch = NSButton(), stop = NSButton(), chat = NSButton(), view = NSView(), picture = CALayer(), arrow = ArrowLayer()
     private var shape = CGSize(width: 900, height: 620), moved = false
+    private var since: Double = 0, stacked = false, posted: PillSpot?, stackTimer: Timer?
+    private var watchClaim: Double?
 
     private let excuse = NSTextField(wrappingLabelWithString: "")
     private var more = NSTextField(labelWithString: ""), greeting = false, ending = 0, resting = false, drawn = false, hidden = Date.distantPast, edge: NSPanel?, using = "", doing = "", widest: CGFloat = 0, goal = NSRect.zero
@@ -63,13 +65,15 @@ final class Pill: NSObject {
     func show(_ app: NSRunningApplication, shape s: CGSize) {
         let p = panel ?? build(), first = panel == nil || !p.isVisible || ending != 0
         panel = p; ending = 0
+        if first { since = Date().timeIntervalSince1970 }
         if resting { resting = false; name(stop, "Stop", .systemRed, .semibold) }
         icon.image = app.icon; using = app.localizedName ?? "an app"
         if s.width > 0, s.height > 0 { shape = s }
         // A small pill turning up says nothing to somebody who is looking elsewhere. So it says
         // it large first, and again whenever it has been away for a while.
         // Not over a film: with something full screen the small one is enough.
-        if first, Style.announce, Date().timeIntervalSince(hidden) > 120, !Private.fullScreen(on: p.screen ?? NSScreen.main) { greet() }
+        let alone = PillStack.shared.spots().allSatisfy { $0.pid == getpid() }
+        if first, alone, Style.announce, Date().timeIntervalSince(hidden) > 120, !Private.fullScreen(on: p.screen ?? NSScreen.main) { greet() }
         lay(animated: !first, first: first)
         if first {
             p.alphaValue = 0; p.orderFrontRegardless()
@@ -125,7 +129,7 @@ final class Pill: NSObject {
     func hide() {
         guard let p = panel, p.isVisible, ending == 0 else { return }
         ending = Int.random(in: 1...Int.max); let mine = ending
-        greeting = false; watching = false; hidden = Date(); doing = ""; widest = 0
+        greeting = false; watching = false; watchClaim = nil; hidden = Date(); doing = ""; widest = 0
         if let edge { dim(edge) }
         lay(animated: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [self] in
@@ -140,6 +144,7 @@ final class Pill: NSObject {
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; p.animator().alphaValue = 0 }, completionHandler: { [self] in
             guard ending == mine else { return }
             p.orderOut(nil); ending = 0; picture.contents = nil; resting = false
+            stackTimer?.invalidate(); stackTimer = nil; PillStack.shared.remove(pid: getpid()); posted = nil; stacked = false; since = 0; watching = false; watchClaim = nil
             name(watch, "Watch", NSColor(white: 1, alpha: 0.75), .medium); name(stop, "Stop", .systemRed, .semibold)
         })
     }
@@ -171,12 +176,27 @@ final class Pill: NSObject {
         let w = (watching ? max(wide, small) : small).rounded(.up)
         let tall = min((max(wide, small) - 16) * shape.height / shape.width, screen.visibleFrame.height * 0.5).rounded()
         let h = watching ? high + tall + 8 + 30 : bar
-        // It keeps its middle and its top, wherever it was dragged to.
         let v = screen.visibleFrame
-        let mid = first && !moved ? v.midX : goal.midX, top = first && !moved ? v.maxY - 8 : p.frame.maxY
-        moved = moved || !first
-        var f = NSRect(x: (mid - w / 2).rounded(), y: top - h, width: w, height: h)
-        f.origin.x = max(v.minX + 4, min(f.origin.x, v.maxX - f.width - 4)); f.origin.y = max(v.minY + 4, f.origin.y)
+        // Every visible pill posts its size, and the column is laid out from those sizes. The
+        // oldest chat stays on top, and a pill that grows pushes the ones below it down.
+        let spot = PillSpot(pid: getpid(), since: since, width: Double(w), height: Double(h), watching: watchClaim)
+        if spot != posted { PillStack.shared.write(spot); posted = spot }
+        let spots = PillStack.shared.spots(), crowded = spots.count > 1
+        let slots = PillStack.frames(for: spots, in: v)
+        var f: NSRect
+        if crowded || stacked, let slot = slots[spot.pid] {
+            f = slot
+            moved = true
+        } else {
+            // Alone, it keeps its middle and its top, wherever it was dragged to.
+            let mid = first && !moved ? v.midX : goal.midX, top = first && !moved ? v.maxY - 8 : p.frame.maxY
+            moved = moved || !first
+            f = NSRect(x: (mid - w / 2).rounded(), y: top - h, width: w, height: h)
+            f.origin.x = max(v.minX + 4, min(f.origin.x, v.maxX - f.width - 4)); f.origin.y = max(v.minY + 4, f.origin.y)
+        }
+        stacked = crowded
+        p.isMovableByWindowBackground = !crowded
+        watchStack()
         more.isHidden = !large; watch.isHidden = over; stop.isHidden = over && !resting
         if !animated { p.setFrame(f, display: false) }
         goal = f
@@ -210,6 +230,41 @@ final class Pill: NSObject {
         })
     }
 
+    private func watchStack() {
+        guard stackTimer == nil else { return }
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.stackMoved() }
+        RunLoop.main.add(t, forMode: .common); stackTimer = t
+    }
+
+    /// Another chat joined or left, changed its pill's height, or asked for the live view. Take
+    /// this pill's row in the new column, and make sure only one pill shows the live view.
+    private func stackMoved() {
+        guard let p = panel, p.isVisible, let screen = p.screen ?? NSScreen.main else { return }
+        let spots = PillStack.shared.spots(), crowded = spots.count > 1
+        if watchClaim != nil {
+            if let winner = PillStack.watcher(spots), winner != getpid() {
+                // A newer press of Watch takes over. The other pill expands once this one lets go.
+                watchClaim = nil; watching = false
+                name(watch, "Watch", NSColor(white: 1, alpha: 0.75), .medium)
+                lay(animated: true)
+                CATransaction.begin(); CATransaction.setDisableActions(true); cursor(Cursor.shared.pose()); CATransaction.commit()
+                return
+            }
+            if !watching, !spots.contains(where: { $0.pid != getpid() && $0.watching != nil }) {
+                // Every older watcher has let go, so this one can open its live view now.
+                watching = true
+                lay(animated: true)
+                CATransaction.begin(); CATransaction.setDisableActions(true); cursor(Cursor.shared.pose()); CATransaction.commit()
+                Live.shared.nudge()
+                return
+            }
+        }
+        guard crowded || stacked else { return }
+        guard let slot = PillStack.frames(for: spots, in: screen.visibleFrame)[getpid()] else { return }
+        guard slot != goal || crowded != stacked else { return }
+        lay(animated: true)
+    }
+
     /// Why there is nothing to see, where the picture would be.
     func blank(_ why: String) { picture.contents = nil; excuse.stringValue = why; excuse.isHidden = false }
 
@@ -231,8 +286,14 @@ final class Pill: NSObject {
     func restyle() { arrow.restyle() }
 
     @objc private func toggle() {
-        watching.toggle()
-        name(watch, watching ? "Hide" : "Watch", NSColor(white: 1, alpha: 0.75), .medium)
+        if watchClaim == nil {
+            watchClaim = Date().timeIntervalSince1970
+            // If another pill has the live view, this one waits for it to let go. No two are open.
+            watching = !PillStack.shared.spots().contains { $0.pid != getpid() && $0.watching != nil }
+        } else {
+            watchClaim = nil; watching = false
+        }
+        name(watch, watchClaim == nil ? "Watch" : "Hide", NSColor(white: 1, alpha: 0.75), .medium)
         lay(animated: true)
         CATransaction.begin(); CATransaction.setDisableActions(true); cursor(Cursor.shared.pose()); CATransaction.commit()
         Live.shared.nudge()
