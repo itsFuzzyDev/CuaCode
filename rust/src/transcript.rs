@@ -6,8 +6,8 @@
 //! re-derive it from the wire.
 
 use crate::attach::{Shown, Source};
-use std::collections::HashMap;
-use std::time::Instant;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -228,6 +228,8 @@ pub struct Transcript {
     /// What was sent while a turn ran and nobody has read yet, oldest first. No row until
     /// it is read: a line in the chat says the model saw it there.
     waiting: Vec<Waiting>,
+    /// The messages another agent wrote, and not the person.
+    from_agent: HashSet<usize>,
     /// The window the agent is working in, for as long as the turn that does it runs.
     watched: Option<Screen>,
     /// Where the newest round's calls start and how many there are. Two rounds with
@@ -246,6 +248,8 @@ pub struct Waiting {
     /// Whether it waits for the turn to end rather than for the next step.
     pub command: bool,
     pub voice: bool,
+    /// Another agent wrote it, and not the person.
+    pub agent: bool,
 }
 
 /// An attachment as the worker tells of it. One without a name is not one.
@@ -276,6 +280,18 @@ impl Transcript {
         match (ev.env.kind.as_str(), ev.state()) {
             ("token", "user") => {
                 let images = ev.payload.images.iter().filter_map(shown).collect();
+                let agent = ev.env.data["sender"] == "agent";
+                // One that a worker has been sent and has not read. The screen that sent it
+                // has it already.
+                if ev.env.data["waiting"] == true {
+                    if !self.waiting.iter().any(|w| w.id == ev.env.id) {
+                        self.waiting.push(Waiting { text: ev.token_text(), images, id: ev.env.id.clone(), command: false, voice: ev.payload.voice, agent });
+                    }
+                    return true;
+                }
+                if agent {
+                    self.from_agent.insert(self.rows.len());
+                }
                 // One typed into a turn that was running, which is where it still belongs.
                 if ev.env.data.get("mid").is_some() {
                     self.typed.push((self.rows.len(), String::new()));
@@ -284,7 +300,12 @@ impl Transcript {
                 }
                 self.next_block();
                 self.close(How::Unknown);
-                self.begin(Some(self.rows.len()), false, None);
+                // Of a turn that is going on, it says since when and what that has cost.
+                let running = ev.env.data["running"].as_f64().map(|secs| Instant::now().checked_sub(Duration::from_secs_f64(secs.max(0.0))));
+                self.begin(Some(self.rows.len()), running.is_some(), running.flatten());
+                if let (Some(span), Some(n)) = (self.spans.last_mut(), ev.env.data["tokens"].as_i64()) {
+                    span.billed = n;
+                }
                 self.rows.push(Row::User { text: ev.token_text(), images, voice: ev.payload.voice, with: ev.payload.context.clone().map(Box::new) });
                 true
             }
@@ -333,6 +354,8 @@ impl Transcript {
                     // writing out a whole file is silent for as long as it takes, and
                     // that is not thinking.
                     let (since, secs) = self.thoughts.entry(at).or_insert((Some(Instant::now()), 0.0));
+                    // The first of it can be from before this screen looked.
+                    *since = since.or_else(|| Instant::now().checked_sub(Duration::from_secs_f64(*secs)));
                     *secs = since.map_or(*secs, |since| since.elapsed().as_secs_f64());
                 }
                 true
@@ -526,7 +549,7 @@ impl Transcript {
     /// The same for words that may have been spoken.
     pub fn send_as(&mut self, text: &str, images: Vec<Shown>, voice: bool) {
         if self.running().is_some() || !self.waiting.is_empty() {
-            self.waiting.push(Waiting { text: text.to_string(), images, id: String::new(), command: false, voice });
+            self.waiting.push(Waiting { text: text.to_string(), images, id: String::new(), command: false, voice, agent: false });
         } else {
             self.say_as(text, images, voice);
         }
@@ -556,7 +579,7 @@ impl Transcript {
     /// The newest thing waiting, when it can be taken back into the message. One with an
     /// image cannot: only the image's name is kept here.
     pub fn recallable(&self) -> Option<&Waiting> {
-        self.waiting.last().filter(|w| w.images.is_empty() && !w.id.is_empty())
+        self.waiting.last().filter(|w| w.images.is_empty() && !w.id.is_empty() && !w.agent)
     }
 
     /// The words of a message the worker says it has given back, which stops it waiting.
@@ -618,7 +641,10 @@ impl Transcript {
 
     /// Put a waiting message in the chat, where it was read.
     fn arrive(&mut self, at: usize) {
-        let Waiting { text, images, id, voice, .. } = self.waiting.remove(at);
+        let Waiting { text, images, id, voice, agent, .. } = self.waiting.remove(at);
+        if agent {
+            self.from_agent.insert(self.rows.len());
+        }
         self.say_as(&text, images, voice);
         self.sent_as(&id);
     }
@@ -654,6 +680,11 @@ impl Transcript {
     /// still part of it.
     pub fn said_mid_turn(&self, row: usize) -> bool {
         self.typed.iter().any(|(at, _)| *at == row)
+    }
+
+    /// Whether another agent wrote this message, and not the person.
+    pub fn from_agent(&self, row: usize) -> bool {
+        self.from_agent.contains(&row)
     }
 
     /// All of a notice whose row keeps only the head of it.

@@ -43,6 +43,8 @@ pub enum Kind {
     Size,
     /// Using apps: which ones, how the agent looks there, and how it is watched.
     Computer,
+    /// The agents a chat starts: how many at once, and how readily.
+    Agents,
     /// Talking to the chat.
     Voice,
     /// The apps it can use for longer than one chat.
@@ -80,10 +82,20 @@ impl Kind {
             Kind::Compaction => "Compaction",
             Kind::Size => "Choose a size",
             Kind::Computer => "Computer use",
+            Kind::Agents => "Subagents",
             Kind::Voice => "Dictation",
             Kind::Apps => "Apps it can use",
             Kind::Clock => "Date & time",
             Kind::Notify => "Notifications",
+        }
+    }
+
+    /// What stands before that.
+    pub fn icon(self) -> Option<&'static str> {
+        match self {
+            Kind::Computer => Some("pointer"),
+            Kind::Agents => Some("agents"),
+            _ => None,
         }
     }
 
@@ -568,6 +580,7 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     ("new", "clear", "Start a new chat"),
     ("resume", "", "Open an older chat"),
     ("permissions", "", "Choose when it asks for permission"),
+    ("subagents", "agents", "See the subagents of this chat, or start one"),
     ("voice", "", "Turn dictation on or off"),
     ("update", "", "Update Clovi and restart it"),
     ("restart", "", "Restart into the newest version and stay in this chat"),
@@ -575,6 +588,11 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     ("help", "", "Show the keys and commands"),
     ("quit", "", "Close Clovi"),
 ];
+
+/// Whether this command is about the screen or opens a list, and is nothing to send to a worker.
+pub fn own(name: &str) -> bool {
+    LOCAL.iter().any(|(local, ..)| *local == name) || ["provider", "model", "effort", "permissions", "cwd", "config", "context", "usage", "goal"].contains(&name)
+}
 
 /// The worker's commands and this screen's own.
 pub fn commands(reply: &Value) -> Vec<Item> {
@@ -935,7 +953,7 @@ pub struct About {
 /// The setting for what a selection does, in the file and on its row.
 pub const COPY: &str = "copy_select";
 
-pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, about: &About) -> Vec<Item> {
+pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, agents: &Value, about: &About) -> Vec<Item> {
     let mut out = vec![
         Item { also: "provider effort permissions helper models", ..Item::new(Kind::Setup.title(), said(snap), "setup") },
         Item::new("Folder", folder, "cwd"),
@@ -951,6 +969,10 @@ pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, a
             n => format!("{n} apps allowed"),
         };
         out.push(Item { also: "apps cursor preview accessibility screen recording", ..Item::new(Kind::Computer.title(), said, "computer") });
+    }
+    if !agents.is_null() {
+        let said = format!("{}, {} at once", eager(agents).0, agents["count"]);
+        out.push(Item { also: "child agents workers parallel delegate", ..Item::new(Kind::Agents.title(), said, "agents") });
     }
     let (time, date) = about.style.sample();
     out.push(Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock"));
@@ -1034,6 +1056,25 @@ pub fn computer(apps: &Value, preview: Size, point: Option<bool>) -> Vec<Item> {
         out.push(Item { group, also: "voice dictation mouse circle point", note: "Sends what you point at while dictating", ..Item::new("Show screen context", if point { "on" } else { "off" }, voice::POINT) });
     }
     out
+}
+
+/// How much the agent uses subagents, and what that comes to.
+fn eager(agents: &Value) -> (&'static str, &'static str) {
+    match text(agents, "use") {
+        "asked" => ("only when I ask", "It says so when one would help"),
+        "often" => ("often", "Splits every task that has parts to split"),
+        "most" => ("as much as possible", "Hands out all it can and has the work checked, which costs the most"),
+        _ => ("when it helps", "For long or separate work"),
+    }
+}
+
+/// The settings about subagents, as the worker says them.
+pub fn agents(agents: &Value) -> Vec<Item> {
+    let (much, note) = eager(agents);
+    vec![
+        Item { also: "eager delegate", note, ..Item::new("Use them", much, "use") },
+        Item { also: "count limit parallel", note: "The rest wait. The ones you start do not count", ..Item::new("At once", format!("up to {}", agents["count"]), "count") },
+    ]
 }
 
 /// The settings about talking to the chat. `there` is it while it is on, and knows the microphones.
@@ -1122,6 +1163,16 @@ fn first_sentence(said: &str) -> &str {
 /// What a chat nothing has named yet is called.
 pub const UNTITLED: &str = "Untitled";
 
+/// So many minutes ago.
+pub fn lately(minutes: i64) -> String {
+    match minutes {
+        ..1 => "just now".into(),
+        1..60 => format!("{minutes}m ago"),
+        60..1_440 => format!("{}h ago", minutes / 60),
+        _ => format!("{}d ago", minutes / 1_440),
+    }
+}
+
 /// How long ago an ISO time in UTC was, or its date once that says more.
 fn ago(iso: &str, now: i64, style: Style) -> String {
     let part = |from: usize, to: usize| iso.get(from..to).and_then(|s| s.parse::<i64>().ok());
@@ -1135,10 +1186,7 @@ fn ago(iso: &str, now: i64, style: Style) -> String {
     };
     let gone = (now - ((days(year, month, day) * 24 + hour) * 60 + minute) * 60) / 60;
     match gone {
-        ..1 => "just now".into(),
-        1..60 => format!("{gone}m ago"),
-        60..1_440 => format!("{}h ago", gone / 60),
-        1_440..10_080 => format!("{}d ago", gone / 1_440),
+        ..10_080 => lately(gone),
         _ if days(year, month, day) > now / 86_400 - 300 => style.day(year, month as usize, day, false),
         _ => style.long_ago(year, month as usize, day),
     }

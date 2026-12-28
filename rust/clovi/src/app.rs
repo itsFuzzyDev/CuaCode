@@ -1,6 +1,7 @@
 //! Everything the screen knows, and what a key, a click or the worker does to it.
 
 use std::collections::HashSet;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -35,6 +36,7 @@ use crate::copy::{self, Select};
 use crate::draw;
 use crate::icons;
 use crate::keys::{self, Action, Keymap};
+use crate::kids::{Group, Kids, Pick};
 use crate::menu::{self, About, Item, Kind, Menu, Recent};
 use crate::notify::{self, News as Notice, Note, Notices};
 use crate::pill::{Pill, Speed};
@@ -98,6 +100,12 @@ pub enum Hit {
     Watch,
     /// The newest message that has not been read, which comes back to be changed.
     Recall,
+    /// The words that lead back from a worker, or from the board: to the chat, to the board.
+    Leave,
+    /// How many workers there are, by the model's name.
+    Workers,
+    /// A line of the board.
+    Kid(usize),
     /// One of the chats the empty screen offers.
     Resume(usize),
     Row(usize),
@@ -118,6 +126,69 @@ pub enum Hit {
 pub enum Place {
     End,
     At(usize, usize),
+}
+
+/// What the screen is about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Chat,
+    /// The list of the workers.
+    Board,
+    /// One of them, by its id.
+    Kid(String),
+}
+
+/// What belongs to one chat on the screen. The one that is not shown waits in here, and what
+/// arrives for it is taken in there.
+pub struct Room {
+    log: Transcript,
+    draft: Draft,
+    chips: HashSet<String>,
+    prompt: Option<Ask>,
+    pending: Option<Ask>,
+    open: HashSet<usize>,
+    all: bool,
+    after: Option<After>,
+    stopping: bool,
+    retry: Option<String>,
+    speed: Speed,
+    thought: String,
+    place: Place,
+    was_at: Option<Place>,
+    seen: usize,
+    railed: Option<(usize, usize)>,
+    went: Option<(usize, usize, usize)>,
+    aside: Option<Value>,
+    chat: Chat,
+    guest: Option<Snapshot>,
+}
+
+impl Room {
+    fn new() -> Room {
+        Room {
+            log: Transcript::default(),
+            draft: Draft::default(),
+            chips: HashSet::new(),
+            prompt: None,
+            pending: None,
+            open: HashSet::new(),
+            all: false,
+            after: None,
+            stopping: false,
+            retry: None,
+            speed: Speed::default(),
+            thought: String::new(),
+            place: Place::End,
+            was_at: None,
+            seen: 0,
+            railed: None,
+            went: None,
+            aside: None,
+            chat: Chat::default(),
+            guest: None,
+        }
+    }
 }
 
 /// What the pill says once nothing is running.
@@ -145,6 +216,16 @@ pub struct App {
     pub sess: Option<Session>,
     /// What a replay said about itself, since it has no session to ask.
     pub still: Snapshot,
+    pub view: View,
+    /// The chat, while something else is on the screen.
+    parked: Option<Room>,
+    /// What is known of the worker on the screen, and none for the chat.
+    guest: Option<Snapshot>,
+    /// It was asked for and has not come.
+    pub loading: bool,
+    /// When the chat came back on the screen.
+    came_back: Option<Instant>,
+    pub kids: Kids,
     pub log: Transcript,
     pub draft: Draft,
     pub chips: HashSet<String>,
@@ -194,7 +275,7 @@ pub struct App {
     /// What the screen last said about the cache, and since when a light goes over that.
     cached: Option<Cache>,
     lit: Option<Instant>,
-    /// When the message first named computer use, while it does.
+    /// When the message first named computer use or subagents, while it does.
     pub named: Option<Instant>,
     /// When somebody last did anything here, the pointer too.
     here: Instant,
@@ -271,6 +352,8 @@ pub struct App {
     helpers: Value,
     /// When a chat is compacted by itself, as the worker last said. None where it does not say.
     compaction: Value,
+    /// The settings about subagents, as the worker last said them. Null from one that has none.
+    agents: Value,
     /// The apps it can use for longer than one chat. None where the worker has no such list.
     apps: Value,
     /// The id and the name of the one that was taken back, until the worker says it is gone.
@@ -314,6 +397,12 @@ impl App {
         App {
             sess,
             still: Snapshot::default(),
+            view: View::Chat,
+            parked: None,
+            guest: None,
+            loading: false,
+            came_back: None,
+            kids: Kids::default(),
             log: Transcript::default(),
             draft: Draft::default(),
             chips: HashSet::new(),
@@ -399,6 +488,7 @@ impl App {
             panel_rx: None,
             helpers: Value::Null,
             compaction: Value::Null,
+            agents: Value::Null,
             apps: Value::Null,
             forgot: None,
             took: None,
@@ -480,8 +570,23 @@ impl App {
         app
     }
 
+    /// What is known of the chat on the screen.
     pub fn snap(&self) -> &Snapshot {
+        self.guest.as_ref().unwrap_or(self.main_snap())
+    }
+
+    /// The same of the chat itself, whatever is on the screen.
+    pub fn main_snap(&self) -> &Snapshot {
         self.sess.as_ref().map_or(&self.still, |s| &s.snap)
+    }
+
+    fn main_log(&self) -> &Transcript {
+        self.parked.as_ref().map_or(&self.log, |room| &room.log)
+    }
+
+    /// Whether the agent of this chat is at work, whatever is on the screen.
+    fn main_running(&self) -> bool {
+        self.main_log().running().is_some()
     }
 
     pub fn running(&self) -> bool {
@@ -551,15 +656,14 @@ impl App {
             drew = true;
         }
         if self.prompt.is_none() && self.pending.is_some() && (self.since_key.elapsed() >= ASK_AFTER || self.goes_on()) {
-            self.prompt = self.pending.take();
-            self.asked = Instant::now();
+            self.ask_now();
             drew = true;
         }
         if self.fresh.due().is_some_and(|at| at <= Instant::now()) {
             self.ask_figures();
         }
         if self.notices.waiting() {
-            let title = self.snap().title.clone();
+            let title = self.main_snap().title.clone();
             self.notices.look(now, self.unfinished(), &title, &self.recent.notify);
         }
         if let Some(at) = self.testing {
@@ -595,6 +699,7 @@ impl App {
             Some(Kind::Helpers) => menu::helpers(&self.helpers),
             Some(Kind::Compaction) => menu::compaction(&self.compaction),
             Some(Kind::Computer) => menu::computer(&self.apps, self.recent.preview, self.pointing()),
+            Some(Kind::Agents) => menu::agents(&self.agents),
             Some(Kind::Voice) => menu::dictation(self.voice_said(), &self.recent.dictation, self.voice.as_ref()),
             Some(Kind::Apps) => menu::apps(&self.apps),
             Some(Kind::Clock) => self.recent.ways(),
@@ -619,6 +724,8 @@ impl App {
             // The next whole second of it.
             self.testing.zip(self.test_in()).map(|(at, left)| at - Duration::from_secs(left - 1)),
             self.hover.map(|_| self.rested + REST).filter(|at| *at > Instant::now()),
+            // The board says how long ago each one ended.
+            (self.view == View::Board).then(|| Instant::now() + Duration::from_secs(30)),
             matches!(self.update, Some(Step::Offered(_))).then(|| {
                 let into = Duration::from_millis((self.born.elapsed().as_millis() % CALLS_EVERY.as_millis()) as u64);
                 Instant::now() + CALLS_EVERY - into
@@ -643,14 +750,80 @@ impl App {
     }
 
     pub fn feed(&mut self, ev: Event) {
+        match ev.env.kind.as_str() {
+            "children" => return self.renew_kids(&ev.env.data),
+            "child" => return self.hear_kid(&ev.env.data),
+            _ if unknown(&ev, &["child.list"]) => return,
+            "status" if ev.env.data["type"] == "child_started" => {
+                self.kids.at = Pick::Kid(ev.env.data["child_id"].as_str().unwrap_or("").to_string());
+                return;
+            }
+            // Nothing was started, so what it was to do is not lost.
+            "status" if ev.state() == "error" && ev.env.data["action"] == "child.new" => {
+                self.flash(ev.payload.error.clone().unwrap_or_default());
+                if self.view == View::Board && self.draft.is_empty() {
+                    self.draft.take_back();
+                }
+                return;
+            }
+            // Another chat takes its place, and there is nothing to go back from.
+            "status" if ev.state() == "session" => self.show(View::Chat),
+            _ => {}
+        }
+        // An answer to what was done to a worker is said where that was done.
+        let about_kid = ev.env.data["action"].as_str().is_some_and(|action| action.starts_with("child."));
+        if about_kid || !matches!(ev.env.kind.as_str(), "permission" | "token" | "status") {
+            self.take_in(ev);
+        } else {
+            self.parked(|app| app.take_in(ev));
+        }
+    }
+
+    /// Do something to the chat while something else can be on the screen.
+    fn parked(&mut self, to: impl FnOnce(&mut App)) {
+        let Some(mut room) = self.parked.take() else { return to(self) };
+        self.swap(&mut room);
+        let view = mem::take(&mut self.view);
+        to(self);
+        self.swap(&mut room);
+        (self.view, self.parked) = (view, Some(room));
+    }
+
+    fn swap(&mut self, room: &mut Room) {
+        mem::swap(&mut self.log, &mut room.log);
+        mem::swap(&mut self.draft, &mut room.draft);
+        mem::swap(&mut self.chips, &mut room.chips);
+        mem::swap(&mut self.prompt, &mut room.prompt);
+        mem::swap(&mut self.pending, &mut room.pending);
+        mem::swap(&mut self.open, &mut room.open);
+        mem::swap(&mut self.all, &mut room.all);
+        mem::swap(&mut self.after, &mut room.after);
+        mem::swap(&mut self.stopping, &mut room.stopping);
+        mem::swap(&mut self.retry, &mut room.retry);
+        mem::swap(&mut self.speed, &mut room.speed);
+        mem::swap(&mut self.thought, &mut room.thought);
+        mem::swap(&mut self.place, &mut room.place);
+        mem::swap(&mut self.was_at, &mut room.was_at);
+        mem::swap(&mut self.seen, &mut room.seen);
+        mem::swap(&mut self.railed, &mut room.railed);
+        mem::swap(&mut self.went, &mut room.went);
+        mem::swap(&mut self.aside, &mut room.aside);
+        mem::swap(&mut self.chat, &mut room.chat);
+        mem::swap(&mut self.guest, &mut room.guest);
+    }
+
+    fn take_in(&mut self, ev: Event) {
         if ev.env.kind == "permission" {
             // The worker is stopped until this is answered. The pill says so now, and the
             // panel waits for the hands to rest, so that an enter meant for the message
             // cannot allow a command.
             let mut ask = Ask::from_event(&ev);
             as_typed(&mut ask, &ev.env.data);
-            let news = if ask.is_question() { Notice::Question(ask.question.clone()) } else { Notice::Permission(ask.name.clone()) };
-            self.notices.asked(&ask.id, news, Instant::now());
+            // Of a worker's the list says that it waits, whether or not it is on the screen.
+            if self.guest.is_none() {
+                let news = if ask.is_question() { Notice::Question(ask.question.clone()) } else { Notice::Permission(ask.name.clone()) };
+                self.notices.asked(&ask.id, news, Instant::now());
+            }
             self.pending = Some(ask);
             return;
         }
@@ -668,6 +841,14 @@ impl App {
         }
         if unknown(&ev, &["compact.list"]) {
             self.compaction = Value::Null;
+            return;
+        }
+        if ev.env.kind == "status" && ev.state() == "subagents" {
+            self.agents = ev.env.data.clone();
+            return self.relist();
+        }
+        if unknown(&ev, &["subagents.list"]) {
+            self.agents = Value::Null;
             return;
         }
         if ev.env.kind == "status" && ev.state() == "apps" {
@@ -711,11 +892,19 @@ impl App {
         // The worker saying which chat it holds now, which it does before replaying it.
         // The screen changes here and nowhere else, so a chat that would not open leaves
         // the one being looked at alone.
-        if ev.env.kind == "status" && ev.state() == "session" {
+        if ev.env.kind == "status" && ev.state() == "session" && self.guest.is_none() {
             self.leave();
+        }
+        if let Some(guest) = &mut self.guest {
+            guest.apply(&ev);
+            return self.hear(ev);
         }
         if let Some(sess) = &mut self.sess {
             sess.on_event(&ev);
+        }
+        // Asking is what tells the worker that this screen can show the agents it starts.
+        if ev.state() == "ready" && self.sess.is_some() {
+            self.act("child.list", json!({}));
         }
         // The lists for `$` and `@`, so that they are here the first time one is typed. A
         // chat that was opened can be in another folder, which has other files. Not from
@@ -730,6 +919,15 @@ impl App {
         if ev.state() == "ready" && let Some(text) = self.opening.take() {
             self.draft.set(&text);
             self.send();
+        }
+        self.hear(ev);
+    }
+
+    /// Take in what happened in the chat this room is about.
+    fn hear(&mut self, ev: Event) {
+        if ev.env.data["type"] == "answered" && self.prompt.as_ref().or(self.pending.as_ref()).is_some_and(|ask| ask.id == ev.env.id) {
+            // Somebody else did, the agent that started this one.
+            self.unask();
         }
         if ev.state() == "retry" {
             let of = |key: &str| ev.env.data.get(key).and_then(Value::as_i64).unwrap_or(0);
@@ -800,7 +998,7 @@ impl App {
             }
             _ => None,
         };
-        if end.how != How::Command {
+        if end.how != How::Command && self.guest.is_none() {
             self.notices.ended(news.filter(|_| !stopped), Instant::now());
         }
         self.after = match end.how {
@@ -826,10 +1024,24 @@ impl App {
         self.pending.as_ref().is_some_and(|ask| ask.is_question() && !ask.words) && self.answered == Some(self.since_key)
     }
 
+    fn ask_now(&mut self) {
+        self.prompt = self.pending.take();
+        self.asked = Instant::now();
+    }
+
+    /// Somebody came to the chat that asks, and no word of a message is on its way.
+    fn ask_here(&mut self) {
+        if self.prompt.is_none() && self.pending.is_some() && self.draft.is_empty() {
+            self.ask_now();
+        }
+    }
+
     /// Take a question down without an answer: what asked it is gone.
     fn unask(&mut self) {
         (self.prompt, self.pending) = (None, None);
-        self.notices.unasked();
+        if self.guest.is_none() {
+            self.notices.unasked();
+        }
     }
 
     /// Everything that was about the chat being left. The message stays.
@@ -849,12 +1061,179 @@ impl App {
         (self.railed, self.went) = (None, None);
         (self.select, self.held) = (None, None);
         self.files = None;
+        self.kids = Kids { known: self.kids.known, ..Kids::default() };
         if let Some(sess) = &mut self.sess {
             session::rehomed(&mut sess.snap);
         }
     }
 
+    // ---- the workers
+
+    /// Put the chat, the board or a worker on the screen. What was being written in the one
+    /// that goes stays with it.
+    fn show(&mut self, view: View) {
+        if view == self.view {
+            return;
+        }
+        self.back = None;
+        self.close_menu();
+        (self.opened, self.dismissed, self.select, self.held) = (None, None, None, None);
+        self.pictures.shut();
+        if let Some(key) = self.draft_key() {
+            self.kids.drafts.insert(key, self.draft.save());
+            if let View::Kid(_) = self.view {
+                self.act_quiet("child.watch", json!({}));
+            }
+        }
+        let mut room = if view == View::Chat { self.parked.take() } else { None }.unwrap_or_else(Room::new);
+        self.swap(&mut room);
+        if self.view == View::Chat {
+            self.parked = Some(room);
+        }
+        self.came_back = (view == View::Chat).then(Instant::now);
+        (self.view, self.loading) = (view, false);
+        if let Some(draft) = self.draft_key().and_then(|key| self.kids.drafts.remove(&key)) {
+            self.draft.restore(&draft);
+        }
+        self.ask_here();
+    }
+
+    /// What the draft of this view is kept under. The chat keeps its own.
+    fn draft_key(&self) -> Option<String> {
+        match &self.view {
+            View::Chat => None,
+            View::Board => Some(String::new()),
+            View::Kid(id) => Some(id.clone()),
+        }
+    }
+
+    /// Put a worker on the screen. Its chat comes from the worker process, and nothing is shown
+    /// as empty before it has.
+    fn show_kid(&mut self, id: &str) {
+        let Some(kid) = self.kids.get(id).cloned() else { return };
+        self.kids.at = Pick::Kid(kid.id.clone());
+        self.show(View::Kid(kid.id.clone()));
+        self.guest = Some(Snapshot { title: kid.title, model: kid.model, ..Snapshot::default() });
+        self.loading = self.sess.is_some();
+        self.act_quiet("child.watch", json!({ "child_id": kid.id }));
+    }
+
+    /// The board, or back to the chat from it.
+    fn show_board(&mut self) {
+        if self.sess.is_some() && !self.kids.known {
+            return self.flash("The CuaCode this chat runs on is too old for subagents");
+        }
+        let to = if self.view == View::Board { View::Chat } else { View::Board };
+        if self.view == View::Chat && let Some(kid) = self.kids.list.iter().find(|kid| kid.group() == Group::Needs) {
+            self.kids.at = Pick::Kid(kid.id.clone());
+        }
+        self.show(to);
+    }
+
+    fn go_back(&mut self) {
+        self.show(if self.view == View::Board { View::Chat } else { View::Board });
+    }
+
+    fn renew_kids(&mut self, data: &Value) {
+        let was: Vec<_> = self.kids.list.iter().filter_map(|kid| kid.ask.clone()).collect();
+        let parent = self.main_title();
+        for kid in self.kids.renew(data) {
+            if let Some(ask) = &kid.ask {
+                self.notices.asked(&ask.id, Notice::Worker(format!("{}: {}", kid.title, kid.activity(&parent))), Instant::now());
+            }
+        }
+        for ask in was.iter().filter(|ask| !self.kids.list.iter().any(|kid| kid.ask.as_ref().is_some_and(|now| now.id == ask.id))) {
+            self.notices.answered(&ask.id);
+        }
+    }
+
+    /// Something from the worker on the screen: first its chat so far, and then what it does.
+    fn hear_kid(&mut self, data: &Value) {
+        if !matches!(&self.view, View::Kid(id) if data["child_id"] == id.as_str()) {
+            return;
+        }
+        if let Some(why) = data["error"].as_str() {
+            self.loading = false;
+            self.say(why);
+        } else if data["opened"] == true {
+            (self.log, self.chat) = (Transcript::default(), Chat::default());
+            self.unask();
+        } else if data["ready"] == true {
+            self.loading = false;
+            self.ask_here();
+        } else if let Ok(ev) = wire::parse(&data["event"].to_string()) {
+            self.take_in(ev);
+        }
+    }
+
+    /// What the chat that started the workers is called here.
+    pub fn main_title(&self) -> String {
+        let title = &self.main_snap().title;
+        if title.is_empty() { "This chat".into() } else { title.clone() }
+    }
+
+    /// Where that chat stands among them, and what it is doing.
+    pub fn main_state(&self) -> (Group, String) {
+        let (ask, log, retry) = match &self.parked {
+            Some(room) => (room.prompt.as_ref().or(room.pending.as_ref()), &room.log, &room.retry),
+            None => (self.prompt.as_ref().or(self.pending.as_ref()), &self.log, &self.retry),
+        };
+        match ask {
+            Some(ask) if ask.is_question() => (Group::Needs, "Waiting for your answer".into()),
+            Some(ask) => (Group::Needs, format!("Asking permission to {}", ask.call)),
+            None if log.running().is_some() => (Group::Working, crate::pill::doing(log, Some(self.main_snap()), retry.as_deref())),
+            None if log.spans().is_empty() => (Group::Over, "Nothing asked yet".into()),
+            None => (Group::Over, "Ready for your next message".into()),
+        }
+    }
+
+    /// How long its turn has run.
+    pub fn main_secs(&self) -> Option<f64> {
+        self.main_log().running().and_then(|span| span.secs())
+    }
+
+    fn open_pick(&mut self, pick: Pick) {
+        match pick {
+            Pick::Parent => self.show(View::Chat),
+            Pick::Kid(id) => self.show_kid(&id),
+            Pick::More => self.kids.all = true,
+        }
+    }
+
+    /// Stop the worker on the screen, or the one chosen on the board.
+    fn stop_kid(&mut self) {
+        let id = match (&self.view, &self.kids.at) {
+            (View::Kid(id), _) | (View::Board, Pick::Kid(id)) => id.clone(),
+            (View::Board, _) => return self.flash("Choose a subagent to stop"),
+            (View::Chat, _) => return,
+        };
+        match self.kids.get(&id) {
+            Some(kid) if !kid.over() => self.act("child.cancel", json!({ "child_id": id })),
+            _ => self.flash("It is not running"),
+        }
+    }
+
+    /// The keys that are the board's while nothing is written there.
+    fn board_key(&mut self, k: KeyEvent) -> bool {
+        if self.view != View::Board || !self.draft.is_empty() || !k.modifiers.is_empty() {
+            return false;
+        }
+        let parent = self.main_state().0;
+        match k.code {
+            KeyCode::Up => self.kids.step(-1, parent),
+            KeyCode::Down => self.kids.step(1, parent),
+            KeyCode::Home => self.kids.step(isize::MIN, parent),
+            KeyCode::End => self.kids.step(isize::MAX, parent),
+            KeyCode::Enter => self.open_pick(self.kids.at.clone()),
+            _ => return false,
+        }
+        true
+    }
+
     pub fn pill(&self) -> Option<Pill> {
+        if self.loading {
+            return None;
+        }
         if let Some(ask) = self.prompt.as_ref().or(self.pending.as_ref()) {
             return Some(Pill::Needs(if ask.is_question() { "Has a question" } else { "Needs your OK" }));
         }
@@ -880,7 +1259,8 @@ impl App {
 
     /// Whether a turn runs, or something that was sent has not been read or run yet.
     fn unfinished(&self) -> bool {
-        self.running() || !self.log.waiting().is_empty()
+        // What the workers it has started come back with is another turn of the same work.
+        self.main_running() || !self.main_log().waiting().is_empty() || self.kids.owed()
     }
 
     /// The terminal says that it is the window somebody is in, or no longer.
@@ -1103,6 +1483,7 @@ impl App {
     pub fn moving(&self) -> bool {
         matches!(self.pill(), Some(Pill::Working | Pill::Stopping | Pill::Needs(_)))
             || self.after.as_ref().is_some_and(|a| a.pill == Pill::Done && a.since.elapsed() < Duration::from_secs(3))
+            || self.kids.busy()
             || self.menu.as_ref().is_some_and(|m| m.dial)
             || matches!(self.update, Some(Step::Building | Step::Installing | Step::Trying))
             || self.rail.moving
@@ -1120,7 +1501,7 @@ impl App {
         self.skills.iter().flatten().any(|item| item.value == name)
     }
 
-    /// How long ago words that name computer use were written, for as long as they are in the message.
+    /// How long ago words that name computer use or subagents were written, for as long as they are in the message.
     pub fn naming(&mut self) -> Option<Duration> {
         self.named = self.draft.names().then(|| self.named.unwrap_or_else(Instant::now));
         self.named.map(|at| at.elapsed())
@@ -1168,6 +1549,13 @@ impl App {
         self.flash = Some((word.into(), Instant::now() + FLASH_FOR));
     }
 
+    /// Tell the worker process something, where there is one.
+    fn act_quiet(&mut self, action: &str, fields: Value) {
+        if self.sess.is_some() {
+            self.act(action, fields);
+        }
+    }
+
     fn act(&mut self, action: &str, fields: Value) {
         match self.sess.as_mut().map(|s| s.command(action, fields)) {
             Some(Err(e)) => self.say(e),
@@ -1191,7 +1579,10 @@ impl App {
         if let Some(text) = self.draft.plain() && let Some(rest) = text.trim().strip_prefix('/') {
             let (name, arg) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
             let known = menu::commands(&self.commands).into_iter().find(|c| c.value == name || c.alias.eq_ignore_ascii_case(name));
-            if let Some(known) = known {
+            if self.view != View::Chat && (self.view == View::Board || known.as_ref().is_some_and(|known| menu::own(&known.value))) {
+                return self.flash("Commands are for the chat, ctrl+p goes there");
+            }
+            if let Some(known) = known.filter(|_| self.view == View::Chat) {
                 let arg = arg.trim().to_string();
                 self.draft.take();
                 self.menu = None;
@@ -1203,14 +1594,29 @@ impl App {
             self.say("No chat is open here. Press ctrl+g to choose a computer.");
             return;
         }
+        if self.loading {
+            return self.flash("Still opening");
+        }
         let sent = self.draft.take();
         self.menu = None;
+        if self.view == View::Board {
+            let sess = self.sess.as_mut().map(|sess| sess.child_as(None, &sent.text, &sent.images, voice, pointed));
+            if let Some(Err(e)) = sess {
+                self.draft.take_back();
+                self.flash(e);
+            }
+            return;
+        }
         self.after = None;
         self.chips.extend(sent.chips);
         self.log.send_as(&sent.text, sent.images.iter().map(Shown::from).collect(), voice);
         self.follow();
         let Some(sess) = &mut self.sess else { return };
-        if let Err(e) = sess.chat_as(&sent.text, &sent.images, voice, pointed) {
+        let went = match &self.view {
+            View::Kid(id) => sess.child_as(Some(id), &sent.text, &sent.images, voice, pointed),
+            _ => sess.chat_as(&sent.text, &sent.images, voice, pointed),
+        };
+        if let Err(e) = went {
             self.draft.take_back();
             self.log.unsent();
             self.say(e);
@@ -1238,8 +1644,12 @@ impl App {
     /// Ask for the newest message that is still waiting, to change it or to drop it. It
     /// comes back as an event, or it was read first and does not.
     fn recall(&mut self) {
-        let id = self.log.recallable().map(|w| w.id.clone());
-        if let (Some(id), Some(sess)) = (id, &mut self.sess) && let Err(e) = sess.recall(&id) {
+        let Some(id) = self.log.recallable().map(|w| w.id.clone()) else { return };
+        if let View::Kid(child) = &self.view {
+            let fields = json!({ "child_id": child, "id": id });
+            return self.act("child.recall", fields);
+        }
+        if let Some(sess) = &mut self.sess && let Err(e) = sess.recall(&id) {
             self.say(e);
         }
     }
@@ -1252,6 +1662,7 @@ impl App {
             ("update", _) => self.ask_update(),
             ("restart", _) => self.ask_restart(),
             ("doctor", _) => self.doctor(),
+            ("subagents", _) => self.show_board(),
             ("voice", _) => self.turn_voice(),
             ("context" | "usage", "") if self.sess.is_some() => self.figures(name),
             ("quit", _) => self.quit = true,
@@ -1286,15 +1697,18 @@ impl App {
 
     /// Whether the chat can be left. Says why not.
     fn idle(&mut self) -> bool {
-        if self.running() {
+        if self.main_running() {
             self.flash("Still running, esc stops it");
         }
-        !self.running()
+        !self.main_running()
     }
 
     // ---- menus
 
     fn pick(&mut self, kind: Kind) {
+        if matches!(self.view, View::Kid(_)) {
+            return self.flash("A subagent keeps the settings it was started with");
+        }
         let mut menu = Menu::new(kind, None);
         let snap = self.snap();
         let here = match kind {
@@ -1303,6 +1717,7 @@ impl App {
             Kind::Helpers => Some(menu::helpers(&self.helpers)),
             Kind::Compaction => Some(menu::compaction(&self.compaction)),
             Kind::Computer => Some(menu::computer(&self.apps, self.recent.preview, self.pointing())),
+            Kind::Agents => Some(menu::agents(&self.agents)),
             Kind::Voice => Some(menu::dictation(self.voice_said(), &self.recent.dictation, self.voice.as_ref())),
             Kind::Apps => Some(menu::apps(&self.apps)),
             Kind::Clock => Some(self.recent.ways()),
@@ -1318,7 +1733,7 @@ impl App {
         self.menu = Some(menu);
         self.back = match kind {
             Kind::Helpers => Some(Kind::Setup),
-            Kind::Setup | Kind::Computer | Kind::Compaction => Some(Kind::Config),
+            Kind::Setup | Kind::Computer | Kind::Compaction | Kind::Agents => Some(Kind::Config),
             _ => None,
         };
         self.ask_rows();
@@ -1329,6 +1744,9 @@ impl App {
         // another computer: nobody is asked about an app there, and each command holds the screen.
         if matches!(kind, Kind::Config | Kind::Computer | Kind::Apps) && self.sess.is_some() && self.host.is_none() {
             self.act("app.list", json!({}));
+        }
+        if matches!(kind, Kind::Config | Kind::Agents) {
+            self.act_quiet("subagents.list", json!({}));
         }
         // What it comes to is another number with another model.
         if matches!(kind, Kind::Config | Kind::Compaction) && self.sess.is_some() && self.host.is_none() {
@@ -1349,7 +1767,7 @@ impl App {
             _ => String::new(),
         };
         let does = if matches!(self.update, Some(Step::Offered(_))) { "update" } else { "doctor" };
-        menu::config(self.snap(), &self.place_name(), &self.compaction, &self.apps, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy, voice: self.has_voice().then(|| self.voice_said()) })
+        menu::config(self.snap(), &self.place_name(), &self.compaction, &self.apps, &self.agents, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy, voice: self.has_voice().then(|| self.voice_said()) })
     }
 
     /// Choose who does one of the side jobs: a provider, then one of its models.
@@ -1386,6 +1804,7 @@ impl App {
                 (_, Kind::Helpers) => "helpers",
                 (_, Kind::Setup) => "setup",
                 (_, Kind::Computer) => "computer",
+                (_, Kind::Agents) => "agents",
                 (_, Kind::Voice) => "dictation",
                 (_, Kind::Apps) => "apps",
                 (_, Kind::Clock) => "clock",
@@ -1432,7 +1851,7 @@ impl App {
             // The provider being chosen from, or with no name the one in use.
             Kind::Models => ("model.list", if menu.provider.is_empty() { json!({}) } else { json!({ "name": menu.provider }) }),
             Kind::Sessions => ("session.list", json!({})),
-            Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
+            Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Agents | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
         };
         self.act(action, fields);
     }
@@ -1491,7 +1910,7 @@ impl App {
         let typed = chars.as_str();
         // A path and an amount of money are words, not lists.
         let kind = kind.filter(|kind| match kind {
-            Kind::Commands => from == 0 && !typed.contains('/'),
+            Kind::Commands => from == 0 && !typed.contains('/') && self.view == View::Chat,
             Kind::Skills => !typed.starts_with(|c: char| c.is_ascii_digit()),
             _ => true,
         });
@@ -1639,6 +2058,10 @@ impl App {
             }
             return self.relist();
         }
+        if kind == Kind::Agents {
+            // The list stays, and says what is so once the worker has done it.
+            return self.act("subagents.step", json!({ "key": value }));
+        }
         if matches!(kind, Kind::Clock | Kind::Notify) {
             // The list stays, for the other things in it.
             if value == menu::TEST {
@@ -1702,7 +2125,7 @@ impl App {
                 self.draft.finish_word(from, Fill::Chip(chip));
             }
             Kind::Dirs => self.act("session.cwd", json!({ "path": value })),
-            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => {}
+            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Agents | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => {}
             Kind::Computer => {
                 self.took = Some(Instant::now());
                 self.pick(Kind::Apps);
@@ -1720,6 +2143,7 @@ impl App {
                     "setup" => self.pick(Kind::Setup),
                     "compaction" => self.pick(Kind::Compaction),
                     "computer" => self.pick(Kind::Computer),
+                    "agents" => self.pick(Kind::Agents),
                     "dictation" => self.pick(Kind::Voice),
                     "clock" => self.pick(Kind::Clock),
                     "notify" => self.pick(Kind::Notify),
@@ -1875,16 +2299,21 @@ impl App {
         // would hold the chat still for good.
         (self.pressed, self.select) = (None, None);
         // Reading what led to a question is part of answering it.
-        if let Some(action @ (Action::Steps | Action::Watch)) = action.filter(|_| self.opened.is_none()) {
+        if let Some(action @ (Action::Steps | Action::Watch | Action::Workers | Action::StopWorker)) = action.filter(|_| self.opened.is_none()) {
             return self.perform(action);
         }
         if let Some(ask) = &mut self.prompt {
-            // The same enter that answered the one before it, held down or pressed twice.
-            if self.answered.is_some() && k.code == KeyCode::Enter && !ask.words && self.asked.elapsed() < TWICE {
+            // The enter that answered the one before it or opened this chat, held down or
+            // pressed twice. An answer in words can be as short as it likes.
+            let written = ask.is_question() && ask.words;
+            if k.code == KeyCode::Enter && !written && self.asked.elapsed() < TWICE {
                 return;
             }
-            if let Pressed::Answer(body) = ask.key(k) {
-                self.answer(body);
+            match ask.key(k) {
+                // Going back answers nothing: the worker waits until somebody does.
+                Pressed::Answer(_) if k.code == KeyCode::Esc && self.view != View::Chat => self.go_back(),
+                Pressed::Answer(body) => self.answer(body),
+                _ => {}
             }
             return;
         }
@@ -1895,6 +2324,9 @@ impl App {
             return self.panel_key(k);
         }
         if self.menu.is_some() && self.menu_key(k) {
+            return;
+        }
+        if self.board_key(k) {
             return;
         }
         #[cfg(target_os = "windows")]
@@ -1922,6 +2354,10 @@ impl App {
         // that was allowed has a line of its own coming.
         if ask.is_question() {
             self.log.asked(&ask.question, &body);
+        }
+        if let View::Kid(child) = &self.view {
+            let fields = json!({ "child_id": child, "id": ask.id, "reply": body });
+            return self.act("child.answer", fields);
         }
         if let Some(Err(e)) = self.sess.as_mut().map(|s| s.reply(&ask.id, "permission", body)) {
             self.say(e);
@@ -1998,11 +2434,11 @@ impl App {
         }
         // Closing the screen ends a turn that runs here, so that takes saying it twice.
         let sure = self.quit_asked.is_some_and(|at| at.elapsed() < Duration::from_secs(2));
-        if sure || self.host.is_some() || !self.running() {
+        if sure || self.host.is_some() || !(self.main_running() || self.kids.busy()) {
             self.quit = true;
         } else {
             self.quit_asked = Some(Instant::now());
-            self.flash("Still running, ctrl+c again to quit");
+            self.flash(if self.main_running() { "Still running, ctrl+c again to quit" } else { "The subagents are still running, ctrl+c again to quit" });
         }
     }
 
@@ -2020,6 +2456,13 @@ impl App {
                 Ok(image) => draft.chip(Chip::Image(image, None)),
                 Err(e) => self.flash(e),
             },
+            // Going back stops nothing.
+            Action::Stop if self.view == View::Board && !draft.is_empty() => draft.clear(),
+            Action::Stop if self.view != View::Chat => self.go_back(),
+            // One esc too many on the way back is not meant for the chat.
+            Action::Stop if self.came_back.is_some_and(|at| at.elapsed() < TWICE) => {}
+            Action::Workers => self.show_board(),
+            Action::StopWorker => self.stop_kid(),
             Action::Stop => {
                 if running {
                     self.stop();
@@ -2036,6 +2479,10 @@ impl App {
                     Some(place) if self.place == Place::End => self.place = place,
                     _ => self.was_at = Some(self.place).filter(|&place| place != Place::End),
                 }
+            }
+            Action::Background if let View::Kid(id) = &self.view => {
+                let fields = json!({ "child_id": id });
+                self.act("child.background", fields);
             }
             Action::Background => {
                 if let Some(Err(e)) = self.sess.as_mut().map(Session::background) {
@@ -2354,6 +2801,14 @@ impl App {
     fn click(&mut self, hit: Hit, at: Position) {
         match hit {
             Hit::Recall => self.recall(),
+            Hit::Leave => self.go_back(),
+            Hit::Workers => self.show_board(),
+            Hit::Kid(n) => {
+                let parent = self.main_state().0;
+                if let Some(pick) = self.kids.lines(parent).get(n).and_then(|line| line.pick()) {
+                    self.open_pick(pick);
+                }
+            }
             Hit::Reply => self.reply(),
             Hit::Watch => self.resize(),
             Hit::Copy(which) => {
@@ -2400,6 +2855,7 @@ impl App {
             }
             Hit::Model => self.pick(Kind::Models),
             Hit::Effort => self.pick(Kind::Efforts),
+            Hit::Send if self.draft.is_empty() && self.running() && self.view != View::Chat => self.stop_kid(),
             Hit::Send if self.draft.is_empty() && self.running() => self.stop(),
             Hit::Send => self.send(),
             Hit::Rail(n) => {
@@ -2468,8 +2924,14 @@ impl App {
         // What the wire carried, at once. The worker keeps the whole of it and answers
         // with that when there is a worker.
         self.opened = Some(call_from_row(name, args, call, result.as_deref(), self.panel_room()));
-        if let Some(index) = *index && self.sess.is_some() {
-            self.act("tool.detail", json!({ "index": index }));
+        if let Some(index) = *index {
+            match &self.view {
+                View::Kid(id) => {
+                    let fields = json!({ "child_id": id, "index": index });
+                    self.act_quiet("child.detail", fields);
+                }
+                _ => self.act_quiet("tool.detail", json!({ "index": index })),
+            }
         }
     }
 
@@ -2499,6 +2961,7 @@ impl App {
             (Action::Steps, "open or close every step"),
             (Action::Background, "move a command to the background"),
             (Action::Watch, "resize or hide the app it works in"),
+            (Action::Workers, "see the subagents, or start one"),
             (Action::AskUp, "go to the message before"),
             (Action::PageUp, "scroll up"),
             (Action::Host, "switch to another computer"),
@@ -2654,8 +3117,8 @@ impl App {
 
     /// Whether restarting now would interrupt nobody.
     fn at_rest(&self) -> bool {
-        let busy = self.host.is_none() && (self.running() || self.snap().compacting == "start");
-        !busy && !self.talking() && !self.notices.waiting() && self.prompt.is_none() && self.pending.is_none() && self.log.waiting().is_empty() && self.since_key.elapsed() >= Duration::from_secs(1)
+        let busy = self.host.is_none() && (self.main_running() || self.main_snap().compacting == "start" || self.kids.busy());
+        !busy && !self.talking() && !self.notices.waiting() && self.main_state().0 != Group::Needs && self.main_log().waiting().is_empty() && self.since_key.elapsed() >= Duration::from_secs(1)
     }
 
     /// Put a version that is ready in place, and leave for it.
@@ -2702,11 +3165,17 @@ impl App {
 
     pub fn kept(&self) -> Restore {
         // A chat nobody has written in is not on the disk to go back to.
-        let session = if self.log.spans().is_empty() { String::new() } else { self.snap().session_id.clone() };
+        // One with only workers is.
+        let empty = self.main_log().spans().is_empty() && self.kids.list.is_empty();
+        let session = if empty { String::new() } else { self.main_snap().session_id.clone() };
+        let (aside, draft, place) = match &self.parked {
+            Some(room) => (&room.aside, &room.draft, room.place),
+            None => (&self.aside, &self.draft, self.place),
+        };
         Restore {
             session,
-            draft: self.aside.clone().unwrap_or_else(|| self.draft.save()),
-            place: if let Place::At(row, off) = self.place { Some((row, off)) } else { None },
+            draft: aside.clone().unwrap_or_else(|| draft.save()),
+            place: if let Place::At(row, off) = place { Some((row, off)) } else { None },
             host: self.host.as_ref().map(|h| h.name.clone()).unwrap_or_default(),
             ..Restore::default()
         }

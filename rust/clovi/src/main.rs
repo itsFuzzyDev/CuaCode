@@ -8,6 +8,7 @@ mod copy;
 mod draw;
 mod icons;
 mod keys;
+mod kids;
 mod menu;
 mod notify;
 mod pill;

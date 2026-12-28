@@ -1,0 +1,16 @@
+[
+  ["use subagents", ["subagents"]],
+  ["Use Sub-Agents, please", ["Sub-Agents"]],
+  ["start a sub agent and another subagent.", ["sub agent", "subagent"]],
+  ["split it over child agents", ["child agents"]],
+  ["(subagents)", ["subagents"]],
+  ["subagents: three of them", ["subagents"]],
+  ["use agents", []],
+  ["see docs/subagents.md", []],
+  ["subagents.py", []],
+  ["my_subagents", []],
+  ["the subagent's chat", []],
+  ["writing-subagents", []],
+  ["subagency", []],
+  ["", []]
+]

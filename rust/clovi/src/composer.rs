@@ -6,7 +6,7 @@
 
 use cuacode::attach::{self, Image, Shown};
 use cuacode_term::text::columns;
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use serde_json::{Value, json};
 
 use crate::pill::dots;
@@ -400,8 +400,8 @@ impl Draft {
 
     // ---- drawing
 
-    /// Which picture each unit is, counting from one. A character in words that name computer use is
-    /// `REST`, and the very first one is `FIRST`, which is where the icon goes. Zero for all else.
+    /// Which picture each unit is, counting from one. A character in words that name a `Topic` has
+    /// the mark of that, and the very first one the mark for where the icon goes. Zero for all else.
     fn numbers(&self) -> Vec<usize> {
         let mut n = 0;
         let mut out: Vec<usize> = self
@@ -415,10 +415,12 @@ impl Draft {
                 _ => 0,
             })
             .collect();
-        for (n, (from, to)) in named(&self.chars()).into_iter().enumerate() {
-            out[from..to].fill(REST);
-            if n == 0 {
-                out[from] = FIRST;
+        let mut signed = Vec::new();
+        for (from, to, topic) in named(&self.chars()) {
+            out[from..to].fill(topic.mark(false));
+            if !signed.contains(&topic) {
+                out[from] = topic.mark(true);
+                signed.push(topic);
             }
         }
         out
@@ -429,7 +431,7 @@ impl Draft {
         self.units.iter().map(|u| if let Unit::Char(c) = u { *c } else { '\u{fffc}' }).collect()
     }
 
-    /// Whether computer use is named in it.
+    /// Whether computer use or subagents are named in it.
     pub fn names(&self) -> bool {
         !named(&self.chars()).is_empty()
     }
@@ -438,7 +440,7 @@ impl Draft {
         match &self.units[at] {
             Unit::Char(c) => {
                 // The icon is in front of the first letter, and goes where that goes.
-                let icon = if numbers[at] == FIRST { icons::pointer().map_or(0, |(text, _)| columns(&text)) } else { 0 };
+                let icon = Topic::signed(numbers[at]).and_then(Topic::icon).map_or(0, |(text, _)| columns(&text));
                 icon + unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0)
             }
             Unit::Chip(chip) => columns(&label(chip, numbers[at])),
@@ -500,9 +502,9 @@ impl Draft {
         let mut out: Vec<(String, Style)> = Vec::new();
         for at in from..to {
             let (said, style) = match &self.units[at] {
-                Unit::Char(c) if numbers[at] > 0 => {
-                    out.extend(icons::pointer().filter(|_| numbers[at] == FIRST));
-                    (c.to_string(), fg(theme::computer()))
+                Unit::Char(c) if let Some(topic) = Topic::marked(numbers[at]) => {
+                    out.extend(Topic::signed(numbers[at]).and_then(Topic::icon));
+                    (c.to_string(), fg(topic.colour()))
                 }
                 Unit::Char(c) if goal.is_some_and(|(from, to)| (from..to).contains(&at)) => (c.to_string(), theme::goal(theme::page())),
                 Unit::Char(c) if skills.iter().any(|&(from, to)| (from..to).contains(&at)) => (c.to_string(), theme::skill(theme::page())),
@@ -532,26 +534,59 @@ impl Draft {
     }
 }
 
-/// The marks of the words that name computer use in `Draft::numbers`.
-const FIRST: usize = 1;
-const REST: usize = 2;
+/// What the agent can be asked for in plain words, which light up as they are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Topic {
+    Computer,
+    Agents,
+}
 
-/// Where `said` names computer use, each as (start, end): "computer use", or a request such as "use my
-/// computer". `handler/computer.py` matches the same words, and the tests of both read
-/// `fixtures/computer_use.json`.
-pub fn named(said: &[char]) -> Vec<(usize, usize)> {
+impl Topic {
+    pub const ALL: [Topic; 2] = [Topic::Computer, Topic::Agents];
+
+    pub fn icon(self) -> Option<(String, Style)> {
+        icons::sign(match self {
+            Topic::Computer => "pointer",
+            Topic::Agents => "agents",
+        })
+    }
+
+    pub fn colour(self) -> Color {
+        match self {
+            Topic::Computer => theme::computer(),
+            Topic::Agents => theme::agents(),
+        }
+    }
+
+    /// What its characters have in `Draft::numbers`, and the one the icon goes before.
+    fn mark(self, first: bool) -> usize {
+        2 * self as usize + if first { 1 } else { 2 }
+    }
+    fn marked(mark: usize) -> Option<Topic> {
+        Topic::ALL.into_iter().find(|topic| [topic.mark(true), topic.mark(false)].contains(&mark))
+    }
+    fn signed(mark: usize) -> Option<Topic> {
+        Topic::ALL.into_iter().find(|topic| topic.mark(true) == mark)
+    }
+}
+
+/// Where `said` names one of those, each as (start, end, which). For computer use that is
+/// "computer use", or a request such as "use my computer". `handler/computer.py` and
+/// `handler/subagents.py` match the same words, and the tests of both sides read
+/// `fixtures/computer_use.json` and `fixtures/subagents.json`.
+pub fn named(said: &[char]) -> Vec<(usize, usize, Topic)> {
     let (mut out, mut at) = (Vec::new(), 0);
     while at < said.len() {
-        let end = named_from(said, at);
-        out.extend(end.map(|end| (at, end)));
-        at = end.unwrap_or(at + 1);
+        let found = named_from(said, at);
+        out.extend(found.map(|(end, topic)| (at, end, topic)));
+        at = found.map_or(at + 1, |(end, _)| end);
     }
     out
 }
 
-/// The end of the words that name computer use and start at `from`, if there are any. Not inside a
+/// The end of the words that name something and start at `from`, if there are any. Not inside a
 /// longer word or a path, and not where the next word changes the meaning ("use computer vision").
-fn named_from(said: &[char], from: usize) -> Option<usize> {
+fn named_from(said: &[char], from: usize) -> Option<(usize, Topic)> {
     // Where two start the same, the longer one comes first.
     const DOING: &[&str] = &["using", "use", "controlling", "control", "operating", "operate", "take over", "take control of"];
     const OTHER: &[&str] = &[
@@ -570,20 +605,22 @@ fn named_from(said: &[char], from: usize) -> Option<usize> {
     if from.checked_sub(1).is_some_and(|at| of_word(said[at])) {
         return None;
     }
-    let to = one(from, &["computer use", "computer-use"]).or_else(|| {
+    let agents = next(from, &["sub", "child"]).or_else(|| one(from, &["sub-", "child-", "sub"])).and_then(|at| one(at, &["agents", "agent"]));
+    let computer = || one(from, &["computer use", "computer-use"]).or_else(|| {
         let what = next(from, DOING)?;
         let to = one(what, &["computer"])
             .or_else(|| one(next(what, &["my", "the", "this", "your"])?, &["computer"]))
             .or_else(|| one(next(what, &["my", "this", "your"])?, &["macbook", "mac", "laptop", "pc"]))?;
         let after: String = gap(to).map_or(&[][..], |at| &said[at..]).iter().take_while(|c| letter(**c)).collect();
         (!OTHER.contains(&after.to_ascii_lowercase().as_str())).then_some(to)
-    })?;
+    });
+    let (to, topic) = agents.map(|to| (to, Topic::Agents)).or_else(|| computer().map(|to| (to, Topic::Computer)))?;
     let more = match said[to..] {
         ['.' | '\'' | '\u{2019}', c, ..] => letter(c),
         [c, ..] => of_word(c),
         [] => false,
     };
-    (!more).then_some(to)
+    (!more).then_some((to, topic))
 }
 
 /// Where a skill is asked for with `$name`, each from where to where. It starts a word, as the
@@ -667,12 +704,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn computer_use_is_named_where_the_worker_finds_it() {
-        let cases: Vec<(String, Vec<String>)> = serde_json::from_str(include_str!("../../fixtures/computer_use.json")).unwrap();
-        for (text, marked) in cases {
-            let said: Vec<char> = text.chars().collect();
-            let found: Vec<String> = named(&said).into_iter().map(|(from, to)| said[from..to].iter().collect()).collect();
-            assert_eq!(found, marked, "{text:?}");
+    fn a_topic_is_named_where_the_worker_finds_it() {
+        for (topic, cases) in [
+            (Topic::Computer, include_str!("../../fixtures/computer_use.json")),
+            (Topic::Agents, include_str!("../../fixtures/subagents.json")),
+        ] {
+            for (text, marked) in serde_json::from_str::<Vec<(String, Vec<String>)>>(cases).unwrap() {
+                let said: Vec<char> = text.chars().collect();
+                let found: Vec<(String, Topic)> = named(&said).into_iter().map(|(from, to, topic)| (said[from..to].iter().collect(), topic)).collect();
+                assert_eq!(found, marked.into_iter().map(|words| (words, topic)).collect::<Vec<_>>(), "{text:?}");
+            }
         }
     }
 

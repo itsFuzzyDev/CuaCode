@@ -31,6 +31,11 @@ pub enum Pill {
     Done,
 }
 
+/// The mark of something that goes on.
+pub fn spin(tick: usize) -> char {
+    SPIN[tick % SPIN.len()]
+}
+
 impl Pill {
     /// Whether it starts with a mark. An ending is only its words.
     pub fn marked(&self) -> bool {
@@ -99,9 +104,9 @@ pub fn doing(log: &Transcript, snap: Option<&Snapshot>, retry: Option<&str>) -> 
 /// from the right. The one that says something is happening at all goes last.
 pub fn face(pill: &Pill, doing: &str, tick: usize, cost: Vec<String>, room: usize) -> Face {
     let (mark, said, tone, border) = match pill {
-        Pill::Working => (SPIN[tick % SPIN.len()].to_string(), doing.to_string(), theme::gray(), theme::line()),
+        Pill::Working => (spin(tick).to_string(), doing.to_string(), theme::gray(), theme::line()),
         Pill::Needs(what) => ("◆".into(), what.to_string(), theme::amber(), theme::amber()),
-        Pill::Stopping => (SPIN[tick % SPIN.len()].to_string(), "Stopping".into(), theme::gray(), theme::line()),
+        Pill::Stopping => (spin(tick).to_string(), "Stopping".into(), theme::gray(), theme::line()),
         Pill::Failed(why) => (String::new(), why.clone(), theme::red(), theme::red()),
         Pill::Done => (String::new(), String::new(), theme::gray(), theme::line()),
     };

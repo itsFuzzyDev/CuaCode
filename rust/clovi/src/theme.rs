@@ -108,6 +108,18 @@ pub fn work(kind: Kind) -> Color {
     }
 }
 
+/// Another agent: one this chat has started, and what it does.
+pub fn worker() -> Color {
+    work(Kind::Agent)
+}
+/// The same for one that the person started, and for the chat that started the others.
+pub fn priority() -> Color {
+    blue()
+}
+pub fn parent() -> Color {
+    amber()
+}
+
 /// Part of the way from one colour to another. Of the 256 there is nothing in between.
 pub fn mix(from: Color, to: Color, along: f32) -> Color {
     let (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) = (from, to) else { return if along > 0.5 { to } else { from } };
@@ -139,10 +151,22 @@ pub fn computer() -> Color {
 /// The colours the agent's cursor can have, one into the next and back again. One of them is one
 /// further on.
 pub fn flowing(at: f32) -> Color {
-    const ROUND: [&str; 6] = ["blue", "purple", "pink", "orange", "pink", "purple"];
-    let at = at.rem_euclid(ROUND.len() as f32);
-    let n = at as usize % ROUND.len();
-    mix(cursor(ROUND[n]), cursor(ROUND[(n + 1) % ROUND.len()]), at.fract())
+    around(&["blue", "purple", "pink", "orange", "pink", "purple"].map(cursor), at)
+}
+
+/// The word "subagents" as it is laid out, for `draw::glow` as well, and the colours it is given.
+pub fn agents() -> Color {
+    tone((0x2f, 0xe0, 0xc0))
+}
+pub fn branching(at: f32) -> Color {
+    let (lime, gold) = (tone((0xa6, 0xe8, 0x5c)), tone((0xff, 0xd8, 0x4d)));
+    around(&[agents(), lime, gold, lime], at)
+}
+
+fn around(colours: &[Color], at: f32) -> Color {
+    let at = at.rem_euclid(colours.len() as f32);
+    let n = at as usize % colours.len();
+    mix(colours[n], colours[(n + 1) % colours.len()], at.fract())
 }
 
 /// The colours the agent's cursor can have on the screen, by the worker's names.

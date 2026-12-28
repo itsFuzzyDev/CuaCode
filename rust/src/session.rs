@@ -186,6 +186,149 @@ pub fn compact_state(snap: &mut Snapshot, stage: &str, folded: i64, freed: i64) 
 }
 
 impl Snapshot {
+    /// Fold one event in.
+    pub fn apply(&mut self, ev: &Event) {
+        let p = &ev.payload;
+
+        // The coarse state is `status` when the envelope carries one, and the
+        // two that end a run otherwise. `tooling` is the same state as running,
+        // named for what the run is doing; `State::from` settles that.
+        let status = ev.status();
+        if !status.is_empty() {
+            self.state = State::from(status);
+        } else {
+            match ev.state() {
+                "error" => self.state = State::Error,
+                "done" => {
+                    self.state = State::Done;
+                    self.turns += 1;
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(s) = &p.session_id {
+            self.session_id = s.clone();
+        }
+        if let Some(s) = &p.mode {
+            self.mode = s.clone();
+        }
+        if let Some(s) = &p.title {
+            self.title = s.clone();
+        }
+        if let Some(s) = &p.effort {
+            self.effort = s.clone();
+        }
+        if let Some(own) = &p.own {
+            self.own = own.clone();
+        }
+        if let Some(goal) = &p.goal {
+            self.goal = goal.clone();
+        }
+        if let Some(s) = &p.provider {
+            self.provider = s.clone();
+        }
+        if let Some(s) = &p.model {
+            self.model = s.clone();
+        }
+        if let Some(n) = p.msg_count {
+            self.msgs = n;
+        }
+        if let Some(n) = p.context_left {
+            self.context_left = n;
+        }
+        if let Some(n) = p.context_used {
+            self.context_used = n;
+        }
+        if let Some(n) = p.context_max {
+            self.context_max = n;
+        }
+        if let Some(n) = p.cache_ends {
+            self.cache_ends = n;
+        }
+        if let Some(n) = p.replied {
+            self.replied = n;
+        }
+        if let Some(s) = &p.phase {
+            self.phase = s.clone();
+        }
+        if let Some(n) = p.out_tokens {
+            self.out_tokens = n;
+        }
+        if let Some(n) = p.think_tokens {
+            self.think_tokens = n;
+            self.think_est = p.think_est.unwrap_or(false);
+        }
+        if let Some(n) = p.reply_tokens {
+            self.reply_tokens = n;
+        }
+        if let Some(v) = p.tps {
+            self.tps = v;
+            self.tps_est = p.tps_est.unwrap_or(false);
+        }
+        if let Some(v) = p.think_tps {
+            self.think_tps = v;
+        }
+        if let Some(v) = p.reply_tps {
+            self.reply_tps = v;
+        }
+
+        // A knock from another agent. It says a message is waiting behind the round
+        // in flight; it is not the message, so no row is added for it and the words
+        // themselves still arrive as the `peer` event. Cleared the moment they land,
+        // and at every end of a turn: a knock nobody delivered is not a reason for
+        // the screen to go on announcing it.
+        if ev.state() == "peer_waiting" {
+            self.peer_waiting = Some(p.peer_name.clone().unwrap_or_default());
+        } else if ev.state() == "peer" {
+            self.peer_waiting = None;
+        }
+        if matches!(self.state, State::Done | State::Cancelled | State::Error) {
+            self.peer_waiting = None;
+        }
+
+        // A fold in progress. Its own field rather than part of `state`, because a
+        // fold is not the turn changing what it is doing: the turn is still running
+        // and will carry on being one when the fold is over.
+        if ev.state() == "compacting" {
+            compact_state(self, p.stage.as_deref().unwrap_or(""),
+                          p.folded.unwrap_or(0), p.freed.unwrap_or(0));
+            (self.compact_step, self.compact_steps) = (p.step.unwrap_or(0), p.steps.unwrap_or(0));
+            // It ended with every call answered, so the chat is a new and shorter one. How
+            // full that is, nobody has measured until the next round is billed.
+            if self.compacting == "done" && self.compact_steps > 0 && self.compact_step == self.compact_steps {
+                (self.context_used, self.context_left) = (0, 0);
+            }
+        }
+        // Cleared by any state that says a turn ended, like the knock above: a
+        // fold that never reported its end must not leave the screen saying it.
+        if matches!(self.state, State::Done | State::Cancelled | State::Error) {
+            self.compacting.clear();
+            self.goal.checking = false;
+        }
+
+        let token = ev.token_text();
+        if !token.is_empty() {
+            self.last_token = token;
+        }
+        // The error text of a failed turn arrives as the token on the events
+        // that carry one, and as `error` on the ones that do not.
+        if let Some(e) = p.short.as_ref().or(p.error.as_ref()) {
+            self.error = e.clone();
+        } else if ev.state() == "error" && !self.last_token.is_empty() {
+            self.error = self.last_token.clone();
+        }
+
+        if ev.state() == "ready" {
+            if let Some(p) = &p.provider {
+                self.provider = p.clone();
+            }
+            if let Some(m) = &p.model {
+                self.model = m.clone();
+            }
+        }
+    }
+
     /// The goal on one line, for the row that says what this chat runs on.
     pub fn goal_words(&self) -> Option<String> {
         let words = self.goal.words();
@@ -291,151 +434,9 @@ impl Session {
     }
 
     fn apply(&mut self, ev: &Event) {
-        let p = &ev.payload;
-
-        // The coarse state is `status` when the envelope carries one, and the
-        // two that end a run otherwise. `tooling` is the same state as running,
-        // named for what the run is doing; `State::from` settles that.
-        let status = ev.status();
-        if !status.is_empty() {
-            self.snap.state = State::from(status);
-        } else {
-            match ev.state() {
-                "error" => self.snap.state = State::Error,
-                "done" => {
-                    self.snap.state = State::Done;
-                    self.snap.turns += 1;
-                }
-                _ => {}
-            }
-        }
-
-        if let Some(s) = &p.session_id {
-            self.snap.session_id = s.clone();
-        }
-        if let Some(s) = &p.mode {
-            self.snap.mode = s.clone();
-        }
-        if let Some(s) = &p.title {
-            self.snap.title = s.clone();
-        }
-        if let Some(s) = &p.effort {
-            self.snap.effort = s.clone();
-        }
-        if let Some(own) = &p.own {
-            self.snap.own = own.clone();
-        }
-        if let Some(goal) = &p.goal {
-            self.snap.goal = goal.clone();
-        }
-        if let Some(s) = &p.provider {
-            self.snap.provider = s.clone();
-        }
-        if let Some(s) = &p.model {
-            self.snap.model = s.clone();
-        }
-        if let Some(n) = p.msg_count {
-            self.snap.msgs = n;
-        }
-        if let Some(n) = p.context_left {
-            self.snap.context_left = n;
-        }
-        if let Some(n) = p.context_used {
-            self.snap.context_used = n;
-        }
-        if let Some(n) = p.context_max {
-            self.snap.context_max = n;
-        }
-        if let Some(n) = p.cache_ends {
-            self.snap.cache_ends = n;
-        }
-        if let Some(n) = p.replied {
-            self.snap.replied = n;
-        }
-        if let Some(s) = &p.phase {
-            self.snap.phase = s.clone();
-        }
-        if let Some(n) = p.out_tokens {
-            self.snap.out_tokens = n;
-        }
-        if let Some(n) = p.think_tokens {
-            self.snap.think_tokens = n;
-            self.snap.think_est = p.think_est.unwrap_or(false);
-        }
-        if let Some(n) = p.reply_tokens {
-            self.snap.reply_tokens = n;
-        }
-        if let Some(v) = p.tps {
-            self.snap.tps = v;
-            self.snap.tps_est = p.tps_est.unwrap_or(false);
-        }
-        if let Some(v) = p.think_tps {
-            self.snap.think_tps = v;
-        }
-        if let Some(v) = p.reply_tps {
-            self.snap.reply_tps = v;
-        }
-
-        // A knock from another agent. It says a message is waiting behind the round
-        // in flight; it is not the message, so no row is added for it and the words
-        // themselves still arrive as the `peer` event. Cleared the moment they land,
-        // and at every end of a turn: a knock nobody delivered is not a reason for
-        // the screen to go on announcing it.
-        if ev.state() == "peer_waiting" {
-            self.snap.peer_waiting = Some(p.peer_name.clone().unwrap_or_default());
-        } else if ev.state() == "peer" {
-            self.snap.peer_waiting = None;
-        }
-        if matches!(self.snap.state, State::Done | State::Cancelled | State::Error) {
-            self.snap.peer_waiting = None;
-        }
-
-        // A fold in progress. Its own field rather than part of `state`, because a
-        // fold is not the turn changing what it is doing: the turn is still running
-        // and will carry on being one when the fold is over.
-        if ev.state() == "compacting" {
-            compact_state(&mut self.snap, p.stage.as_deref().unwrap_or(""),
-                          p.folded.unwrap_or(0), p.freed.unwrap_or(0));
-            (self.snap.compact_step, self.snap.compact_steps) = (p.step.unwrap_or(0), p.steps.unwrap_or(0));
-            // It ended with every call answered, so the chat is a new and shorter one. How
-            // full that is, nobody has measured until the next round is billed.
-            if self.snap.compacting == "done" && self.snap.compact_steps > 0 && self.snap.compact_step == self.snap.compact_steps {
-                (self.snap.context_used, self.snap.context_left) = (0, 0);
-            }
-        }
-        // Cleared by any state that says a turn ended, like the knock above: a
-        // fold that never reported its end must not leave the screen saying it.
-        if matches!(self.snap.state, State::Done | State::Cancelled | State::Error) {
-            self.snap.compacting.clear();
-            self.snap.goal.checking = false;
-        }
-
-        let token = ev.token_text();
-        if !token.is_empty() {
-            self.snap.last_token = token;
-        }
-        // The error text of a failed turn arrives as the token on the events
-        // that carry one, and as `error` on the ones that do not.
-        if let Some(e) = p.short.as_ref().or(p.error.as_ref()) {
-            self.snap.error = e.clone();
-        } else if ev.state() == "error" && !self.snap.last_token.is_empty() {
-            self.snap.error = self.snap.last_token.clone();
-        }
-
-        // The two replies a UI draws from rather than merely displays.
-        if ev.env.kind == "sessions" {
-            if let Some(list) = ev.env.data.get("sessions") {
-                self.sessions = serde_json::from_value::<Vec<SessionMeta>>(list.clone())
-                    .unwrap_or_default();
-            }
-        }
-        if ev.state() == "ready" {
-            if let Some(p) = &p.provider {
-                self.snap.provider = p.clone();
-            }
-            if let Some(m) = &p.model {
-                self.snap.model = m.clone();
-            }
+        self.snap.apply(ev);
+        if ev.env.kind == "sessions" && let Some(list) = ev.env.data.get("sessions") {
+            self.sessions = serde_json::from_value(list.clone()).unwrap_or_default();
         }
     }
 
@@ -490,18 +491,30 @@ impl Session {
             self.snap.state = State::Running;
         }
         self.snap.msgs += 1;
+        self.message("chat", json!({}), text, images, voice, pointed)
+    }
+
+    /// Write to an agent this chat has started, or start one with `child.new` in place of
+    /// `child.input`. The figures here are the chat's own, so they stay as they are.
+    pub fn child_as(&mut self, child: Option<&str>, text: &str, images: &[attach::Image], voice: bool, pointed: Option<Value>) -> Result<(), String> {
+        match child {
+            Some(id) => self.message("child.input", json!({ "child_id": id }), text, images, voice, pointed),
+            None => self.message("child.new", json!({}), text, images, voice, pointed),
+        }
+    }
+
+    fn message(&mut self, action: &str, mut data: Value, text: &str, images: &[attach::Image], voice: bool, pointed: Option<Value>) -> Result<(), String> {
         let id = self.next_id("msg");
         self.last_chat = id.clone();
-        let attached: Vec<serde_json::Value> =
-            images.iter().enumerate().map(|(i, image)| image.json(i + 1)).collect();
-        let mut data = json!({ "text": text, "images": attached });
+        data["text"] = text.into();
+        data["images"] = images.iter().enumerate().map(|(i, image)| image.json(i + 1)).collect();
         if voice {
             data["voice"] = true.into();
         }
         if let Some(at) = pointed {
             data["pointed"] = at;
         }
-        self.worker.send(&Envelope::cmd(id, "chat", data))
+        self.worker.send(&Envelope::cmd(id, action, data))
     }
 
     /// Abandon the run in flight, leaving the worker alive. It lands wherever

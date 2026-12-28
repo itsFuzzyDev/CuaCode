@@ -250,6 +250,7 @@ dependencies = [
  "libc",
  "miniz_oxide 0.8.9",
  "ratatui",
+ "serde",
  "serde_json",
  "unicode-width",
 ]
