@@ -267,7 +267,8 @@ fn own(tool: &str) -> Option<[&'static str; 4]> {
         "todo list" => ["Checking the plan", "checked the plan", "check the plan", "checked the plan # times"],
         "todo clear" => ["Clearing the plan", "cleared the plan", "clear the plan", "cleared the plan # times"],
         "todo add" | "todo start" | "todo done" | "todo drop" | "todo note" => ["Updating the plan", "updated the plan", "update the plan", "updated the plan # times"],
-        "background list" | "background output" => ["Checking what runs in the background", "checked what runs in the background", "check what runs in the background", "checked what runs in the background # times"],
+        "background list" => ["Checking background jobs", "checked background jobs", "check background jobs", "checked background jobs # times"],
+        "background output" => ["Checking output of backgrounded task", "checked output of backgrounded task", "check output of backgrounded task", "checked output of backgrounded task # times"],
         "background wait" => ["Waiting for a background job", "waited for a background job", "wait for a background job", "waited for background jobs # times"],
         "background kill" => ["Stopping a background job", "stopped a background job", "stop a background job", "stopped # background jobs"],
         "mcp list" => ["Checking the MCP servers", "checked the MCP servers", "check the MCP servers", "checked the MCP servers # times"],
@@ -1137,7 +1138,17 @@ mod tests {
         let mut c = Chat::new();
         c.did("file", json!({"action": "mkdir", "path": "/p/x"}), json!({"result": {"created": "/p/x"}}));
         c.did("background", json!({"action": "output"}), json!({"result": {"job": "bg_1", "state": "running"}}));
-        assert_eq!(c.lines(), [["Made the folder x", "Checked what runs in the background"]]);
+        assert_eq!(c.lines(), [["Made the folder x", "Checked output of backgrounded task"]]);
+        // Asking for the list is a different thing, and says what it checked.
+        let mut c = Chat::new();
+        c.did("background", json!({"action": "list"}), json!({"result": {"jobs": []}}));
+        assert_eq!(c.lines(), [["Checked background jobs"]]);
+        // Asking twice is counted as the same check.
+        let mut c = Chat::new();
+        for _ in 0..2 {
+            c.did("background", json!({"action": "output"}), json!({"result": {"job": "bg_1", "state": "running"}}));
+        }
+        assert_eq!(c.lines(), [["Checked output of backgrounded task 2 times"]]);
     }
 
     #[test]
