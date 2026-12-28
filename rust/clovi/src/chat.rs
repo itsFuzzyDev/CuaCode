@@ -444,7 +444,7 @@ impl Chat {
                 self.flow(row, self.margin, first, &[("│ ".to_string(), fg(theme::faint()))], &[(quoted.to_string(), fg(theme::soft()))], inner);
                 continue;
             }
-            self.wrapped(row, self.margin, first, &chips(line, look, &mut icon), inner);
+            self.wrapped(row, self.margin, first, &chips(line, look, theme::raised(), theme::bright(), &mut icon), inner);
         }
         // A picture is named in the text where it was sent from here. Reopened, or sent
         // from another frontend, its name is all there is.
@@ -1044,15 +1044,15 @@ fn hanging(runs: &[Run]) -> (Vec<Run>, Vec<Run>) {
     }
 }
 
-/// A line you wrote, with what was a chip in the colour it had.
+/// A line you wrote, in `words` on `ground`, with what was a chip in the colour it had.
 /// Computer use has its colour, and `icon` the first time, as it had while it was written.
-fn chips(line: &str, look: &Look, icon: &mut Option<Run>) -> Vec<Run> {
-    let plain = fg(theme::bright());
-    chipped(line, look, plain).into_iter().flat_map(|(text, style)| if style == plain { naming(&text, look, plain, icon) } else { vec![(text, style)] }).collect()
+pub fn chips(line: &str, look: &Look, ground: Color, words: Color, icon: &mut Option<Run>) -> Vec<Run> {
+    let plain = fg(words);
+    chipped(line, look, ground, plain).into_iter().flat_map(|(text, style)| if style == plain { naming(&text, look, ground, plain, icon) } else { vec![(text, style)] }).collect()
 }
 
 /// Words with computer use named in them, wherever that is, and the skills asked for.
-fn naming(text: &str, look: &Look, plain: Style, icon: &mut Option<Run>) -> Vec<Run> {
+fn naming(text: &str, look: &Look, ground: Color, plain: Style, icon: &mut Option<Run>) -> Vec<Run> {
     let said: Vec<char> = text.chars().collect();
     let skills = skills(&said, |name| look.skills.iter().any(|item| item.value == name));
     let mut found: Vec<_> = named(&said).into_iter().map(|at| (at, false)).chain(skills.into_iter().map(|at| (at, true))).collect();
@@ -1063,7 +1063,7 @@ fn naming(text: &str, look: &Look, plain: Style, icon: &mut Option<Run>) -> Vec<
         if !skill {
             out.extend(icon.take());
         }
-        out.push((said[from..to].iter().collect(), if skill { theme::skill(theme::raised()) } else { fg(theme::computer()) }));
+        out.push((said[from..to].iter().collect(), if skill { theme::skill(ground) } else { fg(theme::computer()) }));
         at = to;
     }
     out.push((said[at..].iter().collect(), plain));
@@ -1071,7 +1071,7 @@ fn naming(text: &str, look: &Look, plain: Style, icon: &mut Option<Run>) -> Vec<
     out
 }
 
-fn chipped(line: &str, look: &Look, plain: Style) -> Vec<Run> {
+fn chipped(line: &str, look: &Look, ground: Color, plain: Style) -> Vec<Run> {
     let Some(known) = look.chips.filter(|c| !c.is_empty()) else { return vec![(line.to_string(), plain)] };
     let mut out: Vec<Run> = Vec::new();
     let mut rest = line;
@@ -1086,7 +1086,7 @@ fn chipped(line: &str, look: &Look, plain: Style) -> Vec<Run> {
         }
         // A file has a box. A picture is shown under the message, so its name needs none.
         let said = &rest[at..at + len];
-        out.push((said.to_string(), if said.starts_with("[image ") { fg(theme::amber()) } else { theme::file(theme::raised()) }));
+        out.push((said.to_string(), if said.starts_with("[image ") { fg(theme::amber()) } else { theme::file(ground) }));
         rest =&rest[at + len..];
     }
     out

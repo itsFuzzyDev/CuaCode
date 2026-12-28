@@ -11,7 +11,7 @@ use cuacode::transcript::{Row, wrap_text};
 use cuacode::version::News;
 use cuacode_term::Opened;
 use cuacode_term::ask::Ask;
-use cuacode_term::text::{Run, columns, hyperlinks, wrap_lines};
+use cuacode_term::text::{Run, columns, hyperlinks, runs_width, wrap_lines};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -243,7 +243,19 @@ fn waiting_rows(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, all: &[(St
         }
         let lit = last && back && app.hover.is_some_and(|p| on.contains(p));
         let room = (at.width as usize).saturating_sub(2 * margin as usize + 2 + 3 + columns(&note));
-        let end = put_runs(buf, at.x + margin, y, &[("> ".into(), Style::new().fg(theme::faint())), (dots(said, room), Style::new().fg(if lit { theme::bright() } else { theme::text() }))]);
+        // It looks as it did while it was written, and as it will in the chat.
+        let look = Look { chips: Some(&app.chips), skills: app.skills.as_deref().unwrap_or_default(), ..Look::default() };
+        let words = if lit { theme::bright() } else { theme::text() };
+        let drawn = |room: usize| crate::chat::chips(&dots(said, room), &look, theme::page(), words, &mut icons::pointer());
+        let mut runs = drawn(room);
+        // The icon takes room that the words did not have.
+        let over = runs_width(&runs).saturating_sub(room);
+        if over > 0 {
+            runs = drawn(room.saturating_sub(over));
+        }
+        runs.insert(0, ("> ".into(), Style::new().fg(theme::faint())));
+        let end = put_runs(buf, at.x + margin, y, &runs);
+        glow(buf, Rect { x: at.x + margin, width: end.saturating_sub(at.x + margin), ..on }, Some(app.born.elapsed()), None);
         put(buf, end + 3, y, &note, theme::gray());
         if last && back {
             app.hits.push((on, Hit::Recall));
@@ -2892,6 +2904,31 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
             assert!(rows[on[shown - 1]].contains("message 4"), "the newest is the last: {rows:#?}");
             assert!(on[0] >= app.area.bottom() as usize, "{rows:#?}");
             assert!(app.hits.iter().any(|(at, hit)| *hit == Hit::Recall && at.y as usize == on[shown - 1]));
+        }
+    }
+
+    #[test]
+    fn what_is_waiting_is_lit_as_it_was_while_it_was_written() {
+        for pictures in [false, true] {
+            if pictures {
+                icons::load(&mut Vec::new()).unwrap();
+            }
+            let mut app = working();
+            app.log.send(&format!("use my computer for this {}", "and that ".repeat(20)), Vec::new());
+            app.log.sent_as("m0");
+            let lit = |app: &mut App| {
+                let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+                term.draw(|f| draw(f, app)).unwrap();
+                let buf = term.backend().buffer();
+                let y = (0..30).find(|&y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>().contains("computer for this")).unwrap();
+                let row: String = (0..100).map(|x| buf[(x, y)].symbol()).collect();
+                assert!(row.contains("...") && row.trim_end().ends_with("to edit"), "{row}");
+                (0..100).filter(|&x| ![Color::Reset, theme::page()].contains(&buf[(x, y)].bg)).map(|x| buf[(x, y)].fg).collect::<Vec<_>>()
+            };
+            let now = lit(&mut app);
+            assert_eq!(now.len(), 15 + if pictures { 2 } else { 0 });
+            app.born -= Duration::from_millis(700);
+            assert_ne!(lit(&mut app), now, "it moves");
         }
     }
 
