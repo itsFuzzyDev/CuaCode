@@ -2,12 +2,11 @@
 name: writing-subagents
 description: Write a new subagent the agent tool can run. Use when the user wants a reusable specialist, or when you keep giving the same long instructions to a delegated job.
 ---
-A subagent is one markdown file. Frontmatter is the configuration, the body is
+A subagent is one markdown file. The frontmatter configures it, and the text is
 its system prompt.
 
-Write it to `~/.cuacode/subagents/<name>.md` with the file tool. It is loadable
-on your next turn - no restart. Never write to the repo's
-`integrations/subagents/`; those ship with the app.
+Write it to `~/.cuacode/subagents/<name>.md` with the file tool. You can use it
+from your next turn. Never write to the repo's `integrations/subagents/`.
 
 ## The file
 
@@ -34,47 +33,41 @@ description of it.
 
 ## Fields
 
-- `tools` - names from the tools list. `[]` means none, which is right for
-  anything that only has to think about text you hand it. `"*"` means all.
-  Leaving the key out means none. Give it the fewest that do the job; every
-  extra tool is another thing it can waste a round on.
-- `effort` - `off`/`low`/`medium`/`high`/`max`. Reading and extracting is
-  `low`. Reserve `high` for judgement.
-- `max_rounds` - hard stop. It returns `stopped: "max_rounds"` and whatever it
-  had. A tool-less agent needs 2-3; a fetching one 8-12.
-- `output` - the schema it must fill. Omit it and you get its final text as a
-  plain string instead.
-- `provider` / `model` - optional, defaults to whatever is active.
+- `tools`: names from the tools list. `[]` or no key means none, which is enough
+  for an agent that only works with text you give it. `"*"` means all. List as
+  few as the job needs.
+- `effort`: `off`, `low`, `medium`, `high` or `max`. Use `low` for reading and
+  extracting, and `high` only for difficult decisions.
+- `max_rounds`: the limit. The subagent then returns `stopped: "max_rounds"` and
+  what it has. An agent without tools needs 2-3, and one that fetches pages 8-12.
+- `output`: the schema it must fill in. Without it you get its final text.
+- `provider` and `model`: optional. The default is the active one.
 
 ## The output schema
 
-This is the part that matters. The agent gets a `submit_result` tool built
-from the schema and it is the only way back - everything else it writes is
-thrown away. A field it cannot fill honestly is a field it will fill dishonestly,
-so:
+The agent returns its result by calling a `submit_result` tool made from the
+schema. Everything else it writes is thrown away. If it cannot fill in a field
+truthfully, it will make something up, so:
 
-- Give every field a `description`. It is read as an instruction, not as
-  documentation.
-- Include a way to say "no": a `found`/`confident` boolean, or an array that is
-  allowed to be empty. Without one, a schema demanding an answer gets one
-  invented.
-- `required` only for fields that always have a truthful value.
+- Give every field a `description`. The agent reads it as an instruction.
+- Give it a way to say no, such as a `found` or `confident` boolean, or an array
+  that can be empty.
+- Put a field in `required` only if it always has a true value.
 - Supported: `type` (string/number/integer/boolean/object/array/null),
   `properties`, `required`, `enum`, `items`, `default`, `minItems`/`maxItems`.
   Nothing else is checked.
 
 ## Writing the prompt
 
-The subagent starts cold. No conversation, no screen, no user, no way to ask a
-question. Whatever it needs is in the prompt the caller sends and in this
-system prompt.
+The subagent sees only this system prompt and the prompt the caller sends. It does
+not see the conversation or the screen, and it cannot ask a question.
 
-Write what "done" means and what to do when the material does not support an
-answer. Most bad subagents are bad because they were never told they were
-allowed to come back empty.
+Write what a finished answer looks like. Say that it may return nothing when the
+material does not give an answer, and how.
 
 ## Check it
 
 Run it once through the agent tool on a real input before telling the user it
-works. Look at `stopped`: `submitted` is good, `max_rounds` means the budget
-is too low, `no_calls` means the prompt is fighting the schema.
+works. Look at `stopped`. `submitted` is good. `max_rounds` means the limit
+is too low. `no_calls` means that it never returned a result, often because the
+prompt and the schema ask for different things.

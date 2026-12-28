@@ -18,27 +18,27 @@ MAX_TITLE = 48
 # or the stub put there, never a name the user or the agent chose deliberately.
 PRECEDENCE = ("user", "agent", "auto", "stub", "")
 
-SYSTEM = """You name conversations. You are given the opening of one; return a short label for it.
+SYSTEM = """You name conversations. You get the opening of one and return a short label for it.
 
 - 48 characters at most. Shorter is better.
-- Say what is being done, not that a conversation happened. "Fix screenshot
-  capture on Windows", not "discussion about a screenshot problem".
-- Verb first when there is an action. A noun phrase when there is not.
-- Keep the concrete identifier if there is one -- a filename, an app, an error,
-  a command. That is what makes one session findable among forty.
-- Sentence case: a capital on the first word, on names, and nowhere else.
-  Identifiers and file paths stay as they are written.
-- Plain words, the way the user would say it to a colleague. Not "implement",
-  "utilize", "analyze", "comprehensive" where "add", "use", "check" or nothing
-  says the same.
+- Say what is being done: "Fix screenshot capture on Windows". Do not write
+  "discussion about a screenshot problem".
+- Start with a verb when there is an action, and use a noun phrase when there
+  is not.
+- Keep the filename, app, error or command if there is one, so that the user
+  can find this conversation again.
+- Use a capital only on the first word and on names. Write identifiers and file
+  paths as they are.
+- Use plain words, such as "add", "use" and "check". Do not use "implement",
+  "utilize", "analyze" or "comprehensive".
 - No trailing period. Never the words "session", "chat", "conversation",
   "discussion", "help with", "assistance", "user asks".
 - English, whatever language the conversation is in, unless the subject itself
   is a phrase in another language.
 
 Set confident=false when the opening is only a greeting, small talk, or too
-vague to name -- an honest false is worth more than a label like "general
-questions", and you will be asked again once there is more to go on."""
+vague to name. Do not make up a label like "general questions". You will be
+asked again when there is more."""
 
 SCHEMA = {"properties": {
     "title": {"type": "string", "description": "The label, 48 characters or fewer."},

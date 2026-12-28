@@ -9,9 +9,10 @@ use cuacode::setting::KEYS;
 use cuacode::steps::{self, JOIN};
 use cuacode::transcript::{Row, wrap_text};
 use cuacode::version::News;
+use cuacode::wire::Goal;
 use cuacode_term::Opened;
 use cuacode_term::ask::Ask;
-use cuacode_term::text::{Run, columns, hyperlinks, wrap_lines};
+use cuacode_term::text::{Run, columns, hyperlinks, runs_width, wrap_lines};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -20,7 +21,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use crate::app::{App, Hit, Place, REST, SPIN_EVERY, number};
-use crate::chat::{Look, Part, last_words};
+use crate::chat::{Look, Paint, Part, last_words};
 use crate::icons;
 use crate::menu::{EFFORTS, Item, Kind, Menu, ROWS, Slot};
 use crate::update::Step;
@@ -193,6 +194,9 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
             cache_pill(buf, chat, end, app);
         }
     }
+    if app.opened.is_none() {
+        goal_pill(buf, Rect { width: across.width, height: chat.height + clear, ..chat }, fit, app);
+    }
     if panel.is_some() {
         app.pictures.shut();
     } else if list.is_none() && app.opened.is_none() && let Some(image) = app.beside() {
@@ -243,7 +247,19 @@ fn waiting_rows(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, all: &[(St
         }
         let lit = last && back && app.hover.is_some_and(|p| on.contains(p));
         let room = (at.width as usize).saturating_sub(2 * margin as usize + 2 + 3 + columns(&note));
-        let end = put_runs(buf, at.x + margin, y, &[("> ".into(), Style::new().fg(theme::faint())), (dots(said, room), Style::new().fg(if lit { theme::bright() } else { theme::text() }))]);
+        // It looks the same here as in the message box and in the chat.
+        let look = Look { chips: Some(&app.chips), skills: app.skills.as_deref().unwrap_or_default(), ..Look::default() };
+        let words = if lit { theme::bright() } else { theme::text() };
+        let drawn = |room: usize| Paint::new(said, theme::page(), words).line(&dots(said, room), &look);
+        let mut runs = drawn(room);
+        // The icon takes room that the words did not have.
+        let over = runs_width(&runs).saturating_sub(room);
+        if over > 0 {
+            runs = drawn(room.saturating_sub(over));
+        }
+        runs.insert(0, ("> ".into(), Style::new().fg(theme::faint())));
+        let end = put_runs(buf, at.x + margin, y, &runs);
+        glow(buf, Rect { x: at.x + margin, width: end.saturating_sub(at.x + margin), ..on }, Some(app.born.elapsed()), None);
         put(buf, end + 3, y, &note, theme::gray());
         if last && back {
             app.hits.push((on, Hit::Recall));
@@ -291,7 +307,7 @@ fn shimmer(buf: &mut Buffer, on: Rect, light: Color, at: Duration) {
     }
 }
 
-/// The words "computer use" and their icon, wherever they are on these rows: the colours of the
+/// The words that name computer use and their icon, wherever they are on these rows. The colours of the
 /// agent's cursor flowing through the letters, some of it on the ground behind them, and a light
 /// that goes over now and then. `at` is how long it has been going, or none for what is still.
 fn glow(buf: &mut Buffer, on: Rect, at: Option<Duration>, new: Option<Duration>) {
@@ -581,6 +597,107 @@ fn cache_pill(buf: &mut Buffer, chat: Rect, end: u16, app: &mut App) {
         return;
     }
     let at = Rect { x, y: chat.bottom() - height, width, height };
+    boxed(buf, at, theme::line());
+    for (line, y) in lines.iter().zip(at.y + 1..) {
+        buf.set_line(at.x + 2, y, line, inner as u16);
+    }
+}
+
+/// The most columns the goal takes, and the box with all of it.
+const GOAL: u16 = 44;
+const ABOUT_GOAL: u16 = 60;
+
+/// How far across and down `room` this corner is, in thousandths.
+pub fn share_of(room: Rect, corner: Position) -> (u16, u16) {
+    let share = |at: u16, first: u16, free: u16| {
+        let gone = u32::from(at.saturating_sub(first).min(free));
+        ((gone * 1000 + u32::from(free) / 2) / u32::from(free.max(1))) as u16
+    };
+    (share(corner.x, room.x, room.width), share(corner.y, room.y, room.height))
+}
+
+/// The corner that is this far across and down `room`.
+pub fn corner_at(room: Rect, (across, down): (u16, u16)) -> Position {
+    let along = |share: u16, free: u16| ((u32::from(share.min(1000)) * u32::from(free) + 500) / 1000) as u16;
+    Position::new(room.x + along(across, room.width), room.y + along(down, room.height))
+}
+
+/// The goal, over the chat for as long as it is set. It is where the person dragged it. While nothing
+/// works on it, it is amber and says how to resume it. Under the pointer it opens.
+fn goal_pill(buf: &mut Buffer, chat: Rect, fit: &Fit, app: &mut App) {
+    let goal = app.snap().goal.clone();
+    let paused = goal.paused > 0;
+    let waits = paused || !app.running();
+    let name = match (paused, waits) {
+        (true, _) => "Goal paused",
+        (_, true) => "Goal waiting",
+        _ => "Goal",
+    };
+    let hint = if waits && !fit.narrow { "  click to resume" } else { "" };
+
+    // The empty row under the name is a part of the room.
+    let (pad, over) = (if fit.narrow { 0 } else { PAD }, u16::from(fit.header));
+    let room = Rect { x: chat.x + pad, y: chat.y - over, width: chat.width - 2 * pad, height: chat.height + over };
+    let most = GOAL.min(room.width.saturating_sub(columns(hint) as u16)) as usize;
+    let most = most.saturating_sub(columns(name) + 4);
+    if goal.text.is_empty() || most < 8 || room.height == 0 {
+        return;
+    }
+    let words = dots(&goal.words(), most);
+    let width = (columns(name) + columns(&words) + columns(hint) + 4) as u16;
+    app.goal_room = Rect { width: room.width - width, height: room.height - 1, ..room };
+    let corner = corner_at(app.goal_room, app.recent.goal);
+    let on = Rect { x: corner.x, y: corner.y, width, height: 1 };
+
+    let dragged = app.goal_drag.is_some_and(|drag| drag.moved);
+    let pointed = app.over == Some(Hit::Goal) && !app.selecting();
+    let work = theme::work(cuacode::steps::Kind::Think);
+    let (name_colour, words_colour) = if waits { (theme::amber(), theme::gray()) } else { (work, theme::text()) };
+    let runs = [
+        (format!("{name}  "), Style::new().fg(name_colour)),
+        (words, Style::new().fg(words_colour)),
+        (hint.into(), Style::new().fg(theme::text())),
+    ];
+    Clear.render(on, buf);
+    buf.set_style(on, Style::new().bg(if pointed || dragged { theme::marked() } else { theme::band() }));
+    put_runs(buf, on.x + 1, on.y, &runs);
+    if goal.checking {
+        shimmer(buf, on, theme::bright(), app.born.elapsed());
+    }
+    app.hits.push((on, Hit::Goal));
+    if pointed && !dragged {
+        let press = if waits { "Click to resume it" } else { "Click to pause it after this step" };
+        about_goal(buf, on, room, &goal, press);
+    }
+}
+
+/// All there is to say about the goal, in a box under its pill, or over it where there is no room.
+/// `press` is what a press does.
+fn about_goal(buf: &mut Buffer, pill: Rect, room: Rect, goal: &Goal, press: &str) {
+    let width = ABOUT_GOAL.min(room.width);
+    let inner = (width as usize).saturating_sub(4);
+    let part = |text: &str, most: usize, colour: Color| {
+        let mut lines: Vec<String> = text.lines().flat_map(|line| wrap_text(line, inner)).collect();
+        if lines.len() > most {
+            lines[most - 1] = dots(&format!("{} {} ...", lines[most - 1], lines[most]), inner);
+            lines.truncate(most);
+        }
+        lines.into_iter().map(move |line| Line::styled(line, Style::new().fg(colour)))
+    };
+    let mut lines: Vec<Line> = part(&goal.text, 6, theme::text()).collect();
+    lines.extend(part(&goal.spent(), 1, theme::gray()));
+    if !goal.last.is_empty() {
+        lines.extend(part(&format!("Still missing: {}", goal.last), 4, theme::soft()));
+    }
+    lines.extend(part(&format!("{press}, or drag to move it. /goal clear ends it."), 3, theme::gray()));
+
+    let height = lines.len() as u16 + 2;
+    let under = pill.y + 1;
+    let y = if under + height <= room.bottom() { under } else { pill.y.saturating_sub(height) };
+    if y < room.y || y + height > room.bottom() {
+        return;
+    }
+    let at = Rect { x: pill.x.min(room.right() - width), y, width, height };
     boxed(buf, at, theme::line());
     for (line, y) in lines.iter().zip(at.y + 1..) {
         buf.set_line(at.x + 2, y, line, inner as u16);
@@ -1670,6 +1787,9 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
             (crate::voice::KEY, "Key", "right option", "right command"),
             (crate::voice::HOW, "How it works", "hold to talk", "press to start, press to stop"),
             (crate::voice::SEND, "After talking", "send", "put in the message box"),
+            (crate::voice::BACKGROUND, "Background audio", "keep playing", "mute while I talk"),
+            // Nothing knows them while it is off, so it stays as it is.
+            (crate::voice::MIC, "Microphone", "system default", "system default"),
         ] {
             assert!(row(&mut app, name).contains(was));
             app.menu.as_mut().unwrap().select(key);
@@ -1684,6 +1804,34 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         assert!(row(&mut app, "> Show screen context").contains(" on "));
         app.key(KeyCode::Enter.into());
         assert!(!app.recent.dictation.point && row(&mut app, "> Show screen context").contains("off"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_microphone_is_chosen_from_the_ones_there_are() {
+        let does = r#"echo '{"event":"mics","all":[{"id":"a","name":"Desk"},{"id":"b","name":"Headphones"}],"system":"Desk"}'
+echo '{"event":"ready"}'
+while read -r line; do echo "$line" >> told; case "$line" in *'"mic":"b"'*) echo '{"event":"mics","all":[{"id":"a","name":"Desk"}],"system":"Desk"}';; esac; done"#;
+        let (mut app, dir) = talking("mics", with_apps(apps(&[])), does);
+        let row = |app: &mut App| seen(app, 100, 40).into_iter().find(|r| r.contains("Microphone")).unwrap_or_default();
+        crate::voice::tests::until("it is ready", || {
+            app.pump();
+            app.voice.as_ref().unwrap().ready
+        });
+        app.menu.as_mut().unwrap().select("dictation");
+        app.key(KeyCode::Enter.into());
+        assert!(row(&mut app).contains("system default, Desk"), "{}", row(&mut app));
+        app.menu.as_mut().unwrap().select(crate::voice::MIC);
+        app.key(KeyCode::Enter.into());
+        assert!(row(&mut app).trim_end().ends_with(" Desk") && !row(&mut app).contains("default"));
+        app.key(KeyCode::Enter.into());
+        // The helper is told which, and says here that it has gone.
+        crate::voice::tests::until("it is gone", || {
+            app.pump();
+            row(&mut app).contains("Headphones, not connected, using Desk")
+        });
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -1865,7 +2013,10 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         app.key(KeyCode::Esc.into());
         let rows = seen(&mut app, 100, 40);
         assert!(rows.iter().any(|r| r.contains("> Model & permissions") && r.contains("high effort")), "{rows:#?}");
-        // One row for the side jobs, which is a page of its own, and back the same way.
+        // One row in there for the side jobs, which is a page of its own, and back the same way.
+        assert!(!rows.iter().any(|r| r.contains("Helper models")));
+        app.key(KeyCode::Enter.into());
+        let rows = seen(&mut app, 100, 40);
         click(&mut app, 20, at(&rows, "automatic, gemma4"));
         let rows = seen(&mut app, 100, 40);
         assert!(rows.iter().any(|r| r.contains("gemma4 (ollama)")));
@@ -1875,6 +2026,8 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Step names")));
         app.key(KeyCode::Esc.into());
         assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Helper models")));
+        app.key(KeyCode::Esc.into());
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Model & permissions")));
         click(&mut app, 0, 0);
         assert!(app.menu.is_none());
         // The page over the chat has a corner to press.
@@ -2896,6 +3049,142 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
     }
 
     #[test]
+    fn a_goal_is_on_the_screen_for_as_long_as_it_is_set() {
+        let mut app = working();
+        let set = |app: &mut App, goal: Value| app.still.goal = serde_json::from_value(goal).unwrap();
+        let on = |app: &App| app.hits.iter().find(|(_, hit)| *hit == Hit::Goal).map(|(at, _)| *at);
+        // The command is asked for its words before it is sent.
+        "/goal".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        feed(&mut app, "commands", json!({ "commands": [{ "name": "goal", "description": "Keep working until something is true" }] }));
+        app.key(KeyCode::Enter.into());
+        "it runs".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        assert_eq!(app.draft.take().text, "/goal it runs");
+        app.log.send("/goal all tests pass", Vec::new());
+        set(&mut app, json!({ "text": "all tests\npass", "since": 1, "checks": 0, "checking": false }));
+        // It is in the empty row under the name, over nothing and not in the message.
+        let rows = seen(&mut app, 100, 30);
+        assert!(rows[2].trim_end().ends_with("Goal  all tests pass") && !rows.last().unwrap().contains("Goal"), "{rows:#?}");
+        set(&mut app, json!({ "text": "every one of the tests passes ".repeat(9), "checks": 1, "checking": true }));
+        for (w, h) in [(100, 30), (44, 30), (30, 12), (14, 6)] {
+            let rows = seen(&mut app, w, h);
+            assert!(on(&app).is_none_or(|at| at.right() <= w && at.width <= GOAL), "{rows:#?}");
+        }
+        assert!(seen(&mut app, 100, 30).iter().any(|r| r.contains(" Checking the goal ─")));
+        // What a check found is a line of its own, all of it, and the rest is the model's.
+        let why = format!("Goal not met yet: {}end of it", "the last run shows two tests that fail ".repeat(3));
+        token(&mut app, "notice", json!(format!("{why}\n\n<goal>\nfor the model\n</goal>")));
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("└ Goal not met yet: the last")) && rows.iter().any(|r| r.contains("end of it")), "{rows:#?}");
+        assert!(!rows.iter().any(|r| r.contains("for the model") || r.contains("Also sent")), "{rows:#?}");
+        set(&mut app, json!({}));
+        seen(&mut app, 100, 40);
+        assert_eq!(on(&app), None);
+    }
+
+    #[test]
+    fn what_can_follow_goal_is_offered() {
+        let rows = |app: &App| app.menu.as_ref().filter(|m| m.kind == Kind::Goal).map(|m| m.shown.len()).unwrap_or(0);
+        let write = |app: &mut App, text: &str| text.chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        let sent = |app: &App| steps::waiting(&app.log).iter().map(|(said, _)| said.clone()).collect::<Vec<_>>();
+        let mut app = working();
+        // With none there are examples, and one that is chosen is written and not sent.
+        write(&mut app, "/goal ");
+        assert_eq!(rows(&app), 3);
+        assert!(seen(&mut app, 100, 30).iter().any(|r| r.contains("all tests pass") && r.contains("type your own")));
+        app.key(KeyCode::Enter.into());
+        assert_eq!((app.draft.take().text.as_str(), sent(&app).len()), ("/goal all tests pass", 0));
+        app.menu = None;
+        // With one it is what can be done with it now, by the first letters and nothing looser.
+        app.still.goal.text = "all tests pass".into();
+        write(&mut app, "/goal ");
+        let list = seen(&mut app, 100, 30).join("\n");
+        assert!(["pause", "status", "clear"].iter().all(|w| list.contains(w)) && !list.contains("resume"), "{list}");
+        write(&mut app, "cl");
+        assert_eq!(rows(&app), 1);
+        write(&mut app, "ean the code");
+        assert_eq!(rows(&app), 0, "that is a goal of its own");
+        app.draft.set("");
+        app.menu = None;
+        write(&mut app, "/goal p");
+        app.key(KeyCode::Enter.into());
+        assert_eq!((sent(&app), app.draft.is_empty(), app.menu.is_none()), (vec!["/goal pause".to_string()], true, true));
+        let mut idle = App::new(None);
+        idle.still.goal.text = "all tests pass".into();
+        write(&mut idle, "/goal ");
+        assert!(idle.menu.as_ref().and_then(Menu::chosen).is_some_and(|item| item.value == "resume"), "first, when nothing works on it");
+        // Closed by hand it stays closed for that word.
+        idle.key(KeyCode::Esc.into());
+        write(&mut idle, "r");
+        assert_eq!(rows(&idle), 0);
+    }
+
+    #[test]
+    fn a_goal_goes_where_it_is_dragged_and_a_press_pauses_it() {
+        let mut app = working();
+        app.still.goal = serde_json::from_value(json!({ "text": "all tests pass", "since": 1, "checks": 2, "last": "two of them fail" })).unwrap();
+        let on = |app: &App| app.hits.iter().find(|(_, hit)| *hit == Hit::Goal).map(|(at, _)| *at).unwrap();
+        seen(&mut app, 100, 30);
+        let first = on(&app);
+        // Held by its third column it stays under the pointer, and nothing is marked.
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), first.x + 2, first.y);
+        for (x, y) in [(60, 9), (33, 12)] {
+            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
+            seen(&mut app, 100, 30);
+            assert_eq!((on(&app).x, on(&app).y), (x - 2, y));
+        }
+        // Past the edge it stops at it, and never gets over the message.
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 0, 29);
+        let rows = seen(&mut app, 100, 30);
+        assert!(on(&app).x < 6 && rows[on(&app).y as usize + 1..].iter().any(|r| r.contains('╭')), "{rows:#?}");
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 33, 5);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 33, 5);
+        assert!(app.select.is_none() && steps::waiting(&app.log).is_empty(), "it was moved and not pressed");
+        // The pointer on it shows the rest, from the frame after the one that puts it there.
+        seen(&mut app, 100, 30);
+        let rows = seen(&mut app, 100, 30);
+        for said in ["Checked 2 times in", "Still missing: two of them fail", "Click to pause it"] {
+            assert!(rows.iter().any(|r| r.contains(said)), "{said}: {rows:#?}");
+        }
+        // A press pauses it, and a second one before that is read does nothing more.
+        click(&mut app, 33, 5);
+        seen(&mut app, 100, 30);
+        click(&mut app, 33, 5);
+        assert_eq!(steps::waiting(&app.log).iter().map(|(said, _)| said.as_str()).collect::<Vec<_>>(), ["/goal pause"]);
+        app.still.goal.paused = 9;
+        assert!(seen(&mut app, 100, 30).iter().any(|r| r.contains("Goal paused  all tests pass  click to resume")));
+        // In a chat that was opened again nobody works on it, and it does not look as if.
+        let mut app = App::new(None);
+        app.still.goal.text = "all tests pass".into();
+        assert!(seen(&mut app, 100, 30).iter().any(|r| r.contains("Goal waiting  all tests pass  click to resume")));
+        assert!(seen(&mut app, 50, 30).iter().any(|r| r.contains("Goal waiting  all tests pass")));
+    }
+
+    #[test]
+    fn what_is_waiting_is_lit_as_it_was_while_it_was_written() {
+        for pictures in [false, true] {
+            if pictures {
+                icons::load(&mut Vec::new()).unwrap();
+            }
+            let mut app = working();
+            app.log.send(&format!("use my computer for this {}", "and that ".repeat(20)), Vec::new());
+            app.log.sent_as("m0");
+            let lit = |app: &mut App| {
+                let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+                term.draw(|f| draw(f, app)).unwrap();
+                let buf = term.backend().buffer();
+                let y = (0..30).find(|&y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>().contains("computer for this")).unwrap();
+                let row: String = (0..100).map(|x| buf[(x, y)].symbol()).collect();
+                assert!(row.contains("...") && row.trim_end().ends_with("to edit"), "{row}");
+                (0..100).filter(|&x| ![Color::Reset, theme::page()].contains(&buf[(x, y)].bg)).map(|x| buf[(x, y)].fg).collect::<Vec<_>>()
+            };
+            let now = lit(&mut app);
+            assert_eq!(now.len(), 15 + if pictures { 2 } else { 0 });
+            app.born -= Duration::from_millis(700);
+            assert_ne!(lit(&mut app), now, "it moves");
+        }
+    }
+
+    #[test]
     fn every_step_opens_and_closes_wherever_the_chat_is_scrolled() {
         let steps = |app: &mut App| app.key(ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('t'), ratatui::crossterm::event::KeyModifiers::CONTROL));
         let mut app = working();
@@ -3248,7 +3537,7 @@ a \| b | long<br>one | 1
             assert_eq!((lit(&mut app).len(), app.naming()), (0, None));
             app.key(KeyCode::Char('e').into());
             assert!(app.naming().is_some() && app.moving());
-            app.named.1 = Some(Instant::now() - Duration::from_secs(5));
+            app.named = Some(Instant::now() - Duration::from_secs(5));
             let (now, _) = (lit(&mut app), later(&mut app));
             let many = now.iter().map(|(fg, _)| format!("{fg:?}")).collect::<std::collections::HashSet<_>>().len();
             assert!(now.len() == 12 + icon && many > 6, "each letter has its own colour: {now:?}");
@@ -3261,6 +3550,14 @@ a \| b | long<br>one | 1
             app.key(KeyCode::Char('r').into());
             assert_eq!(lit(&mut app).len(), 0);
             app.key(KeyCode::Backspace.into());
+            // Said again it is lit too, with no second icon, there and in the chat.
+            app.draft.paste(" to use my computer");
+            assert_eq!(lit(&mut app).len(), 12 + icon + 15);
+            let twice = app.draft.take().text;
+            let mut other = working();
+            feed(&mut other, "token", json!({ "state": "user", "token": twice }));
+            assert_eq!(lit(&mut other).len(), 12 + icon + 15);
+            app.draft.paste("try computer use");
             // Sent, it looks the same, and a copy of it is only the words.
             let text = app.draft.take().text;
             feed(&mut app, "token", json!({ "state": "user", "token": text }));
@@ -3302,6 +3599,35 @@ a \| b | long<br>one | 1
         assert_eq!(boxed(&mut app, theme::skill(theme::raised())), "$how");
         assert_eq!(boxed(&mut app, theme::file(theme::raised())), "src/main.rs");
         assert_eq!(boxed(&mut app, theme::skill(theme::page())), "how", "and the line under it");
+    }
+
+    #[test]
+    fn the_goal_command_is_lit_and_no_other() {
+        let lit = |app: &mut App, ground: Color| {
+            let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            term.draw(|f| draw(f, app)).unwrap();
+            let style = theme::goal(ground);
+            term.backend().buffer().content.iter().filter(|c| Some(c.fg) == style.fg && Some(c.bg) == style.bg).map(|c| c.symbol()).collect::<String>()
+        };
+        // The worker's test reads the same file.
+        let said: Value = serde_json::from_str(include_str!("../../fixtures/goal.json")).unwrap();
+        for case in said["sets"].as_array().unwrap().iter().chain(said["asks"].as_array().unwrap()) {
+            let (text, word) = (case[0].as_str().unwrap(), case[1].as_str().unwrap());
+            let mut app = working();
+            app.draft.set(text);
+            assert_eq!(lit(&mut app, theme::page()), word, "while it is written: {text}");
+            app.draft.take();
+            app.log.send(text, Vec::new());
+            app.log.sent_as("m0");
+            assert_eq!(lit(&mut app, theme::page()), word, "while it waits: {text}");
+            feed(&mut app, "token", json!({ "state": "user", "token": text }));
+            assert_eq!(lit(&mut app, theme::raised()), word, "in the chat: {text}");
+        }
+        for text in said["is_not"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).chain(["/model x", "/clear"]) {
+            let mut app = working();
+            app.draft.set(text);
+            assert_eq!(lit(&mut app, theme::page()), "", "{text}");
+        }
     }
 
     #[test]

@@ -63,7 +63,7 @@ There are four groups:
 - **the conversation** — `session.*`, `project.*`.
 - **settings** — `provider.*`, `model.list`, `vision.use`, and `helper.list` /
   `helper.use`: which model looks at images, names steps, summarizes
-  the old parts of a compacted chat and approves.
+  the old parts of a compacted chat, approves tool calls and checks goals.
   `helper.use` takes `role`, `name` (the provider, blank for nobody) and `model`, or
   `roles` to give several jobs to one model.
   `compact.list` answers `compaction`: when a chat is compacted by itself, in every chat.
@@ -152,6 +152,10 @@ replayed `user` token has it too, with `picture` only `true`. A typed `answer` t
      `said` (the person's messages kept),
      `sections` and how many of them `failed` to be summarized, `before` and `after`
      (records), the `note` the model goes on from, and `stale` when that note is an old one.
+     `changed` and `read` are paths of files the model changed or only read. It still knows the
+     paths but not the contents. `changed_more` counts the changed files that are not listed.
+     `skills` has the `name` of each skill it still has, and `whole`, which is false when it was
+     given only the path of the skill's file.
    - `{"state":"user"}` — only on a replay, never on a live turn: the client
      drew the user's own line when it sent it. `voice` is set on one that was sent with it. `mid` is set on one that was sent
      while the turn before it was still running.
@@ -185,6 +189,11 @@ replayed `user` token has it too, with `picture` only `true`. A typed `answer` t
      `step` for each of its model calls that comes back (`step` of `steps`), then `done`.
      `step` equals `steps` on a `done` that compacted, and is 0 on one that was stopped or
      failed and changed nothing. `cancel` stops it.
+   - `{"state":"goal"}` — `goal` was set, checked, paused or ended. `{}` means there is none.
+     `text` is the goal, `since` when it was set (seconds since 1970), `checks` how many checks
+     found it not met, and `checking` whether one is running. `last` is what the latest check
+     found missing. `paused` is when it was paused, and is absent when it is not. The header
+     fields have the same `goal`.
    - `{"state":"session_title"}` — the conversation was named or renamed.
 4. Exactly one terminator:
    - `{"state":"done"}` — the model finished. `msg_count` is the history length.
@@ -274,6 +283,23 @@ ends the turn with `status: idle` and no generation; `/provider fr -s` switches 
 this chat only, which `/model`, `/effort` and `/vision` take too; `/usage` answers and the
 rest of the message still goes. A `/name` after any other word is prose and goes
 to the model as typed. `command.list` is the list.
+
+`/goal <text>` takes the whole rest of the message as the goal. `goal: <text>` at the start of a
+message is the same command, in lower case. The turn it starts does not end while the goal is not
+met. Each time the model stops calling tools, a second model reads the end of the conversation. If
+the goal is not met, a `notice` says what is missing and the turn continues.
+
+The turn ends when the goal is met, when only the person can go on, when the check gave no answer,
+when three checks in a row found that no tool was used, or on `cancel` or a budget. A goal that is met
+is removed. Any other goal stays, and the next message continues with it.
+
+- `/goal` and `/goal status` say what the goal is.
+- `/goal clear` removes it.
+- `/goal pause` keeps it and stops checking. A running turn ends as `cancelled` after its current step.
+  Messages after that do not work on the goal.
+- `/goal resume` starts a turn that continues with it.
+
+While a turn runs, all of these take effect at its next round.
 
 ## Permissions: the one request that blocks
 

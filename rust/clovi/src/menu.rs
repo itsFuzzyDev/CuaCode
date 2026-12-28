@@ -21,6 +21,8 @@ use crate::when::{self, Style};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Commands,
+    /// What can follow `/goal`.
+    Goal,
     Skills,
     Files,
     Dirs,
@@ -64,7 +66,7 @@ impl Kind {
     /// What a picker is for, at the top of it.
     pub fn title(self) -> &'static str {
         match self {
-            Kind::Commands | Kind::Skills | Kind::Files => "",
+            Kind::Commands | Kind::Goal | Kind::Skills | Kind::Files => "",
             Kind::Dirs => "Choose a folder",
             Kind::Providers => "Choose a provider",
             Kind::Models => "Choose a model",
@@ -160,7 +162,7 @@ pub struct Menu {
     /// Where the word it reads starts on the line. `None` is a picker.
     pub anchor: Option<usize>,
     pub typed: String,
-    items: Vec<Item>,
+    pub items: Vec<Item>,
     /// The rows that match, best first, with the characters of each that did.
     pub shown: Vec<(usize, Vec<usize>)>,
     pub at: usize,
@@ -442,15 +444,19 @@ pub struct Recent {
     pub copy: bool,
     /// How large the window it works in is shown, until the key for it is pressed.
     pub preview: Size,
+    /// Where the goal is, across and down, in thousandths of the room for it.
+    pub goal: (u16, u16),
 }
 
 impl Default for Recent {
     fn default() -> Recent {
-        Recent { path: None, lists: Default::default(), hours: String::new(), date: String::new(), voice: false, dictation: Default::default(), notify: Default::default(), copy: true, preview: Size::default() }
+        Recent { path: None, lists: Default::default(), hours: String::new(), date: String::new(), voice: false, dictation: Default::default(), notify: Default::default(), copy: true, preview: Size::default(), goal: GOAL_AT }
     }
 }
 
 const REMEMBERED: usize = 50;
+/// Where the goal starts: at the right end of the empty row under the name, where it covers nothing.
+const GOAL_AT: (u16, u16) = (1000, 0);
 
 impl Recent {
     /// A file that is missing or unreadable is only a list with no order yet.
@@ -459,7 +465,7 @@ impl Recent {
         let lists = file.get("recent").and_then(Value::as_object).cloned().unwrap_or_default();
         let (hours, date) = (text(&file, "time").to_string(), text(&file, "date").to_string());
         let voice = file["voice"].as_bool().unwrap_or(false);
-        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, dictation: voice::Settings::read(&file), notify: notify::Settings::read(&file), copy: file[COPY].as_bool().unwrap_or(true), preview: Size::of(text(&file, PREVIEW)) }
+        Recent { path: Some(path.to_path_buf()), lists, hours, date, voice, dictation: voice::Settings::read(&file), notify: notify::Settings::read(&file), copy: file[COPY].as_bool().unwrap_or(true), preview: Size::of(text(&file, PREVIEW)), goal: serde_json::from_value(file["goal_at"].clone()).unwrap_or(GOAL_AT) }
     }
 
     fn read(path: &Path) -> serde_json::Map<String, Value> {
@@ -500,8 +506,8 @@ impl Recent {
     }
 
     /// Turn one of the settings about talking on to its next choice.
-    pub fn dictate(&mut self, key: &str) -> std::io::Result<()> {
-        let kept = self.dictation.step(key);
+    pub fn dictate(&mut self, key: &str, mics: &[voice::Mic]) -> std::io::Result<()> {
+        let kept = self.dictation.step(key, mics);
         self.save(key, kept)
     }
 
@@ -509,6 +515,11 @@ impl Recent {
     pub fn copies(&mut self, on: bool) -> std::io::Result<()> {
         self.copy = on;
         self.save(COPY, json!(on))
+    }
+
+    /// Keep the goal where it is now.
+    pub fn put_goal(&self) -> std::io::Result<()> {
+        self.save("goal_at", json!(self.goal))
     }
 
     /// Turn the size of the preview on to the next one.
@@ -554,7 +565,7 @@ impl Recent {
 /// The commands this screen answers itself, with the other name one may have.
 pub const LOCAL: &[(&str, &str, &str)] = &[
     ("config", "settings", "Change the settings"),
-    ("new", "", "Start a new chat"),
+    ("new", "clear", "Start a new chat"),
     ("resume", "", "Open an older chat"),
     ("permissions", "", "Choose when it asks for permission"),
     ("voice", "", "Turn dictation on or off"),
@@ -605,6 +616,35 @@ pub fn currently(items: &mut [Item], snap: &Snapshot) {
             item.hint = format!("{what} (now {now})");
         }
     }
+}
+
+/// Goals to choose from while there is none, to show what one looks like.
+const EXAMPLE_GOALS: [&str; 3] =
+    ["all tests pass", "the app builds and starts with no errors", "every page works on a phone, or stop after 10 tries"];
+
+/// What can follow `/goal` and starts with `typed`: what can be done with the goal, the likeliest
+/// first, or examples when there is none.
+pub fn goals(goal: &cuacode::wire::Goal, running: bool, typed: &str) -> Vec<Item> {
+    let mut out = Vec::new();
+    if goal.text.is_empty() {
+        for (n, text) in EXAMPLE_GOALS.into_iter().enumerate() {
+            out.push(Item::new(text, if n == 0 { "an example, or type your own" } else { "" }, text));
+        }
+    } else {
+        let paused = goal.paused > 0;
+        if paused || !running {
+            out.push(Item::new("resume", "Go on with the goal", "resume"));
+        }
+        if !paused {
+            let hint = if running { "Stop after this step and keep the goal" } else { "Keep the goal, and only chat until you resume it" };
+            out.push(Item::new("pause", hint, "pause"));
+        }
+        out.push(Item::new("status", "Show the goal and what is still missing", "status"));
+        out.push(Item::new("clear", "End the goal", "clear"));
+    }
+    let typed = typed.to_lowercase();
+    out.retain(|item| item.value.starts_with(&typed));
+    out
 }
 
 /// The fixed values a command takes, as the worker's list gives them.
@@ -719,15 +759,16 @@ pub struct Role {
     unset: &'static str,
 }
 
-pub const ROLES: [Role; 4] = [
+pub const ROLES: [Role; 5] = [
     Role { key: "vision", label: "Images", unset: "any model that can see" },
     Role { key: "steps", label: "Step names", unset: "same as for images" },
     Role { key: "compactor", label: "Chat summaries", unset: "same as the chat" },
     Role { key: "permission", label: "Auto approvals", unset: "same as the chat" },
+    Role { key: "goal", label: "Goal checks", unset: "same as the chat" },
 ];
 
 /// One model for all of them.
-pub const EVERY: Role = Role { key: "every", label: "All four", unset: "the default for each" };
+pub const EVERY: Role = Role { key: "every", label: "All five", unset: "the default for each" };
 
 impl Role {
     pub fn of(key: &str) -> Option<&'static Role> {
@@ -894,23 +935,11 @@ pub struct About {
 /// The setting for what a selection does, in the file and on its row.
 pub const COPY: &str = "copy_select";
 
-pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, compaction: &Value, apps: &Value, about: &About) -> Vec<Item> {
+pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, about: &About) -> Vec<Item> {
     let mut out = vec![
-        Item { also: "provider effort permissions", ..Item::new(Kind::Setup.title(), said(snap), "setup") },
+        Item { also: "provider effort permissions helper models", ..Item::new(Kind::Setup.title(), said(snap), "setup") },
         Item::new("Folder", folder, "cwd"),
     ];
-    if !helpers.is_null() {
-        // Which models those are, each of them once.
-        let mut said: Vec<&str> = Vec::new();
-        for role in &ROLES {
-            let (who, model) = role.named(helpers);
-            let name = if who.is_empty() { "automatic" } else if model.is_empty() { who } else { model };
-            if !said.contains(&name) {
-                said.push(name);
-            }
-        }
-        out.push(Item::new("Helper models", said.join(", "), "helpers"));
-    }
     if !compaction.is_null() {
         out.push(Item { also: "compress summarize limit tokens", ..Item::new(Kind::Compaction.title(), compacts(compaction), "compaction") });
     }
@@ -943,7 +972,7 @@ pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, compaction: &Value
 pub fn helpers(helpers: &Value) -> Vec<Item> {
     let row = |role: &Role| {
         let mut hint = match role.named(helpers) {
-            _ if role.key == EVERY.key => "use one model for all four".to_string(),
+            _ if role.key == EVERY.key => "use one model for all five".to_string(),
             ("", _) => format!("automatic, {}", role.unset),
             (who, "") => who.to_string(),
             (who, model) => format!("{model} ({who})"),
@@ -1007,10 +1036,24 @@ pub fn computer(apps: &Value, preview: Size, point: Option<bool>) -> Vec<Item> {
     out
 }
 
-/// The settings about talking to the chat.
-pub fn dictation(on: &str, set: &voice::Settings) -> Vec<Item> {
+/// The settings about talking to the chat. `there` is it while it is on, and knows the microphones.
+pub fn dictation(on: &str, set: &voice::Settings, there: Option<&voice::Voice>) -> Vec<Item> {
+    let there = there.filter(|voice| voice.ready);
+    let system = there.map(|voice| voice.system.as_str()).filter(|name| !name.is_empty());
+    let mic = match &set.mic {
+        Some(mic) if there.is_some_and(|voice| voice.mics.iter().all(|one| one.id != mic.id)) => format!("{}, not connected, using {}", mic.name, system.unwrap_or("system default")),
+        Some(mic) => mic.name.clone(),
+        None => system.map_or("system default".into(), |name| format!("system default, {name}")),
+    };
+    let background = match set.background {
+        "mute" => "mute while I talk",
+        "pause" => "pause while I talk, then resume",
+        _ => "keep playing",
+    };
     vec![
         Item::new("Dictation", on, "voice"),
+        Item { also: "voice input", ..Item::new("Microphone", mic, voice::MIC) },
+        Item { also: "music sound", ..Item::new("Background audio", background, voice::BACKGROUND) },
         Item::new("Key", set.key, voice::KEY),
         Item::new("How it works", if set.press { "press to start, press to stop" } else { "hold to talk" }, voice::HOW),
         Item::new("After talking", if set.send { "send" } else { "put in the message box" }, voice::SEND),
@@ -1042,13 +1085,26 @@ fn said(snap: &Snapshot) -> String {
     out.join(", ")
 }
 
-pub fn setup(snap: &Snapshot) -> Vec<Item> {
-    vec![
+pub fn setup(snap: &Snapshot, helpers: &Value) -> Vec<Item> {
+    let mut out = vec![
         Item::new("Provider", Setting::Provider.now(snap), "provider"),
         Item::new("Model", Setting::Model.now(snap), "model"),
         Item::new("Effort", Setting::Effort.now(snap), "effort"),
         Item::new("Permissions", Setting::Permissions.now(snap), "permissions"),
-    ]
+    ];
+    if !helpers.is_null() {
+        // Which models those are, each of them once.
+        let mut said: Vec<&str> = Vec::new();
+        for role in &ROLES {
+            let (who, model) = role.named(helpers);
+            let name = if who.is_empty() { "automatic" } else if model.is_empty() { who } else { model };
+            if !said.contains(&name) {
+                said.push(name);
+            }
+        }
+        out.push(Item::new(Kind::Helpers.title(), said.join(", "), "helpers"));
+    }
+    out
 }
 
 fn rows<'a>(data: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
@@ -1233,8 +1289,8 @@ mod tests {
         let read = Recent::load(&path);
         assert!(read.voice);
         assert_eq!(read.dictation, voice::Settings::default(), "what it does until it is changed");
-        [voice::KEY, voice::HOW, voice::SEND, voice::POINT].iter().for_each(|key| one.dictate(key).unwrap());
-        assert_eq!(Recent::load(&path).dictation, voice::Settings { key: "right command", press: true, send: false, point: false });
+        [voice::KEY, voice::HOW, voice::SEND, voice::POINT, voice::BACKGROUND].iter().for_each(|key| one.dictate(key, &[]).unwrap());
+        assert_eq!(Recent::load(&path).dictation, voice::Settings { key: "right command", press: true, send: false, point: false, mic: None, background: "mute" });
         assert_eq!(read.style(), Style { full: true, date: when::Date::Iso });
         assert_eq!(read.place(Kind::Skills, "ship"), 0);
         let on: Vec<String> = read.ways().into_iter().filter(|i| i.now).map(|i| i.value).collect();
@@ -1253,6 +1309,14 @@ mod tests {
         menu.fill(commands(&reply), &Recent::default());
         menu.filter("comp", &Recent::default());
         assert_eq!((menu.chosen().unwrap().shown().as_str(), menu.shown[0].1.as_slice()), ("/compact (compress)", &[1, 2, 3, 4][..]));
+    }
+
+    #[test]
+    fn clear_starts_a_new_chat() {
+        let mut menu = Menu::new(Kind::Commands, Some(0));
+        menu.fill(commands(&json!({})), &Recent::default());
+        menu.filter("clear", &Recent::default());
+        assert_eq!(menu.chosen().unwrap().value, "new");
     }
 
     #[test]

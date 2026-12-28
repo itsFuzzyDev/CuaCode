@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::attach;
-use crate::wire::{Envelope, Event, State};
+use crate::wire::{Envelope, Event, Goal, State};
 use crate::worker::{self, Target, Worker};
 
 /// Everything a status line draws, as of the last event.
@@ -29,6 +29,9 @@ pub struct Snapshot {
     pub effort: String,
     /// Which of `provider`, `model`, `effort` and `mode` were set for this chat alone.
     pub own: Vec<String>,
+
+    /// What has to be true before the agent stops, with no text when nothing has to.
+    pub goal: Goal,
 
     pub msgs: i64,
     pub turns: i64,
@@ -183,6 +186,13 @@ pub fn compact_state(snap: &mut Snapshot, stage: &str, folded: i64, freed: i64) 
 }
 
 impl Snapshot {
+    /// The goal on one line, for the row that says what this chat runs on.
+    pub fn goal_words(&self) -> Option<String> {
+        let words = self.goal.words();
+        let said = if self.goal.paused > 0 { "Goal, paused" } else { "Goal" };
+        (!words.is_empty()).then(|| format!("{said}: {words}"))
+    }
+
     /// `Compacting the chat, 3 of 14`, while one is going on.
     pub fn compacting_words(&self) -> Option<String> {
         (self.compacting == "start").then(|| match (self.compact_step, self.compact_steps) {
@@ -315,6 +325,9 @@ impl Session {
         if let Some(own) = &p.own {
             self.snap.own = own.clone();
         }
+        if let Some(goal) = &p.goal {
+            self.snap.goal = goal.clone();
+        }
         if let Some(s) = &p.provider {
             self.snap.provider = s.clone();
         }
@@ -394,6 +407,7 @@ impl Session {
         // fold that never reported its end must not leave the screen saying it.
         if matches!(self.snap.state, State::Done | State::Cancelled | State::Error) {
             self.snap.compacting.clear();
+            self.snap.goal.checking = false;
         }
 
         let token = ev.token_text();

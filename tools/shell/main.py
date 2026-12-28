@@ -6,19 +6,16 @@ from handler import faults
 from tools._safety import shell as safety
 
 
-# Only where the agent and its apps share the screen side by side. On a Mac an app stays where
-# it comes up, and `app_open` is what opens one without bringing it to the front.
-_PARKED = "A command that starts a GUI app gets that app parked"
-_ON_A_MAC = """To open an app use app_open, which leaves the user's own app in front. A command that
-starts one, such as `open`, takes the front away from what they are doing, unless it has -g.
-
-"""
+# What fills {opening_apps} in Description.md. On a Mac an app stays where it comes up. Elsewhere
+# the agent and its apps share the screen side by side.
+_OPENING_APPS = """If a command starts a GUI app, the app is placed on the right of the screen and listed under
+opened_apps. Use app_open when opening the app is all you want."""
+_OPENING_APPS_MAC = """To open an app, use app_open, which keeps the user's own app in front. A command such as `open`
+brings the new app to the front, unless you pass -g."""
 
 
 def describe(body: str) -> str:
-    if platform.system() != "Darwin": return body
-    start = body.index(_PARKED)
-    return body[:start] + _ON_A_MAC + body[body.index("stdin is closed", start):]
+    return body.replace("{opening_apps}", _OPENING_APPS_MAC if platform.system() == "Darwin" else _OPENING_APPS)
 
 
 def irreversible(args: dict) -> str:

@@ -55,11 +55,29 @@ def _is_command(env: Envelope) -> bool:
     return bool(said.blocking or said.parallel)
 
 
+def _is_goal(env: Envelope) -> bool:
+    """Whether this message is a /goal and nothing else. It is the one command that a running turn acts
+    on, because a turn with a goal can last for hours."""
+    from handler.agent import inline
+    said = inline.parse(str((env.data or {}).get("text") or ""))
+    return [name for name, _ in said.blocking + said.parallel] == ["goal"]
+
+
 def _said_from():
     """Which app somebody was in when they spoke, or True where that is not known."""
     if sys.platform != "darwin": return True
     from tools import _mac
     return _mac.place() or True
+
+
+def _own_terminal(at: dict) -> bool:
+    """Whether the mouse was in the terminal this chat runs in. The agent cannot use that app, so
+    words or a circle from it would only mislead it. Older voice helpers still send them."""
+    if sys.platform != "darwin": return False
+    from tools import _mac
+    clean = lambda s: " ".join(str(s or "").split()).casefold()
+    app = clean(at.get("app"))
+    return bool(app) and app == clean(_mac.terminal())
 
 
 def spoken(data: dict, sees: bool) -> dict:
@@ -68,7 +86,7 @@ def spoken(data: dict, sees: bool) -> dict:
     and only to a model that can see: nobody attached this one, so nobody is told it was not sent."""
     voice, at = data.get("voice"), data.pop("pointed", None)
     if not voice: return {}
-    if not isinstance(at, dict): return {"context": got} if (got := heard(voice)) else {}
+    if not isinstance(at, dict) or _own_terminal(at): return {"context": got} if (got := heard(voice)) else {}
     # An app's own words, which must not read as the end of the block they are in.
     clean = lambda s, n: " ".join(re.sub(r"[<>]", "", str(s)).split())[:n]
     b64 = at.get("picture") if sees else None
@@ -149,7 +167,7 @@ class IPC:
                     # `state` field would be folded into the snapshot and move a frontend.
                     # Sent before it can be drained, so `chat_read` never overtakes it.
                     with self._steer_lock:
-                        self.send("status", {"type": "chat_queued", "command": _is_command(env)}, id_=env.id)
+                        self.send("status", {"type": "chat_queued", "command": _is_command(env) and not _is_goal(env)}, id_=env.id)
                         self._steer.append(env)
                     continue
                 # Taken back by whoever typed it, which only works until it is read. No
@@ -228,9 +246,16 @@ class IPC:
 
         Handed to generate() as a callable so the loop asks at the one place a user message is legal for every provider,
         straight after a round's tool results. Messages, not strings: one with nothing but an attachment is still a message."""
+        return self._take(lambda e: not _is_command(e))
+
+    def take_goals(self) -> list[dict]:
+        """The same for each `/goal`. The worker runs it before the model reads it."""
+        return self._take(_is_goal)
+
+    def _take(self, wanted: Callable[[Envelope], bool]) -> list[dict]:
         with self._steer_lock:
-            got = [e for e in self._steer if not _is_command(e)]
-            self._steer = [e for e in self._steer if _is_command(e)]
+            got = [e for e in self._steer if wanted(e)]
+            self._steer = [e for e in self._steer if e not in got]
         out = []
         for e in got:
             d = e.data or {}

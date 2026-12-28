@@ -242,9 +242,8 @@ def exchange(a: str, b: str) -> int:
 def exchange_note(other: str, n: int) -> str:
     """Why the next message was refused, and the one thing that makes it go through."""
     return (f"{n} messages have already passed between you and {name(other)} in this exchange, "
-            f"which is the limit ({EXCHANGE_CAP}). Two agents answering each other have no "
-            "natural end, so this stops here: answer the user instead. Send the same call "
-            "again if this one message really matters, and it will go.")
+            f"which is the limit ({EXCHANGE_CAP}). This message was not sent. Answer the user "
+            "instead. If the message is important, make the same call again and it is sent.")
 
 
 # ---- sending ----

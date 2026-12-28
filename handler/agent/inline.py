@@ -14,6 +14,7 @@ the rest of the message still generates.
 Dispatch lives in main.py, which holds the session and the config; this only
 decides what in the text is a command and what a command needs.
 """
+import re
 from dataclasses import dataclass
 
 from handler.agent.effort import LADDER
@@ -30,6 +31,7 @@ COMMANDS = (
     ("vision",   "Choose which provider reads images", True),
     ("effort",   "Set how hard it thinks: off, low, medium, high or max", True),
     ("cwd",      "Change the folder it works in", True),
+    ("goal",     "Keep working until something is true, such as: all tests pass. Or pause, resume, status, clear", True),
     ("compact",  "Summarize older messages to free up context, or set when that happens", True),
     ("context",  "Show what is using the context", False),
     ("usage",    "Show the tokens your chats have used", False),
@@ -46,6 +48,19 @@ ALIASES = {"compress": "compact"}
 # below refuses -- so these read the argument as a path, quoted when it has a
 # space in it, and every other command keeps the word rule.
 PATHS = frozenset({"cwd"})
+
+# Words after /goal that are not a goal. "/goal done" ends the goal and does not set one called done.
+GOAL_WORDS = {
+    **dict.fromkeys(("clear", "stop", "off", "none", "reset", "cancel", "end", "done", "finish", "finished",
+                     "waive", "waived"), "clear"),
+    "pause": "pause",
+    "resume": "resume", "continue": "resume",
+    "status": "", "show": "",
+}
+
+# `/goal`, or `goal:` with words after it. Lower case only, because a pasted brief often starts with
+# "Goal:". `composer::goal` in clovi lights up the same words.
+_GOAL = re.compile(r"/goal(?=\s|$)|goal:(?=\s+\S)")
 
 # Said after the argument, the choice is for this chat and no other: `/model x -s`.
 THIS_CHAT = "-s"
@@ -105,12 +120,23 @@ def parse(text: str) -> Result:
     slash is left alone. The residue, prose and any unknown `/word`, comes back
     as `text`, so a parallel command leaves its message intact for the model. `cwd`'s argument is a path and takes the
     characters a word refuses (`/cwd /home/me/work`).
+
+    `/goal` takes the whole rest of the message. Setting or resuming a goal is parallel, because the
+    model gets the message too. Asking for it, pausing it and clearing it are blocking.
     """
     blocking, parallel, out = [], [], []
     i, n = 0, len(text or "")
     prose = False
     while i < n:
         c = text[i]
+        if not prose and (i == 0 or text[i - 1].isspace()) and (said := _GOAL.match(text, i)):
+            arg = text[said.end():].strip()
+            arg = GOAL_WORDS.get(arg.lower(), arg)
+            if arg in ("", "clear", "pause"): blocking.append(("goal", arg))
+            else:
+                parallel.append(("goal", arg))
+                out.append(text[i:])
+            break
         if not prose and c == "/" and (i == 0 or text[i - 1].isspace()) and i + 1 < n and text[i + 1].isalpha():
             # The name is the longest run of letters after the slash; a word
             # glued to it (providerfr) is not a command, so the next char must
@@ -180,4 +206,9 @@ if __name__ == "__main__":
         r = parse(typed)
         assert names(r) == [("cwd", want)], (typed, names(r))
         assert r.text == "", (typed, r.text)
+    r = parse("/goal every test passes,\nand /usage is prose -s")
+    assert r.blocking == [] and r.parallel == [("goal", "every test passes,\nand /usage is prose -s")], r
+    assert r.text == "/goal every test passes,\nand /usage is prose -s", r
+    assert [parse(t).blocking for t in ("/goal", "/goal  Stop ")] == [[("goal", "")], [("goal", "clear")]]
+    assert parse("/goal stop the server leaking").parallel and names(parse("my /goal is this")) == []
     print("inline parse ok")

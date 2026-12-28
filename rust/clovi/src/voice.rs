@@ -137,12 +137,31 @@ pub const KEY: &str = "voice_key";
 pub const HOW: &str = "voice_how";
 pub const SEND: &str = "voice_send";
 pub const POINT: &str = "voice_point";
+pub const MIC: &str = "voice_mic";
+pub const BACKGROUND: &str = "voice_background";
 
 /// The keys it can be, by what they are called here and to the helper. All of them do nothing
 /// when they are pressed alone, except where macOS has been told that fn does.
 pub const KEYS: [&str; 4] = ["right option", "right command", "right control", "fn"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What is done about what else is playing while somebody talks, as the helper is told it.
+pub const BACKGROUNDS: [&str; 3] = ["play", "mute", "pause"];
+
+/// A microphone, by what macOS knows it by and what it is called.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mic {
+    pub id: String,
+    pub name: String,
+}
+
+impl Mic {
+    fn read(kept: &Value) -> Option<Mic> {
+        let text = |key: &str| kept[key].as_str().filter(|said| !said.is_empty()).map(|said| said.split(char::is_control).collect::<String>());
+        Some(Mic { id: text("id")?, name: text("name")? })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// One of `KEYS`.
     pub key: &'static str,
@@ -152,11 +171,15 @@ pub struct Settings {
     pub send: bool,
     /// What the mouse is on goes along with them.
     pub point: bool,
+    /// The microphone, or none for the one of the system.
+    pub mic: Option<Mic>,
+    /// One of `BACKGROUNDS`.
+    pub background: &'static str,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { key: KEYS[0], press: false, send: true, point: true }
+        Settings { key: KEYS[0], press: false, send: true, point: true, mic: None, background: BACKGROUNDS[0] }
     }
 }
 
@@ -164,15 +187,32 @@ impl Settings {
     pub fn read(file: &Value) -> Settings {
         let on = |key: &str| file[key].as_bool().unwrap_or(true);
         let key = KEYS.into_iter().find(|key| file[KEY] == *key).unwrap_or(KEYS[0]);
-        Settings { key, press: file[HOW] == "press", send: on(SEND), point: on(POINT) }
+        let background = BACKGROUNDS.into_iter().find(|way| file[BACKGROUND] == *way).unwrap_or(BACKGROUNDS[0]);
+        Settings { key, press: file[HOW] == "press", send: on(SEND), point: on(POINT), mic: Mic::read(&file[MIC]), background }
     }
 
-    /// Turn one on to its next choice, and give what is kept of it.
-    pub fn step(&mut self, key: &str) -> Value {
-        if key == KEY {
-            let at = KEYS.iter().position(|key| *key == self.key).unwrap_or(0);
-            self.key = KEYS[(at + 1) % KEYS.len()];
-            return json!(self.key);
+    /// Turn one on to its next choice, and give what is kept of it. `mics` are the ones there are.
+    pub fn step(&mut self, key: &str, mics: &[Mic]) -> Value {
+        let next = |all: &[&'static str], now: &str| all[(all.iter().position(|one| *one == now).unwrap_or(0) + 1) % all.len()];
+        match key {
+            KEY => {
+                self.key = next(&KEYS, self.key);
+                return json!(self.key);
+            }
+            BACKGROUND => {
+                self.background = next(&BACKGROUNDS, self.background);
+                return json!(self.background);
+            }
+            MIC => {
+                // The one of the system comes first, and after the last, and after one that is gone.
+                let at = match &self.mic {
+                    None => Some(0),
+                    Some(mic) => mics.iter().position(|one| one.id == mic.id).map(|at| at + 1),
+                };
+                self.mic = at.and_then(|at| mics.get(at)).cloned();
+                return self.mic.as_ref().map_or(Value::Null, |mic| json!({ "id": mic.id, "name": mic.name }));
+            }
+            _ => {}
         }
         let slot = match key {
             HOW => &mut self.press,
@@ -203,6 +243,8 @@ pub enum Heard {
     Dropped,
     /// What the mouse was on while they talked. It comes right before the words it goes with.
     Pointed(Value),
+    /// The microphones there are, and what the one of the system is called.
+    Mics(Vec<Mic>, String),
     /// It has ended, and what there is to say about that.
     Broke(String),
 }
@@ -221,6 +263,7 @@ fn parse(line: &str) -> Option<Heard> {
         "said" => Heard::Said(text("text"), event["send"].as_bool().unwrap_or(false)),
         "dropped" => Heard::Dropped,
         "pointed" if event["at"].is_object() => Heard::Pointed(event["at"].clone()),
+        "mics" => Heard::Mics(event["all"].as_array()?.iter().filter_map(Mic::read).collect(), text("system")),
         "error" if text("say").is_empty() => Heard::Broke(STOPPED.into()),
         "error" => Heard::Broke(text("say")),
         _ => return None,
@@ -247,6 +290,9 @@ pub struct Voice {
     pub about: Option<String>,
     /// What they pointed at, for the message that is about to be sent.
     pub pointed: Option<Value>,
+    pub mics: Vec<Mic>,
+    /// What the microphone of the system is called.
+    pub system: String,
 }
 
 #[derive(Clone)]
@@ -269,7 +315,7 @@ impl Voice {
                 let _ = tx.send(Heard::Broke(why));
             }
         });
-        let mut voice = Voice { orders: Some(orders), heard, last, claimed: Instant::now(), named: String::new(), ready: false, asked, words: None, about: None, pointed: None };
+        let mut voice = Voice { orders: Some(orders), heard, last, claimed: Instant::now(), named: String::new(), ready: false, asked, words: None, about: None, pointed: None, mics: Vec::new(), system: String::new() };
         voice.claim();
         voice
     }
@@ -283,6 +329,7 @@ impl Voice {
                 Heard::Listening => (self.words, self.pointed) = (Some(String::new()), None),
                 Heard::Words(words) => self.words = Some(words.clone()),
                 Heard::Pointed(at) => self.pointed = Some(at.clone()),
+                Heard::Mics(all, system) => (self.mics, self.system) = (all.clone(), system.clone()),
                 Heard::Said(..) | Heard::Dropped | Heard::Broke(_) => self.words = None,
             }
         }
@@ -373,7 +420,7 @@ fn hold(build: &Path, state: &Path, asked: bool, orders: &Receiver<Order>, heard
             let line = match order {
                 Order::Folder(folder) => json!({ "op": "names", "names": names(&folder) }),
                 Order::Show(said) => json!({ "op": "show", "text": said }),
-                Order::Set(how) => json!({ "op": "set", "key": how.key, "press": how.press, "send": how.send, "point": how.point }),
+                Order::Set(how) => json!({ "op": "set", "key": how.key, "press": how.press, "send": how.send, "point": how.point, "mic": how.mic.map(|mic| mic.id), "background": how.background }),
             };
             let _ = writeln!(stdin, "{line}");
         }
@@ -535,6 +582,23 @@ pub mod tests {
         for line in ["", "{", "[]", r#"{"event":"pointed"}"#, r#"{"event":"level","at":3}"#, r#"{"text":"go"}"#] {
             assert_eq!(parse(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn the_microphones_come_one_after_another_and_then_the_one_of_the_system() {
+        let line = r#"{"event":"mics","all":[{"id":"a","name":"Desk"},{"id":"b","name":"Headphones"},{"name":"no id"}],"system":"Desk"}"#;
+        let Some(Heard::Mics(mics, system)) = parse(line) else { panic!("it is not read") };
+        assert_eq!((mics.len(), system.as_str()), (2, "Desk"));
+        let mut set = Settings::default();
+        let mut next = |mics: &[Mic]| {
+            let kept = set.step(MIC, mics);
+            // What is kept is read again as the same.
+            assert_eq!(Settings::read(&json!({ MIC: kept })), set);
+            set.mic.clone().map(|mic| mic.id)
+        };
+        assert_eq!([next(&mics), next(&mics), next(&mics), next(&mics)], [Some("a".into()), Some("b".into()), None, Some("a".into())]);
+        assert_eq!(next(&mics[1..]), None, "one that is not connected any more");
+        assert_eq!(next(&[]), None);
     }
 
     /// A folder of its own with a script that builds, and what it builds, which is `does`.

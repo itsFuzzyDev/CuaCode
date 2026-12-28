@@ -1,13 +1,12 @@
 ---
 name: writing-tools
-description: Add a new tool to CuaCode. Use only when working on the CuaCode repo itself - a tool is Python that runs in the worker, unlike subagents, workflows and skills, which live in ~/.cuacode.
+description: Add a new tool to CuaCode. Use only when you work on the CuaCode repo itself. A tool is Python that runs in the worker. Subagents, workflows and skills are in ~/.cuacode and have their own skills.
 ---
-A tool is a folder in `tools/` with exactly three files. It is picked up on the
-next worker start - there is no registry to edit.
+A tool is a folder in `tools/` with three files. It is loaded the next time
+the worker starts, without registration.
 
-This one changes the app itself. If the user wants a reusable *job*, they want
-a subagent or a workflow, which need no code and take effect immediately. Only
-write a tool when the agent needs a capability it does not have.
+Write a tool only when the agent needs to do something it cannot do yet. For a
+job the user wants to repeat, write a subagent or a workflow.
 
 ```
 tools/<name>/
@@ -27,17 +26,16 @@ output:
 active: True
 require_permissions: False
 ---
-What it does, when to use it, and what it will not do. This is read by the
-model on every single turn, so it is worth writing tightly.
+What it does, when to use it, and what it does not do. The model gets this text
+in every turn, so keep it short.
 ```
 
-- `output` - a sketch of the return shape, not a validated schema. One real
-  use: any value mentioning `base64` marks the tool as image-returning, and it
-  is withheld from models that cannot see.
-- `active` - `False` keeps it loaded but unoffered. Right for a stub.
-- `require_permissions` - `True` makes the frontend ask the user before every
-  call. Set it for anything that changes the machine, spends money, or reaches
-  the network.
+- `output`: the shape of the result. It is not checked. If a value mentions
+  `base64`, the tool counts as one that returns an image, and a model that cannot
+  see does not get it.
+- `active`: `False` loads the tool but does not offer it.
+- `require_permissions`: `True` asks the user before every call. Set it for
+  anything that changes the machine, costs money or uses the network.
 
 ## InputSchema.json
 
@@ -52,10 +50,10 @@ model on every single turn, so it is worth writing tightly.
 
 Arguments are validated against this before `run` is called, so a missing or
 mistyped field never reaches the handler. Supported: `type`, `properties`,
-`required`, `enum`, `items`, `default`, `minItems`/`maxItems`. Defaults are
-*not* filled in - the handler's own `args.get(k, fallback)` stays authoritative.
+`required`, `enum`, `items`, `default`, `minItems`/`maxItems`. Defaults are not
+filled in, so use `args.get(k, fallback)` in the handler.
 
-Every `description` is an instruction to the model. Write them that way.
+The model reads every `description` as an instruction.
 
 ## main.py
 
@@ -64,31 +62,30 @@ def run(args: dict, ctx) -> dict:
     return {"status": "ok", "count": 1}
 ```
 
-- Return a dict. An exception is caught and returned as `{"error": ...}`, but a
-  handled failure with a sentence in it is far more useful than a traceback.
+- Return a dict. An exception is returned as `{"error": ...}`. Handle the failures
+  you expect, and return a sentence that says what went wrong.
 - `ctx` carries the frontend's terminal info: `ctx.cwd`, `ctx.self_identity`
-  (the frontmost app), `ctx.session_dir`. It may be empty. Never require it.
-- Keep imports that are slow or optional inside the function. Every `main.py`
-  is executed when the registry loads, so a top-level import of something
-  heavy is paid by every launch.
-- Big results are a problem twice over: they go into the model's context *and*
-  across the wire to the frontend. If a tool can return something large, cap it
-  and say so in the result, and add a short-form branch for it in `main.py`'s
-  `tool_output` handling.
+  (the frontmost app), `ctx.session_dir`. It may be empty, so do not depend on it.
+- Put slow or optional imports inside the function. Every `main.py` runs when the
+  worker starts.
+- Limit large results and say so in the result, because they go into the model's
+  context and to the frontend. A `brief(result)` function in `main.py` returns the
+  short form for the frontend.
 
 ### Runtime description and schema
 
-If what the tool offers depends on the machine - which subagents are installed,
-which workflows exist - define either hook in `main.py`:
+If the tool depends on the machine, such as on which subagents are installed,
+define one of these in `main.py`:
 
 ```python
 def describe(body: str) -> str: ...   # body is Description.md's text
 def schema() -> dict: ...             # replaces InputSchema.json
 ```
 
-Both are re-read every turn, so something written mid-conversation shows up
-without a restart. `tools/agent/main.py` is the worked example. Keep them cheap
-and never let them raise.
+Both are called every turn, so changes show up without a restart. Keep them fast,
+and never let them raise. To vary one part of the text, put a slot such as
+`{opening_apps}` in `Description.md` and fill it in `describe`. `tools/shell` does
+this, and `tools/agent/main.py` is a complete example.
 
 ## Check it
 
@@ -101,4 +98,4 @@ print(dispatch(reg, '<name>', {...}))"
 
 Then check the frontend renders it: `rust/src/transcript.rs` folds a record into
 a row, and `rust/fastrs/src/view.rs` decides how that row reads. A tool the fold
-has no case for falls back to `key=value`, which is fine but rarely reads well.
+has no case for is shown as `key=value`.

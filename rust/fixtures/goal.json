@@ -1,0 +1,28 @@
+{
+  "sets": [
+    ["/goal all tests pass", "/goal"],
+    ["  /goal all tests pass", "/goal"],
+    ["/goal\nall tests pass", "/goal"],
+    ["/goal stop the server leaking", "/goal"],
+    ["/goal resume", "/goal"],
+    ["/goal pause the video when the tab is hidden", "/goal"],
+    ["goal: all tests pass", "goal:"],
+    [" goal:\nall tests pass", "goal:"]
+  ],
+  "asks": [
+    ["/goal", "/goal"],
+    ["/goal ", "/goal"],
+    ["/goal status", "/goal"],
+    ["/goal pause", "/goal"],
+    ["/goal clear", "/goal"],
+    ["/goal  Stop ", "/goal"],
+    ["/goal done", "/goal"],
+    ["/goal waived", "/goal"],
+    ["goal: clear", "goal:"]
+  ],
+  "is_not": [
+    "/goals are fine", "my /goal is this", "goal", "goal:", "goal: ", "goal all tests pass",
+    "goal of this function is to sort", "goal:x", "Goal: a brief that was pasted",
+    "my goal: all tests pass", "a list\ngoal: all tests pass"
+  ]
+}

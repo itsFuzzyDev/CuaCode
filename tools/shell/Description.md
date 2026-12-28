@@ -8,46 +8,28 @@ active: True
 require_permissions: True
 backgroundable: True
 ---
-Runs a command in the user's login shell and returns stdout, stderr, and the
-exit code. Use it for anything the machine can do without the GUI - inspecting
-files, git, package managers, build and test commands, scripts - and drive the
-screen only when a task genuinely needs the interface.
+Runs a command in the user's login shell and returns stdout, stderr and the exit code. Use it for
+anything that does not need the GUI, such as files, git, package managers, builds, tests and scripts.
 
-The first command starts in the directory the user launched from, or their home
-directory when the frontend has none to report. From there the working directory
-persists between calls, so `cd` in one command still holds for the next; pass cwd
-to set it explicitly (supports ~). Every result carries the directory it ran in.
-timeout is in seconds (default 30, max 600); on expiry the whole process group is
-killed and the call comes back with timeout: true.
+The first command runs in the directory the user started from, or in their home directory. The working
+directory carries over between calls, so a `cd` still holds in the next one. Pass cwd to set it. Every
+result says which directory it ran in.
 
-Pass background: true for a command you do not want to sit through - a build, a
-test suite, a long install. You get a job id straight back instead of the
-output, the command keeps running, and you read the result later through the
-background tool. Do not use it for anything whose answer decides your next
-step; waiting is cheaper than a round spent asking whether the answer arrived
-yet. The user can also push a command you are already waiting on into the
-background, in which case a call you expected output from returns a job id.
+timeout is in seconds (default 30, max 600). When it runs out, the command and everything it started are
+killed, and the result has timeout: true. It applies to a background command too, so set it higher for a
+long one.
 
-A command that starts a GUI app gets that app parked on the right of the screen,
-the same way app_open would have, and the result names it under opened_apps. Some
-apps register too slowly to catch there; the next screenshot parks those. Use
-app_open when opening an app is the whole point - this is only a safety net for a
-launch that had to go through the shell.
+Pass background: true for a slow command, such as a build, a test suite or an install, when you have
+other work to do meanwhile. You get a job id and read the result later with the background tool. If your
+next step needs the result, wait for the command instead. Cancelling the turn kills a normal command but
+not a background one.
 
-stdin is closed, so a command that would prompt fails instead of hanging -
-pass flags like -y rather than answering interactively. Output is capped and
-the middle is dropped when it is too long, so filter noisy commands (head,
-grep, tail) instead of returning everything. A command detached with a trailing
-`&` must still redirect its output (`cmd > /tmp/out.log 2>&1 &`) or the call
-waits on the open pipe until it times out - prefer background: true, which
-keeps the output.
+stdin is closed, so a command that asks something fails. Use flags such as -y. Do not run interactive
+commands. Long output loses its middle, so filter it with head, grep or tail. If you detach a command
+with `&`, redirect its output (`cmd > /tmp/out.log 2>&1 &`), or the call waits until it times out.
+background: true is better, because it keeps the output.
 
-A cancelled run kills the command, so anything meant to outlive the turn wants
-background: true rather than a bare `&`.
+{opening_apps}
 
-Commands run with the user's own privileges and are not undoable. Deleting or
-overwriting data, installing software, and changing system state need the
-user's go-ahead first, exactly as they do on screen.
-
-Do not run interactiable commands or commmands that will return very large outputs.
-Try splitting up your shell commands so that no problems occur with large outputs.
+Commands run with the user's privileges and cannot be undone. Ask before you delete or overwrite data,
+install software or change system settings, unless the user asked for that.

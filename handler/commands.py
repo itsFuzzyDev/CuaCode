@@ -175,6 +175,8 @@ def replay(w, env):
             if r.get("images"):
                 data["images"] = [_attached(w, i) for i in r["images"]]
             w.ipc.reply(env, "token", data)
+        elif t == "goal":
+            w.ipc.reply(env, "token", {"state": "notice", "token": r.get("text", ""), "tone": r.get("tone") or "info"})
         elif t == "recall":
             # Shown, not hidden: runtime text put in front of the model is the user's to see.
             w.ipc.reply(env, "token", {"state": "notice", "token": r.get("text", "")})

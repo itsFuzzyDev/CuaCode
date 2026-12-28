@@ -2,7 +2,7 @@ import os, re, socket, ssl, time
 from pathlib import Path
 from tools.loader import dispatch, registry, visible, wire_result
 from tools._parser.ToProvider import to_provider
-from handler.agent import compact, effort, images, interrupt, providers
+from handler.agent import compact, effort, goal, images, interrupt, providers
 from handler.session import store
 from handler import computer, faults, usage
 from handler.agent.background import JOBS
@@ -248,9 +248,9 @@ def _call_fn(reg: dict, name: str, args: dict, ctx, token: interrupt.Token, visi
 # as live, rarely enough that the readout is not itself a stream.
 RATE_EVERY = 0.35
 
-_BG_NOTE = ("running in the background -- this is not the result. Read it with "
-            "background(action=\"output\", job=\"{job}\") once it finishes, or check "
-            "background(action=\"list\") to see whether it has.")
+_BG_NOTE = ("This call is running in the background and has no result yet. When it finishes, read it "
+            "with background(action=\"output\", job=\"{job}\"). background(action=\"list\") shows "
+            "whether it has.")
 
 def _bg_result(job) -> dict:
     b = job.brief()
@@ -266,9 +266,8 @@ def _finished_note() -> str:
     lines = [f"- {j.id} ({j.name}) {j.state} after {j.elapsed}s" for j in done]
     return (f"{len(done)} background job{'s' if len(done) > 1 else ''} finished\n\n"
             "<background_jobs>\n"
-            "These finished while you were working. Read one with\n"
-            "background(action=\"output\", job=\"<id>\") when it is relevant to what you are\n"
-            "doing; ignore it if it is not.\n"
+            "These finished while you were working. If you need a result, read it with\n"
+            "background(action=\"output\", job=\"<id>\").\n"
             + "\n".join(lines) + "\n</background_jobs>")
 
 # How many rounds a plan may sit untouched before the loop mentions it. Every
@@ -289,6 +288,14 @@ def _compact_plan(used: int, limit: int, ctx=None) -> tuple:
         sess = naming.live()
     if sess is None: return None, {}
     return sess, c.plan(sess.records(), used=used, limit=limit, keep=c.keep()) or {}
+
+
+def _short_path(path: str, base: str) -> str:
+    """The path relative to the folder the chat works in, or to home as `~/`, or as it is."""
+    for root, prefix in ((base, ""), (str(Path.home()), "~/")):
+        root = root.rstrip("/") + "/"
+        if path.startswith(root): return prefix + path[len(root):]
+    return path
 
 
 def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop=None):
@@ -340,14 +347,20 @@ def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop
         kept = records[steps["end"]:]
         steps["state"] = state
         asked, kept_said = c.said_text(spoken, room)
-        steps["text"] = c.record_text(
-            state, sections, asked, c.plan_text(sess.dir), c.changed_files(past),
-            c.skills_text(past, c._share(steps["target"], c.SKILL_SHARE, c.SKILL_MOST)))
+        base = (ctx.get("cwd") if hasattr(ctx, "get") else "") or str(Path.home())
+        changed = c.changed_files(past)
+        # A file that was changed in the part that stays does not count as only read.
+        read = c.read_files(past, changed + c.changed_files(kept), base)[:c.READ_MOST]
+        skills, loaded = c.skills_text(past, c._share(steps["target"], c.SKILL_SHARE, c.SKILL_MOST))
+        steps["text"] = c.record_text(state, sections, asked, c.plan_text(sess.dir), changed, skills, read)
         failed = sum("error" in got for got in wrote)
         # Four characters to a token, which is the estimate the rest of this uses.
         shown = {"before": len(records), "after": len(kept) + 1,
                  "freed": round(steps["freed"] / 4), "sections": len(wrote), "failed": failed,
-                 "said": kept_said + bool(steps["request"]), "note": state, "stale": "error" in note, "n": n}
+                 "said": kept_said + bool(steps["request"]), "note": state, "stale": "error" in note, "n": n,
+                 "changed": [_short_path(p, base) for p in changed[:c.FILES_MOST]],
+                 "changed_more": max(len(changed) - c.FILES_MOST, 0),
+                 "read": [_short_path(p, base) for p in read], "skills": loaded}
         steps["shown"] = shown
         # Sections first, so a crash between the two leaves sections nobody points at
         # rather than a conversation pointing at sections that are not there.
@@ -360,7 +373,6 @@ def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop
             sess.save_shown()
         # A file whose text went with the old messages has to be read again before it is
         # edited, whatever the model thinks it remembers.
-        base = (ctx.get("cwd") if hasattr(ctx, "get") else "") or str(Path.home())
         seen = c.still_read(kept, base)
         for path in list(gate.read_files):
             if path not in seen: gate.forget(path)
@@ -413,8 +425,8 @@ def _todo_note(ctx) -> str:
     return (f"{head}\n\n"
             "<todo_status>\n"
             f"{s['done']}/{s['total']} done, {s['open']} open, {where}.\n"
-            "You have not touched the list in a while. Update it with the todo tool if you have\n"
-            "moved on, or clear it if it no longer describes what you are doing.\n"
+            "You have not changed the list for a while. Update it with the todo tool, or clear it if\n"
+            "it is no longer what you are doing.\n"
             "</todo_status>")
 
 # A cancel closes the round off, not deletes it: every unanswered call gets a
@@ -426,19 +438,18 @@ _STOPPED = "the user interrupted the turn while this call was running"
 # conversation, and the first line is the sentence frontends draw.
 INTERRUPT_NOTE = ("The last reply was stopped, and what it had done so far was kept\n\n"
                   "<interrupted>\n"
-                  "The user stopped you here. Everything above is what you had produced when they\n"
-                  "did: a reply may break off mid-sentence, and any tool call answered with\n"
-                  "\"interrupted\" never ran. Carry on from it rather than starting the turn over,\n"
-                  "and read what they say next as a correction to it.\n"
+                  "The user stopped you here. What you had done so far is above. Your reply may break\n"
+                  "off in the middle, and a tool call whose result says it was interrupted may not have\n"
+                  "run or finished. Continue from there, do not start over, and treat the user's next\n"
+                  "message as a correction.\n"
                   "</interrupted>")
 
 # Shaped like INTERRUPT_NOTE, round closed off rather than deleted: half a reply
 # still carries on. Nobody chose this stop, so the model is told to continue.
 LOST_NOTE = ("The last reply was cut off, and what had arrived was kept\n\n"
              "<connection_lost>\n"
-             "The connection to the provider dropped part-way through this turn. Everything\n"
-             "above is what had arrived when it did, and the reply may break off mid-sentence.\n"
-             "Carry on from there rather than starting the turn over.\n"
+             "The connection to the provider dropped during this turn. What had arrived is above, and\n"
+             "the reply may break off in the middle. Continue from there and do not start over.\n"
              "</connection_lost>")
 
 def _peer_note(mail: list[dict]) -> str:
@@ -486,8 +497,10 @@ def _skill_note(typed: list[dict]) -> str:
             faults.note("the skill this message names", e, "it was not loaded")
             block = f"The skill named in this message could not be loaded. The error was: {e}"
         if block: blocks.append(block)
-    # Said once, however many of them say it.
-    if named := next(filter(None, (computer.mentioned(m.get("text") or "") for m in typed)), ""): blocks.append(named)
+    # Each note once, however many of the messages call for it.
+    about_apps = [computer.mentioned(m.get("text") or "") for m in typed]
+    about_goal = [goal.mentioned(m.get("text") or "", m.get("goal") or "") for m in typed]
+    for notes in (about_apps, about_goal): blocks += [n for n in notes if n][:1]
     return "\n\n".join(blocks)
 
 def _closing_pairs(parsed: list, results: list, running=None) -> list:
@@ -519,7 +532,8 @@ def _rate(phase: str, think_chars: int, reply_chars: int,
 
 def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, settings: dict = None,
              system="", cancelled=None, ask=None, auto=None, allow: list = None, extra: dict = None,
-             provider_obj=None, detach=None, steer=None, peer_sid=None, owns_chat=True):
+             provider_obj=None, detach=None, steer=None, peer_sid=None, owns_chat=True,
+             unfinished=None):
     """The agent loop for a whole turn, and the subagent loop. Yields typed chunks: round, thinking,
     content, tool_calls, model, usage, rate, assistant, tool_output, done, background, retry, cancelled,
     failed, notice, peer_waiting. mark is the round's rollback point; steer is asked once per round,
@@ -527,6 +541,8 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
     another agent is handed over as soon as a round ends rather than when the turn does.
     owns_chat is whether `messages` are those of the session in ctx. A subagent shares its
     parent's ctx and has a list of its own: compacting for it would rewrite the parent's chat.
+    unfinished is a generator that runs when the model stops calling tools. It returns None to end the
+    turn, or a note for the model that starts another round (`Goals.unfinished`).
     """
     from handler import config           # imported late: config imports providers
     settings = settings or {}
@@ -688,10 +704,13 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                 if folds == 0:
                     yield {"type": "notice", "local": True,
                            "text": "This chat is too long for the model. Compacting it, then trying again."}
-                # Half of what is in hand: this request was refused at this size, so a
-                # fold that halves it is the smallest one that can plausibly clear the
-                # window it was refused by.
-                try: did = yield from compacting(messages, before, max(before // 2, 1), ctx=ctx, must=True, stop=stop)
+                # Compact to half the size of the chat, since the request was refused at this size.
+                # The system prompt and the tools do not shrink, so they are left out of that half.
+                # With a small model they are most of the request, and half of all of it could be
+                # more than the whole chat, which would compact nothing.
+                fixed = full_prompt() - compact.tokens(messages)
+                target = max((before - fixed) // 2, 1)
+                try: did = yield from compacting(messages, before, target, ctx=ctx, must=True, stop=stop)
                 except compact.Unwritten: continue      # stopped, which the next look at it sees
                 folds += 1
                 measured = 0
@@ -838,9 +857,16 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         messages.append(p.assistant_message(thinking, content, calls))
         yield {"type": "assistant", "thinking": thinking, "content": content, "tool_calls": calls}
 
+        missing = None
         if not calls:
-            yield {"type": "done", "messages": messages, "usage": dict(usage), **spent}
-            return
+            if unfinished:
+                missing = yield from unfinished(stop)
+                if stop():
+                    yield {"type": "cancelled", "messages": messages}
+                    return
+            if missing is None:
+                yield {"type": "done", "messages": messages, "usage": dict(usage), **spent}
+                return
 
         parsed = p.parse_calls(calls)
         since_todo = 0 if any(c.name == "todo" for c in parsed) else since_todo + 1
@@ -928,7 +954,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             if call is not parsed[-1]: time.sleep(0.15)
         # Handed over as a round, not per call: anthropic and gemini require every
         # result from one round batched into a single message.
-        messages.extend(p.result_messages(results))
+        if results: messages.extend(p.result_messages(results))
         # Runtime notes land after the results, the only place a user message is legal
         # for every provider, and both in one message: two in a row is a 400.
         stale = _todo_note(ctx) if since_todo >= TODO_STALE else ""
@@ -954,7 +980,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         mail = got_mail or (peers.drain(peer_sid) if peer_sid else [])
         if mail: peers.ack([r.get("id") for r in mail])
         told = _peer_note(mail) if mail else ""
-        runtime = "\n\n".join(n for n in (_finished_note(), stale) if n)
+        runtime = "\n\n".join(n for n in (missing, _finished_note(), stale) if n)
         note = "\n\n".join(n for n in (said, skill_blocks, told, runtime) if n)
         # Steered attachments ride the same message through the adapter, and are
         # dropped for a blind model: the names stay in the note, beating a 400.
@@ -974,7 +1000,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                              **({"voice": m["voice"]} if m.get("voice") else {})}
                             for m in typed],
                    "show": "\n\n".join(n for n in (skill_blocks, runtime, told) if n),
-                   "from_user": bool(said),
+                   "from_user": bool(said), "goal": bool(missing),
                    # Named on the record for the same reason as in the note: a reopened
                    # conversation has to say a picture was sent here.
                    "images": [a for m in typed for a in (m.get("images") or [])] if steer_images else []}
@@ -991,3 +1017,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                        "show": peers.head(rec), "peer_in": True,
                        "body": rec.get("body", ""), "from_cwd": rec.get("from_cwd", ""),
                        "from_peer": rec.get("from"), "peer_name": rec.get("from_name")}
+        # A paused goal stops here, between two rounds. Without this the next request is still sent.
+        if stop():
+            yield {"type": "cancelled", "messages": messages}
+            return

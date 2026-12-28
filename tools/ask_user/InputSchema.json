@@ -12,7 +12,7 @@
                          "options": {"type": "array", "items": {"type": "string"},
                                      "description": "The answers to choose between. The person can always type their own instead, so never add an option for that, such as \"Something else\" or \"I'll type it\". Leave out when the answer has to be typed."},
                          "detail": {"type": "string",
-                                    "description": "Anything the person needs to answer: the two diffs, the file list, the error."}
+                                    "description": "What the person needs to know to answer, such as the two diffs, the file list or the error."}
                      },
                      "required": ["question"]}
                 ]

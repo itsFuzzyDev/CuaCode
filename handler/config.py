@@ -49,6 +49,8 @@ def blank() -> dict:
         # did before there was a setting.
         "compactor": {"provider": "", "model": ""},
         "permission": {"mode": "ask", "provider": "", "model": ""},
+        # The model that checks whether a /goal is met. Blank is the conversation's own.
+        "goal": {"provider": "", "model": ""},
         # Where a chat is compacted the first time, where after that, and how much of its
         # recent end stays. None is by the model's size, the same as the first, and a share.
         "compact": None,
@@ -464,7 +466,13 @@ def steps_helper(cfg: dict = None) -> tuple:
     return vision_helper(cfg)
 
 # The jobs a model other than the conversation's can be given, by their key in the file.
-HELPERS = ("vision", "steps", "compactor", "permission")
+HELPERS = ("vision", "steps", "compactor", "permission", "goal")
+
+def goal_checker(cfg: dict = None) -> tuple:
+    """(provider, model) named to check a /goal, or ("", "") for the conversation's own."""
+    got = (cfg or current()).get("goal")
+    got = got if isinstance(got, dict) else {}
+    return (got.get("provider") or "").strip(), (got.get("model") or "").strip()
 
 def helpers(cfg: dict = None) -> list[dict]:
     """Who does each side job, as the file has it. Blank is nobody named, which means

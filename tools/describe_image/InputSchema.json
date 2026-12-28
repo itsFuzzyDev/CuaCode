@@ -2,7 +2,7 @@
     "properties": {
         "question": {
             "type": "string",
-            "description": "The one specific thing you need to know from the image.\ne.g \"what does the error dialog say\", \"is the save button enabled\""
+            "description": "The one thing you need to know from the image, e.g. \"what does the error dialog say\", \"is the save button enabled\""
         },
         "source": {
             "type": "string",

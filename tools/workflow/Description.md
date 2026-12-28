@@ -8,18 +8,10 @@ active: True
 require_permissions: True
 backgroundable: True
 ---
-Runs a stored workflow: a script that orchestrates several subagents in a
-fixed order.
+Runs a stored workflow, a script that uses several subagents in a fixed order and combines their results.
 
-The difference from calling `agent` a few times is that the ordering is
-written down rather than decided. A workflow fans work out, runs stages
-concurrently, and combines the results the same way every run. Reach for one
-when the user names it, or when the job is the exact shape a stored workflow
-already covers.
+Use one when the user names it, or when the job is what a stored workflow does. It can make many model
+calls before it returns, so for a small job call the agent tool yourself.
 
-Workflows are Python files in ~/.cuacode/workflows and they run with the
-user's privileges. Do not invent one and do not run one whose purpose you
-cannot see from its description.
-
-A workflow can spend many model calls before it returns anything. Run one when
-the job is worth that; otherwise call the agents yourself.
+Workflows are Python files in ~/.cuacode/workflows and run with the user's privileges. Run only the ones
+listed here, and only when the description says what they do.

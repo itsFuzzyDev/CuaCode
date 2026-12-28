@@ -157,7 +157,7 @@ def test_side_jobs():
     sent = tell(w, "helper.use", roles=["steps", "compactor"], name="openai", model="small", scope="chat")
     assert file()["steps"] == "" and config.steps_helper() == ("openai", "small")
     rows = {h["role"]: h["own"] for h in next(d for kind, d in sent if kind == "helpers")["helpers"]}
-    assert rows == {"vision": False, "steps": True, "compactor": True, "permission": False}
+    assert rows == {"vision": False, "steps": True, "compactor": True, "permission": False, "goal": False}
     # Who decides is not the mode.
     tell(w, "helper.use", role="permission", name="anthropic", model="a1", scope="chat")
     assert config.permission_decider() == ("anthropic", "a1") and w.mode == "ask"

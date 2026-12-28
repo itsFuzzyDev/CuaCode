@@ -21,6 +21,8 @@ from urllib.parse import urlsplit
 from handler import cachelife, compaction, computer, config, context, environment, faults, gate, peers, usage, version
 from handler.agent import compact, inline, stepname
 from handler.agent.main import compacting, failure, generate
+from handler.faults import Refused
+from handler.goals import Goals
 from tools.loader import registry
 from handler.agent import providers
 from handler.session import store
@@ -81,11 +83,7 @@ def _first_words(text: str) -> str:
 
 # The side jobs, as a sentence names them.
 SIDE_JOBS = {"vision": "images", "steps": "step names", "compactor": "chat summaries",
-             "permission": "auto approvals"}
-
-
-class Refused(ValueError):
-    """A /command that did nothing, with the whole sentence that says why."""
+             "permission": "auto approvals", "goal": "goal checks"}
 
 
 class Worker:
@@ -118,6 +116,7 @@ class Worker:
         # Set when a turn is cancelled, spent on the next one. It has to travel between
         # turns: it is a user message, and the user is about to send one of their own.
         self.pending_note = ""
+        self.goals = Goals(self)
         # The last title sent, so the same one is not sent twice. None rather than "",
         # because "no name yet" is worth saying once: after a swap the title is stale.
         self._last_title = None
@@ -221,6 +220,7 @@ class Worker:
         and which of those are set for this chat only."""
         out = {"provider": self.sess.provider, "model": self.sess.meta.get("model", ""),
                "effort": self.sess.effort, "mode": self.mode, "own": self.own_names(),
+               "goal": self.goals.fields(),
                **self.cache_fields()}
         # No window beats a window somebody invented.
         if window := config.context_window(self.sess.provider, self.sess.meta.get("model", "")):
@@ -446,21 +446,25 @@ class Worker:
         """
         res = inline.parse(text)
         names = res.blocking or res.parallel
-        notices = []
+        notices, keep = [], not res.blocking
         for name, arg in names:
             # With an argument it changed something, and without one it was a question.
             tone = "good" if arg else "info"
             try: notice = self.run_inline(name, arg)
-            except Refused as e: notice, tone = str(e), "warn"
+            except Refused as e:
+                notice, tone = str(e), "warn"
+                # `/goal resume` without a goal has nothing in it for the model.
+                if name == "goal": keep = False
             except ValueError as e: notice, tone = f"/{name} did not work. {e}", "warn"
             if notice: notices.append((notice, tone))
         if res.blocking and res.text.strip():
             # Said, because the rest of the line is a request nobody is answering.
             notices.append(("Only the command ran. The rest of your message was not sent.", "warn"))
-        return (None if res.blocking else res.text), notices
+        return (res.text if keep else None), notices
 
     def run_inline(self, name, arg) -> str:
         """Run one inline command, returning the notice line to show the user."""
+        if name == "goal": return self.goals.command(arg)
         arg, here = inline.scoped(arg)
         if name == "provider":
             if not arg: return f"The provider is {self.settings['provider']}, with {self.model_name()}"
@@ -600,7 +604,7 @@ class Worker:
         self.ctx["session"] = self.sess
         naming.set_live(self.sess)
         peers.become(self.sess.id)
-        self.pending_note = ""
+        self.pending_note, self.goals = "", Goals(self)
 
     def load_session(self, sid: str) -> None:
         """Open a conversation from disk and put it behind everything."""
@@ -614,6 +618,7 @@ class Worker:
         self.sess.commit()
         self.drop_empty()
         self.sess = loaded
+        self.goals.opened()
         self.settle()
         self.messages = self.sess.messages()
         self.ctx["session"] = self.sess
@@ -698,6 +703,9 @@ class Worker:
             yield "status", {"status": "idle", "result": outcome("idle"),
                              **self.settings_fields()}
             return
+        if any(name == "goal" for name, _ in inline.parse(text).parallel):
+            yield "status", {"state": "goal", "goal": self.goals.fields()}
+        self.goals.begin_turn()
         # An allowlist naming a tool that is not installed is a typo, not a request
         # for a smaller toolbox: an agent with no tools would spend a turn finding
         # out, and report it as the model's failure rather than the caller's.
@@ -793,8 +801,8 @@ class Worker:
         # The block itself still rides beside the message for the model; on a peer turn
         # the peer state already said all of it, and drawing it twice is a row nobody
         # can read.
-        named = "" if peer_tag else computer.mentioned(text)
-        for extra in (self.pending_note, *notes, docs, skill_block, named):
+        about = [] if peer_tag else [computer.mentioned(text), self.goals.note(text)]
+        for extra in (self.pending_note, *notes, docs, skill_block, *about):
             if not extra: continue
             self.sess.add_recall(extra)
             providers.append_user_text(self.messages[-1], extra)
@@ -849,7 +857,7 @@ class Worker:
             """Called all over generate(), so a deadline is a cancel that costs
             nothing to add: the loop already checks this between chunks, between
             calls and inside its waits."""
-            return ipc.cancelled() or out_of_time()
+            return ipc.cancelled() or out_of_time() or self.goals.pausing
 
         # `None` until the loop object exists: everything from here to the first
         # chunk is inside the try, because beginning a run and then raising out of
@@ -867,7 +875,7 @@ class Worker:
                            cancelled=stop_now,
                            # A callable, not a list: generate() asks at the one point a
                            # user message is legal.
-                           steer=ipc.take_steer,
+                           steer=self.goals.steer, unfinished=self.goals.unfinished,
                            # Which mailbox the round seam drains. Not `ctx["session_dir"]`,
                            # which a subagent shares: a subagent is not the agent peers
                            # are talking to.
@@ -948,6 +956,8 @@ class Worker:
                     # The history may be a new and shorter one, so an error later in this
                     # round goes back to its end and not to a place in the old one.
                     if chunk.get("stage") == "done": round_mark = len(self.messages)
+                elif typ == "goal":
+                    yield "status", {"state": "goal", "goal": self.goals.fields(bool(chunk.get("checking")))}
                 elif typ == "retry":
                     # No "status" key, same as rate: a frontend must not be knocked off
                     # thinking or tooling by it.
@@ -1018,7 +1028,7 @@ class Worker:
                     # as the notice it was and not as something the person typed. A
                     # `local` one is for the screen: the model was never told it. What a
                     # person typed is theirs whoever's message started the turn.
-                    if not chunk.get("local") and (not peer_from or chunk.get("from_user")):
+                    if not chunk.get("local") and (not peer_from or chunk.get("from_user") or chunk.get("goal")):
                         self.sess.add_user(chunk.get("text", ""), chunk.get("images") or None,
                                            note=True, said=chunk.get("said"), show=chunk.get("show"))
                     # Only the runtime half goes to the frontend: it drew the user's
@@ -1031,6 +1041,7 @@ class Worker:
                 elif typ == "tool_output":
                     result = chunk.get("result", {})
                     name = chunk.get("name")
+                    self.goals.worked = True
                     # Taken before the record is added: this is the index the call is
                     # filed under, and what tool.detail is asked for.
                     idx = sum(1 for r in self.sess.history() if r.get("t") == "tool")

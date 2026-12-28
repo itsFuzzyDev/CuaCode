@@ -8,9 +8,8 @@ output:
 active: True
 require_permissions: False
 ---
-Opens an application by name (or path on macOS), waits up to 5s for
-its window to appear, then arranges the screen: your own
-window (the terminal running this agent) gets snapped to the left
-30%, and the newly opened app gets snapped to the right 70%.
-Use this instead of manually navigating a dock/taskbar/launcher when
-you already know the app's name.
+Opens an app by name, or by path on macOS, and waits up to 5 seconds for its window. It then puts your
+own window, the terminal this agent runs in, on the left 30% of the screen and the app on the right
+70%.
+
+If you know the app's name, use this instead of the dock, taskbar or launcher.

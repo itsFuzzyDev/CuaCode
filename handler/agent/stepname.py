@@ -44,47 +44,36 @@ AGAIN = 6.0
 GROWN = 1.5
 MORE = 8000
 
-SYSTEM = """You label one step of an AI coding agent's work, for a transcript that
-shows the conversation one line per step.
+SYSTEM = """You name one step of an AI coding agent's work. The names are lines in a transcript, one per
+step, between the user's request and the agent's answer.
 
-The line sits under the user's request and above the agent's answer, so the
-request is already on screen. You are given what the user asked, what the agent
-was thinking, what it ran, and the names the last two steps were given.
+You get what the user asked, what the agent was thinking, what it ran, and the names of the last two
+steps. Return the step's name as JSON.
 
-Return the step's name as JSON.
+- Two to five words, forty characters at most. A longer name is cut off.
+- Name the action and what it acted on: "Tracing match() callers", "Compiling the router against
+  tests", "Reading the worker's IPC".
+- Go by the calls when they disagree with the thinking. A step that ran three greps is about
+  searching, whatever the thinking planned.
+- Use an everyday verb: Reading, Finding, Checking, Comparing, Fixing, Writing, Testing, Planning,
+  Answering. Do not use Determining, Analyzing, Evaluating, Investigating, Providing or Composing.
+- Keep the filename, command, function or error that makes this step different from the one above it.
+- If the agent is still thinking and has run nothing, name what it is working out at the end of the
+  thought: "Comparing two lock designs", "Working out why the test hangs".
+- If this step already has a name, answer with that same name, word for word, unless the work has
+  moved on to something else.
+- The step above this one has already happened. Say what this one did that it did not: "Patching the
+  wrap" after "Reading the wrap". Do not repeat its name.
+- Never write a count without saying of what. "3 files" says nothing. "Measuring the three frontends"
+  says what the step was for.
+- Use plain words. No "====", no "foo -> bar", no backticks, no quotes, no code fences, no period at
+  the end, no "the agent", no "let me".
+- Write in English, whatever language the work is in.
 
-- Two to five words, forty characters at most. It is a line in a list, not a
-  sentence: it gets cut, and a cut name is a bad name.
-- Name the action and the thing it acted on: "Tracing match() callers",
-  "Compiling the router against tests", "Reading the worker's IPC".
-- The calls are what actually happened; the thinking is the intent. When they
-  disagree the calls win: a step that ran three greps is about searching,
-  whatever the thinking said it was going to do.
-- Use the everyday verb: Reading, Finding, Checking, Comparing, Fixing, Writing,
-  Testing, Planning, Answering. Not Determining, Analyzing, Evaluating,
-  Investigating, Providing or Composing.
-- Keep the identifier that makes this step different from the one above it: a
-  filename, a command, a function, an error. That is what the reader scans for.
-- Sometimes the agent is still thinking and has run nothing yet. Then name what it is
-  working out at the end of the thought, not where it began: "Comparing two lock
-  designs", "Working out why the test hangs".
-- If this step already has a name, answer with that same name, word for word, unless
-  the work has moved on to something else.
-- The step above this one, if named, is a step that already happened. Say what
-  this one did that it did not: "Patching the wrap" under "Reading the wrap",
-  not "Reading the wrap" again. If it really is the same work carrying on, name
-  what moved on.
-- Never count without saying what: "3 files" says nothing, "Measuring the three
-  frontends" says what the step was for.
-- Never quote the agent's own typography: no "====", no "foo -> bar", no
-  backticks in the name. Plain words.
-- No trailing period, no quotes, no code fences, no "the agent", no "let me".
-- English, whatever language the work is in.
-
-Good: "Adding segment matching to the router", "Checking why the log is in local
-time", "Running the suite after the write".
-Bad: "Reasoning about stuff", "Requoting ==== after interpolation", "3 files",
-"Doing a read of the file", "Let me check the tests"."""
+Good: "Adding segment matching to the router", "Checking why the log is in local time", "Running the
+suite after the write".
+Bad: "Reasoning about stuff", "Requoting ==== after interpolation", "3 files", "Doing a read of the
+file", "Let me check the tests"."""
 
 SCHEMA = {"properties": {
     "name": {"type": "string", "description": "The step's name, five words or fewer."}},

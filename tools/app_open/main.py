@@ -9,8 +9,8 @@ MAC = platform.system() == "Darwin"
 ON_A_MAC = """Opens an app and returns a first look at its window: a picture of it and a numbered list
 of what is in it, ready for `act`. An app that is already open is not opened twice.
 
-It opens behind the person's windows and stays there. Nothing is moved or resized, and what
-they are typing in keeps the keyboard. Pass `open` to have it open a file or a web address."""
+It opens behind the person's windows and stays there. Nothing moves, and the keyboard stays with what they
+are typing in. Pass `open` to open a file or a web address in it."""
 
 
 def describe(body: str) -> str: return ON_A_MAC if MAC else body

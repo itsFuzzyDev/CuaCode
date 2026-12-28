@@ -267,7 +267,8 @@ fn own(tool: &str) -> Option<[&'static str; 4]> {
         "todo list" => ["Checking the plan", "checked the plan", "check the plan", "checked the plan # times"],
         "todo clear" => ["Clearing the plan", "cleared the plan", "clear the plan", "cleared the plan # times"],
         "todo add" | "todo start" | "todo done" | "todo drop" | "todo note" => ["Updating the plan", "updated the plan", "update the plan", "updated the plan # times"],
-        "background list" | "background output" => ["Checking what runs in the background", "checked what runs in the background", "check what runs in the background", "checked what runs in the background # times"],
+        "background list" => ["Checking background jobs", "checked background jobs", "check background jobs", "checked background jobs # times"],
+        "background output" => ["Checking output of backgrounded task", "checked output of backgrounded task", "check output of backgrounded task", "checked output of backgrounded task # times"],
         "background wait" => ["Waiting for a background job", "waited for a background job", "wait for a background job", "waited for background jobs # times"],
         "background kill" => ["Stopping a background job", "stopped a background job", "stop a background job", "stopped # background jobs"],
         "mcp list" => ["Checking the MCP servers", "checked the MCP servers", "check the MCP servers", "checked the MCP servers # times"],
@@ -790,7 +791,22 @@ pub fn compacted(did: &Compacted) -> String {
     out.join(", ")
 }
 
-/// What there is to read about it: the note the model goes on from, and what went wrong.
+/// Each path cut to its file name, with as many folders before it as it takes to tell it from the others.
+pub fn short_paths(paths: &[String]) -> Vec<String> {
+    let end = |path: &str, parts: usize| {
+        let all: Vec<&str> = path.split('/').collect();
+        all[all.len().saturating_sub(parts)..].join("/")
+    };
+    let short = |path: &String| {
+        let most = path.split('/').count();
+        let alone = |parts: &usize| paths.iter().filter(|p| *p != path).all(|p| end(p, *parts) != end(path, *parts));
+        end(path, (1..most).find(alone).unwrap_or(most))
+    };
+    paths.iter().map(short).collect()
+}
+
+/// The page about a compaction: what went wrong, the note the model continues from, and the files and
+/// skills it still knows.
 pub fn compacted_page(did: &Compacted) -> String {
     let mut out = Vec::new();
     if did.stale {
@@ -805,6 +821,18 @@ pub fn compacted_page(did: &Compacted) -> String {
     } else {
         out.push(did.note.trim().to_string());
     }
+    let mut list = |head: &str, mut rows: Vec<String>, more: usize| {
+        if more > 0 {
+            rows.push(format!("and {more} more"));
+        }
+        if !rows.is_empty() {
+            out.push(format!("## {head}\n{}", rows.iter().map(|row| format!("- {row}")).collect::<Vec<_>>().join("\n")));
+        }
+    };
+    let code = |paths: &[String]| paths.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>();
+    list("Files changed", code(&did.changed), did.changed_more);
+    list("Files read", code(&did.read), 0);
+    list("Skills", did.skills.iter().map(|s| if s.whole { s.name.clone() } else { format!("{}, which it has to read again", s.name) }).collect(), 0);
     out.join("\n\n")
 }
 
@@ -1137,7 +1165,17 @@ mod tests {
         let mut c = Chat::new();
         c.did("file", json!({"action": "mkdir", "path": "/p/x"}), json!({"result": {"created": "/p/x"}}));
         c.did("background", json!({"action": "output"}), json!({"result": {"job": "bg_1", "state": "running"}}));
-        assert_eq!(c.lines(), [["Made the folder x", "Checked what runs in the background"]]);
+        assert_eq!(c.lines(), [["Made the folder x", "Checked output of backgrounded task"]]);
+        // Asking for the list is a different thing, and says what it checked.
+        let mut c = Chat::new();
+        c.did("background", json!({"action": "list"}), json!({"result": {"jobs": []}}));
+        assert_eq!(c.lines(), [["Checked background jobs"]]);
+        // Asking twice is counted as the same check.
+        let mut c = Chat::new();
+        for _ in 0..2 {
+            c.did("background", json!({"action": "output"}), json!({"result": {"job": "bg_1", "state": "running"}}));
+        }
+        assert_eq!(c.lines(), [["Checked output of backgrounded task 2 times"]]);
     }
 
     #[test]

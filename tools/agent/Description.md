@@ -8,20 +8,14 @@ active: True
 require_permissions: False
 backgroundable: True
 ---
-Hands a job to a subagent and returns only what it found.
+Gives a job to a subagent and returns only its result.
 
-The subagent starts cold. It sees your prompt and nothing else - not this
-conversation, not what you already tried, not what the user said. Whatever it
-needs has to be in the prompt. Its own context is thrown away when it
-finishes, so a search that reads twenty pages costs you the summary, not the
-twenty pages.
+The subagent sees your prompt and nothing else: not this conversation, not what you tried, not what
+the user said. It cannot ask you or the user anything, so an unclear prompt gives you a wrong answer.
+Put everything it needs in the prompt, and say what a finished answer looks like.
 
-Use it when the work is bounded and the answer is small: read this, find that,
-check whether X is true across these files. Do not use it for anything
-interactive, anything you need to watch, or a step you could do in one call
-yourself - a subagent is a whole extra model run, so it pays off when it saves
-more context than it costs.
+What it reads stays in its own context. If it reads twenty pages, you get only the summary.
 
-It cannot ask you anything and it cannot ask the user anything. An
-underspecified prompt comes back as a confident wrong answer, not a question.
-Say what "done" means.
+Use it for a job with clear limits and a short answer, such as finding one thing or checking whether
+something is true across a set of files. Do not use it for anything you have to watch, or for
+something you can do in one call. A subagent is a whole extra model run.

@@ -78,13 +78,11 @@ def user_block() -> str:
         cut = ""
         if len(text) > MAX_USER:
             text, cut = text[:MAX_USER].rstrip(), (
-                f"\n\n[truncated at {MAX_USER} characters. The rest of the file was not sent -- "
-                f"move the detail into a skill or a memory and keep this file to instructions.]")
+                f"\n\n[Cut off at {MAX_USER} characters. The rest of the file was not sent. "
+                f"Move details into a skill or a memory, and keep only instructions in this file.]")
         block = (f"<user_instructions source=\"{p}\">\n"
-                 "Written by the user, for you, and in force in every conversation. Where it\n"
-                 "disagrees with your default habits, it wins. Where it disagrees with what the\n"
-                 "user is asking for right now, the request wins -- these are standing orders,\n"
-                 "not a veto on the person giving them.\n\n"
+                 "The user wrote this for you, and it holds in every conversation. It wins over your\n"
+                 "defaults. What the user is asking for right now wins over it.\n\n"
                  f"{text}{cut}\n"
                  "</user_instructions>")
     _cache.update(key=key, text=block)
@@ -184,18 +182,16 @@ def docs_block(text: str, sid: str = "", path: str = "", first: bool = False) ->
 
     state["count"] += 1
     state["turn"] = turn
-    lines = [f"- {d['name']} ({_size(d['size'])})" + (" - large, grep it rather than reading it whole"
+    lines = [f"- {d['name']} ({_size(d['size'])})" + (", large, so search it with grep"
                                                       if d["size"] > HUGE else "")
              for d in unread]
     again = "still not read" if state["count"] > 1 else "not read yet"
     return (f"{len(unread)} project doc{'' if len(unread) == 1 else 's'} {again}\n\n"
             "<project_docs>\n"
-            "Documentation you have not opened, in the directory this conversation is\n"
-            f"happening in ({os.path.abspath(path)}). From the runtime, not the user, and\n"
-            "nothing here has been read for you.\n"
+            "CuaCode found this documentation in the working directory\n"
+            f"({os.path.abspath(path)}). You have not read it yet.\n"
             + "\n".join(lines) + "\n"
-            "Read the ones that bear on what was asked with the file tool - instructions for\n"
-            "agents (AGENTS.md, CLAUDE.md, .cursorrules) before anything else, since they may\n"
-            "change how you are supposed to work here. Ignore the rest silently: do not list\n"
-            "them back, do not explain that you skipped them.\n"
+            "Read the ones that matter to the request with the file tool. Start with AGENTS.md,\n"
+            "CLAUDE.md and .cursorrules, because they say how to work here. Do not mention the ones\n"
+            "you skip.\n"
             "</project_docs>")

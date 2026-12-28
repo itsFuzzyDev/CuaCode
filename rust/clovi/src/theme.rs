@@ -122,6 +122,10 @@ pub fn file(ground: Color) -> Style {
 pub fn skill(ground: Color) -> Style {
     boxed(work(Kind::Read), ground)
 }
+/// `/goal`, the one command that is about what the model does.
+pub fn goal(ground: Color) -> Style {
+    boxed(work(Kind::Think), ground)
+}
 fn boxed(colour: Color, ground: Color) -> Style {
     Style::new().fg(colour).bg(mix(ground, colour, 0.16))
 }

@@ -9,27 +9,19 @@ active: True
 require_permissions: True
 backgroundable: False
 ---
-Reaches the MCP (Model Context Protocol) servers registered on this machine.
-An MCP server is a separate program that exposes its own tools - the Spotify
-app, a database, a company's internal API - and this tool is how you call them.
+Calls tools on the MCP servers registered on this machine. An MCP server is a separate program with
+its own tools, such as the Spotify app, a database or a company's API.
 
-Work in two steps. `load` starts one server and returns the tools it offers
-with their argument schemas; `call` then runs one of those tools. Load a server
-before calling it: the schemas are not in your context until you ask, which is
-why a list of servers costs a line each instead of a document each. A server
-stays running once loaded, so load it once per conversation, not once per call.
+First `load` a server to get its tools and their argument schemas. Then `call` one of those tools. A
+loaded server keeps running, so load it once per conversation.
 
-- `list` - every registered server, whether it is loaded, and the file they are
-  registered in.
-- `load` - start `server` and return its tools, their descriptions and their
-  input schemas.
-- `call` - run `tool` on `server` with `arguments` matching the schema `load`
-  reported. Pass the arguments exactly as named there.
-- `stop` - shut a server down. Rarely needed; they close when the app exits.
+- `list` shows every registered server, whether it is loaded, and the file it is registered in.
+- `load` starts `server` and returns its tools, with descriptions and input schemas.
+- `call` runs `tool` on `server`. Name the `arguments` exactly as the schema does.
+- `stop` shuts a server down. They also stop when the app exits.
 
-A tool that fails comes back as an error carrying the server's own explanation
-- "Spotify is not running" is something to act on, not a bug to retry blindly.
+When a tool fails, the error is the server's own explanation, such as "Spotify is not running". Act on
+it before you try again.
 
-MCP servers are local processes that run with the user's privileges, and they
-are registered by hand in ~/.cuacode/mcp/servers.json. Nothing ships enabled.
-Do not invent a server name; only the ones `list` reports exist.
+The user registers servers in ~/.cuacode/mcp/servers.json, and they run with the user's privileges. Use
+only the names that `list` returns.

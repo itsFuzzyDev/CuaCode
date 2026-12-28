@@ -68,6 +68,15 @@ class Session:
         # leaves no directory.
         if self._records: store.write_json(self.dir / "meta.json", self.meta)
 
+    @property
+    def goal(self) -> dict:
+        """The /goal of this conversation, empty when there is none. `handler/goals.py` has its fields."""
+        return self.meta.get("goal") or {}
+
+    def set_goal(self, goal: dict = None):
+        self.meta["goal"] = goal or {}
+        if self._records: store.write_json(self.dir / "meta.json", self.meta)
+
     def runs_on(self, provider: str, model: str, level: str):
         """What the next round is sent to. Records are canonical, so messages() rebuilds the
         whole history in that provider's dialect, images and all.
@@ -143,6 +152,10 @@ class Session:
         """How a turn ended, and by its `ts` when. For the screen that reopens this
         conversation: nothing here is ever sent to a model."""
         self._pending.append({"t": "end", "ts": store.now_iso(), "how": how})
+
+    def add_goal(self, text: str, tone: str):
+        """How a goal ended, for a screen that opens this conversation again. No model gets it."""
+        self._pending.append({"t": "goal", "ts": store.now_iso(), "text": text, "tone": tone})
 
     def add_recall(self, text: str):
         """A pointer block the runtime put in front of the model.

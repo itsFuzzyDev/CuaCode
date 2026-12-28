@@ -92,6 +92,8 @@ pub enum Hit {
     Reply,
     /// The warning that the provider has let go of the chat. A press writes `/compact`.
     Cache,
+    /// The goal over the chat. A press pauses or resumes it, and a drag moves it.
+    Goal,
     /// The window being watched, or what the pill says about it.
     Watch,
     /// The newest message that has not been read, which comes back to be changed.
@@ -130,6 +132,14 @@ pub struct After {
 const COMPACT: &str = "/compact";
 /// How long without a key or the pointer counts as having been away.
 const AWAY: Duration = Duration::from_secs(60);
+
+/// The goal while it is held with the mouse.
+#[derive(Clone, Copy)]
+pub struct GoalDrag {
+    /// The column of the goal that is under the pointer.
+    pub column: u16,
+    pub moved: bool,
+}
 
 pub struct App {
     pub sess: Option<Session>,
@@ -184,8 +194,8 @@ pub struct App {
     /// What the screen last said about the cache, and since when a light goes over that.
     cached: Option<Cache>,
     lit: Option<Instant>,
-    /// How often the message names computer use, and when it last became more.
-    pub named: (usize, Option<Instant>),
+    /// When the message first named computer use, while it does.
+    pub named: Option<Instant>,
     /// When somebody last did anything here, the pointer too.
     here: Instant,
     /// The message that `/compact` was put in place of, until that is gone.
@@ -204,6 +214,10 @@ pub struct App {
     /// What the pointer is on.
     pub over: Option<Hit>,
     pressed: Option<Position>,
+    /// Every place the top left corner of the goal can have.
+    pub goal_room: Rect,
+    /// The goal while the button is down on it.
+    pub goal_drag: Option<GoalDrag>,
     pub select: Option<Select>,
     /// The words of a selection that stays, for a key to copy, where letting go does not.
     pub held: Option<String>,
@@ -336,7 +350,7 @@ impl App {
             boxed: false,
             cached: None,
             lit: None,
-            named: (0, None),
+            named: None,
             here: now,
             aside: None,
             pictures: Pictures::default(),
@@ -348,6 +362,8 @@ impl App {
             copied: None,
             over: None,
             pressed: None,
+            goal_room: Rect::default(),
+            goal_drag: None,
             select: None,
             held: None,
             quit_asked: None,
@@ -575,11 +591,11 @@ impl App {
     pub fn relist(&mut self) {
         let items = match self.menu.as_ref().map(|m| m.kind) {
             Some(Kind::Config) => self.settings(),
-            Some(Kind::Setup) => menu::setup(self.snap()),
+            Some(Kind::Setup) => menu::setup(self.snap(), &self.helpers),
             Some(Kind::Helpers) => menu::helpers(&self.helpers),
             Some(Kind::Compaction) => menu::compaction(&self.compaction),
             Some(Kind::Computer) => menu::computer(&self.apps, self.recent.preview, self.pointing()),
-            Some(Kind::Voice) => menu::dictation(self.voice_said(), &self.recent.dictation),
+            Some(Kind::Voice) => menu::dictation(self.voice_said(), &self.recent.dictation, self.voice.as_ref()),
             Some(Kind::Apps) => menu::apps(&self.apps),
             Some(Kind::Clock) => self.recent.ways(),
             Some(Kind::Notify) => menu::notify(&self.recent.notify, self.test_in()),
@@ -1003,7 +1019,7 @@ impl App {
         let drew = !heard.is_empty();
         for one in heard {
             if one == Heard::Ready {
-                self.voice.iter().for_each(|v| v.set(self.recent.dictation));
+                self.voice.iter().for_each(|v| v.set(self.recent.dictation.clone()));
             }
             match one {
                 // Kept only once it has worked, or every start would say why it does not.
@@ -1025,7 +1041,7 @@ impl App {
                     let open = self.prompt.as_ref().map(|ask| ask.id.clone());
                     self.voice.iter_mut().for_each(|v| v.about.clone_from(&open));
                 }
-                Heard::Ready | Heard::Words(_) | Heard::Dropped | Heard::Pointed(_) => {}
+                Heard::Ready | Heard::Words(_) | Heard::Dropped | Heard::Pointed(_) | Heard::Mics(..) => {}
             }
         }
         if drew && self.menu.as_ref().is_some_and(|m| matches!(m.kind, Kind::Voice | Kind::Config)) {
@@ -1095,7 +1111,7 @@ impl App {
             || self.calling().is_some()
             || self.warning().is_some()
             // A screen nobody is at stays still.
-            || self.named.1.is_some() && self.here.elapsed() < AWAY
+            || self.named.is_some() && self.here.elapsed() < AWAY
     }
 
     /// Whether there is a skill called this, as far as the worker has said. It is asked once
@@ -1104,16 +1120,10 @@ impl App {
         self.skills.iter().flatten().any(|item| item.value == name)
     }
 
-    /// How long ago the words "computer use" were written, for as long as they are in the message.
+    /// How long ago words that name computer use were written, for as long as they are in the message.
     pub fn naming(&mut self) -> Option<Duration> {
-        let names = self.draft.names();
-        if names > self.named.0 {
-            self.named.1 = Some(Instant::now());
-        } else if names == 0 {
-            self.named.1 = None;
-        }
-        self.named.0 = names;
-        self.named.1.map(|at| at.elapsed())
+        self.named = self.draft.names().then(|| self.named.unwrap_or_else(Instant::now));
+        self.named.map(|at| at.elapsed())
     }
 
     /// How long the light over the warning about the cache has been going, while it is. It
@@ -1289,11 +1299,11 @@ impl App {
         let snap = self.snap();
         let here = match kind {
             Kind::Config => Some(self.settings()),
-            Kind::Setup => Some(menu::setup(snap)),
+            Kind::Setup => Some(menu::setup(snap, &self.helpers)),
             Kind::Helpers => Some(menu::helpers(&self.helpers)),
             Kind::Compaction => Some(menu::compaction(&self.compaction)),
             Kind::Computer => Some(menu::computer(&self.apps, self.recent.preview, self.pointing())),
-            Kind::Voice => Some(menu::dictation(self.voice_said(), &self.recent.dictation)),
+            Kind::Voice => Some(menu::dictation(self.voice_said(), &self.recent.dictation, self.voice.as_ref())),
             Kind::Apps => Some(menu::apps(&self.apps)),
             Kind::Clock => Some(self.recent.ways()),
             Kind::Notify => Some(menu::notify(&self.recent.notify, self.test_in())),
@@ -1306,7 +1316,11 @@ impl App {
             menu.fill(items, &self.recent);
         }
         self.menu = Some(menu);
-        self.back = matches!(kind, Kind::Helpers | Kind::Setup | Kind::Computer | Kind::Compaction).then_some(Kind::Config);
+        self.back = match kind {
+            Kind::Helpers => Some(Kind::Setup),
+            Kind::Setup | Kind::Computer | Kind::Compaction => Some(Kind::Config),
+            _ => None,
+        };
         self.ask_rows();
         if kind == Kind::Config {
             self.act("helper.list", json!({}));
@@ -1335,7 +1349,7 @@ impl App {
             _ => String::new(),
         };
         let does = if matches!(self.update, Some(Step::Offered(_))) { "update" } else { "doctor" };
-        menu::config(self.snap(), &self.place_name(), &self.helpers, &self.compaction, &self.apps, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy, voice: self.has_voice().then(|| self.voice_said()) })
+        menu::config(self.snap(), &self.place_name(), &self.compaction, &self.apps, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy, voice: self.has_voice().then(|| self.voice_said()) })
     }
 
     /// Choose who does one of the side jobs: a provider, then one of its models.
@@ -1418,7 +1432,7 @@ impl App {
             // The provider being chosen from, or with no name the one in use.
             Kind::Models => ("model.list", if menu.provider.is_empty() { json!({}) } else { json!({ "name": menu.provider }) }),
             Kind::Sessions => ("session.list", json!({})),
-            Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
+            Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
         };
         self.act(action, fields);
     }
@@ -1469,6 +1483,9 @@ impl App {
     /// Open, filter or close the list for the word being typed.
     fn follow_word(&mut self) {
         let (from, word) = self.draft.word();
+        if let Some(typed) = self.after_goal() {
+            return self.offer_goals(from, &typed);
+        }
         let mut chars = word.chars();
         let kind = chars.next().and_then(Kind::of);
         let typed = chars.as_str();
@@ -1496,6 +1513,29 @@ impl App {
         if let Some(menu) = &mut self.menu {
             menu.filter(typed, &self.recent);
         }
+    }
+
+    /// Show what can follow `/goal` in place of the word at `from`, which has `typed` so far. With
+    /// nothing that fits, the word is the goal itself and there is no list.
+    fn offer_goals(&mut self, from: usize, typed: &str) {
+        let rows = menu::goals(&self.snap().goal, self.running(), typed);
+        let keep = self.menu.as_ref().is_some_and(|m| m.anchor.is_none() || (m.kind == Kind::Goal && m.items == rows));
+        if keep || self.dismissed == Some(from) {
+            return;
+        }
+        self.menu = None;
+        if !rows.is_empty() {
+            let mut menu = Menu::new(Kind::Goal, Some(from));
+            menu.fill(rows, &self.recent);
+            self.menu = Some(menu);
+        }
+    }
+
+    /// The first word after `/goal `, while the caret is at its end.
+    fn after_goal(&self) -> Option<String> {
+        let said = self.draft.plain().filter(|said| said.chars().count() == self.draft.caret())?;
+        let typed = said.strip_prefix("/goal ")?.trim_start_matches(' ');
+        (!typed.contains(char::is_whitespace)).then(|| typed.to_string())
     }
 
     /// Take the row the list is on. `run` is enter, and without it, which is tab, a command
@@ -1569,10 +1609,15 @@ impl App {
                 }
                 return self.relist();
             }
-            if let Err(why) = self.recent.dictate(&value) {
+            // Only the helper knows which there are.
+            let mics = self.voice.as_ref().map(|v| v.mics.clone()).unwrap_or_default();
+            if value == voice::MIC && mics.is_empty() {
+                return self.flash("Turn dictation on to choose a microphone");
+            }
+            if let Err(why) = self.recent.dictate(&value, &mics) {
                 self.say(format!("This is not kept for the next time: {why}."));
             }
-            self.voice.iter().for_each(|v| v.set(self.recent.dictation));
+            self.voice.iter().for_each(|v| v.set(self.recent.dictation.clone()));
             return self.relist();
         }
         if kind == Kind::Computer && value != "apps" {
@@ -1625,6 +1670,8 @@ impl App {
             return;
         }
         let from = anchor.unwrap_or(0);
+        // `/goal` is written out and not run, because its own list comes next.
+        let run = run && !(kind == Kind::Commands && value == "goal");
         match kind {
             // Only when it is all there is: with a message under it, enter would take a
             // whole message for a command.
@@ -1632,7 +1679,17 @@ impl App {
                 self.draft.set("");
                 self.command(&value, "");
             }
-            Kind::Commands => self.draft.finish_word(from, Fill::Text(format!("/{value} "))),
+            Kind::Commands => {
+                self.draft.finish_word(from, Fill::Text(format!("/{value} ")));
+                if value == "goal" {
+                    self.follow_word();
+                }
+            }
+            Kind::Goal if run && !self.snap().goal.text.is_empty() => {
+                self.draft.set("");
+                self.send_text(&format!("/goal {value}"));
+            }
+            Kind::Goal => self.draft.finish_word(from, Fill::Text(value)),
             Kind::Skills => self.draft.finish_word(from, Fill::Text(format!("${value} "))),
             Kind::Files => {
                 let folder = self.folder();
@@ -1652,13 +1709,15 @@ impl App {
                 self.back = Some(Kind::Computer);
             }
             Kind::Setup => {
-                self.command(&value, "");
+                match value.as_str() {
+                    "helpers" => self.pick(Kind::Helpers),
+                    _ => self.command(&value, ""),
+                }
                 self.back = self.menu.as_ref().map(|_| Kind::Setup);
             }
             Kind::Config => {
                 match value.as_str() {
                     "setup" => self.pick(Kind::Setup),
-                    "helpers" => self.pick(Kind::Helpers),
                     "compaction" => self.pick(Kind::Compaction),
                     "computer" => self.pick(Kind::Computer),
                     "dictation" => self.pick(Kind::Voice),
@@ -2147,6 +2206,8 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.since_key = Instant::now();
                 self.pressed = Some(at);
+                let top = self.hits.iter().rev().find(|(rect, _)| rect.contains(at));
+                self.goal_drag = top.filter(|(_, hit)| *hit == Hit::Goal).map(|(rect, _)| GoalDrag { column: at.x - rect.x, moved: false });
                 if self.held.is_some() && self.hit(at) != Some(Hit::Reply) {
                     (self.select, self.held) = (None, None);
                 }
@@ -2154,6 +2215,12 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) => self.drag(at),
             MouseEventKind::Up(MouseButton::Left) => {
                 let pressed = self.pressed.take();
+                if self.goal_drag.take().is_some_and(|drag| drag.moved) {
+                    if let Err(e) = self.recent.put_goal() {
+                        self.say(format!("Where the goal is could not be saved. The error was: {e}"));
+                    }
+                    return;
+                }
                 // Words are only still marked here when the press was on what answers them.
                 if self.held.is_some() {
                     if self.hit(at) == Some(Hit::Reply) {
@@ -2227,6 +2294,14 @@ impl App {
     /// what is under the pointer does not move out from under it.
     fn drag(&mut self, at: Position) {
         let Some(from) = self.pressed else { return };
+        if let Some(drag) = &mut self.goal_drag {
+            drag.moved |= from != at;
+            if drag.moved {
+                let corner = Position::new(at.x.saturating_sub(drag.column), at.y);
+                self.recent.goal = crate::draw::share_of(self.goal_room, corner);
+            }
+            return;
+        }
         if self.held.is_some() || self.opened.is_some() || !self.area.contains(from) || (self.select.is_none() && from == at) {
             return;
         }
@@ -2338,6 +2413,13 @@ impl App {
                 self.go_ask(ask);
             }
             Hit::Newest => self.follow(),
+            Hit::Goal => {
+                // The worker reads it between two steps, so an earlier press can still be waiting.
+                if !steps::waiting(&self.log).iter().any(|(said, _)| said.starts_with("/goal")) {
+                    let pause = self.running() && self.snap().goal.paused == 0;
+                    self.send_text(if pause { "/goal pause" } else { "/goal resume" });
+                }
+            }
             Hit::Cache => {
                 // What was being written waits, or it would be taken for a part of the command.
                 if !self.draft.is_empty() && self.draft.plain().as_deref() != Some(COMPACT) {

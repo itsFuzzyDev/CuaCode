@@ -1,26 +1,23 @@
 ---
 name: adding-mcp-servers
-description: Register or write an MCP server so CuaCode can reach tools this codebase does not implement - a desktop app, a database, a third-party server. Use when the user wants to add an MCP, asks why an MCP is not showing up, or asks what MCP servers they have.
+description: Register or write an MCP server, so that CuaCode can use a desktop app, a database or another program it has no tool for. Use when the user wants to add an MCP, asks why an MCP is not showing up, or asks what MCP servers they have.
 ---
 An MCP server is a separate program exposing tools over the Model Context
-Protocol. CuaCode is the client: it starts the server, asks what it offers, and
-calls it. That is how you reach something this codebase has no tool for.
+Protocol. CuaCode starts the server, asks what tools it has, and calls them.
 
-Two different jobs live here. **Registering** an existing server is a few lines
-of JSON and needs no code. **Writing** one is only for a capability no server
-provides yet. Most requests are the first; read that half and stop.
+Most requests need only the first part of this page, registering a server that
+already exists. That is a few lines of JSON. Write a server only when none exists
+for the job.
 
-Reach for a tool in `tools/` instead when the capability belongs to CuaCode
-itself and every user should have it. Reach for MCP when it is somebody else's
-program, or one person's machine.
+If every CuaCode user should have the feature, write a tool in `tools/` instead.
 
 ## Registering
 
-One file, and the user's copy is the one that matters:
+Register servers in the user's file:
 
 ```
-integrations/mcp/servers.json    ships with the app - empty, and stays empty
-~/.cuacode/mcp/servers.json      theirs; wins on a name collision
+integrations/mcp/servers.json    comes with the app and stays empty
+~/.cuacode/mcp/servers.json      the user's, which wins if both have a name
 ```
 
 ```json
@@ -38,22 +35,20 @@ integrations/mcp/servers.json    ships with the app - empty, and stays empty
 
 | field | |
 |---|---|
-| `command` | The program. `python3`/`python` become the interpreter already running CuaCode, which certainly exists - a bare `python3` on a Mac with several installs is a coin toss. |
-| `args` | Argument list. `~` is expanded. Use **absolute paths**; the server's working directory is not the repo. |
-| `env` | Extra environment variables, merged over inherited ones. Where an API key goes. |
+| `command` | The program. `python3` and `python` mean the interpreter that runs CuaCode. |
+| `args` | Argument list. `~` is expanded. Use absolute paths, because the server does not run in the repo. |
+| `env` | Extra environment variables. Put API keys here. |
 | `cwd` | Working directory for the server process. |
-| `description` | One line, written for the model. The only thing about this server in context by default, so it decides whether the server is ever loaded. |
+| `description` | One line for the model. It decides from this line whether to load the server. |
 | `platform` | `darwin`/`linux`/`windows`. The server is not offered anywhere else. |
 | `enabled` | `false` hides it without deleting the entry. |
 
-The file is re-read every turn. A server registered mid-conversation works in
-the next one - never tell the user to restart.
+The file is read again every turn, so a new server works from the next turn. The user
+does not have to restart.
 
-**Do not add servers to the repo's `servers.json`.** It ships empty on purpose:
-an MCP server is a local process with the user's privileges, and most are
-OS-bound or personal. Something belongs there only if it works everywhere and
-belongs to everyone. Everything else is a `~/.cuacode` registration with a
-`platform` gate.
+Do not add servers to the repo's `servers.json`. A server runs with the user's
+privileges, and most are personal or work on one OS only. Register them in
+`~/.cuacode`, with `platform` when they need one OS.
 
 ### Then check it
 
@@ -67,17 +62,16 @@ print(dispatch(reg, 'mcp', {'action': 'load', 'server': '<name>'}))"
 Or just call the `mcp` tool: `list` shows what is registered and whether it is
 up, `load` starts one and returns its tools.
 
-When it fails, the error carries the server's own stderr - that is where the
-reason is. Usual causes: a relative path in `args`, a missing dependency in the
-interpreter that actually launched, or the server printing something to stdout.
+When it fails, the error includes the server's stderr. Common causes are a relative
+path in `args`, a package missing from the interpreter that ran it, and a server that
+prints something else to stdout.
 
 ## Writing one
 
-`integrations/mcp/servers/spotify/server.py` is the worked example: stdlib only,
-stdio, about a hundred lines. Copy its shape.
+`integrations/mcp/servers/spotify/server.py` is a complete example that uses only the
+standard library. Copy its structure.
 
-Three methods are the whole required surface. Messages are one JSON object per
-line, in both directions.
+A server needs three methods. Every message is one JSON object on one line.
 
 ```python
 import json, sys
@@ -112,30 +106,22 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "no such method"}})
 ```
 
-Four rules worth more than the rest:
+- Print only protocol messages to stdout. Any other `print` breaks the client. Write
+  diagnostics to stderr, which CuaCode quotes when a server dies.
+- When a tool fails, return a result with `isError: true` and the reason in words,
+  such as "Spotify is not running". Use JSON-RPC errors only for unknown methods and
+  malformed requests.
+- Return JSON in the text block. CuaCode parses it, and the model gets an object.
+- Catch exceptions around the dispatch, so that one bad request does not stop the
+  server.
 
-- **stdout carries protocol and nothing else.** One stray `print` is a parse
-  error at the client. Diagnostics go to stderr, which CuaCode keeps and quotes
-  when a server dies - so that is where they are useful anyway.
-- **A tool's own failure is a result, not a JSON-RPC error.** Return
-  `isError: true` with the reason in words. "Spotify is not running" is
-  something the model can act on; a protocol error is something it can only
-  retry. Reserve JSON-RPC errors for unknown methods and malformed requests.
-- **Return JSON as the text block.** CuaCode parses it, so the model gets an
-  object rather than a string containing one.
-- **One bad request must not kill the server.** Catch around the dispatch; the
-  client sees a dead pipe instead of a reason otherwise.
-
-Add a `--selftest` branch that calls a couple of tools directly and prints the
-result. It is how the user checks the server without a client in the way, and
-how you check it without a round trip.
+Add a `--selftest` option that calls a few tools and prints the results, so that you
+and the user can check the server without a client.
 
 ## What the agent sees
 
-Only server names and their one-line descriptions, until `load` is called on
-one. That is deliberate - the same bargain skills make. So the `description` in
-the config, and each tool's own `description`, are doing real work: they are
-the entire basis for deciding whether the server gets loaded at all.
+The agent sees only server names and descriptions until it calls `load`. Write the
+`description` in the config so that it says when the server is useful.
 
-`integrations/mcp/README.md` has the rest: the client, the pool, the protocol,
-and the Spotify server's two limits.
+`integrations/mcp/README.md` describes the client, the protocol and the Spotify server's
+two limits.

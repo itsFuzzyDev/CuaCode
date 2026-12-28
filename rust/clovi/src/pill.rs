@@ -74,6 +74,9 @@ pub fn doing(log: &Transcript, snap: Option<&Snapshot>, retry: Option<&str>) -> 
     if let Some(words) = snap.and_then(Snapshot::compacting_words) {
         return words;
     }
+    if snap.is_some_and(|snap| snap.goal.checking) {
+        return "Checking the goal".into();
+    }
     if let Some(retry) = retry {
         return retry.into();
     }

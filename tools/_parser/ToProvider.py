@@ -4,11 +4,9 @@ from tools._parser.FromProvider import ToolCall
 
 BACKGROUND_PROP = {
     "type": "boolean",
-    "description": ("Start the call and return a job id immediately instead of waiting for it. "
-                    "The result does not come back from this call at all -- collect it later with "
-                    "the background tool. Only worth it when the call is slow and you have "
-                    "something else to do meanwhile; a job whose result you need in order to take "
-                    "the next step should just be waited for."),
+    "description": ("Start the call and return a job id at once. Read the result later with the "
+                    "background tool. Use it for a slow call when you have other work to do. If your "
+                    "next step needs the result, leave this out and wait."),
 }
 
 def _base(t: Tool) -> dict:
