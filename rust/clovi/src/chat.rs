@@ -435,6 +435,8 @@ impl Chat {
         // The dot that is in the message box while somebody talks.
         let sign = if *voice { ("\u{25cf}", theme::blue()) } else { (">", theme::gray()) };
         let mark = |first| if first { Some(sign) } else { None };
+        // Only the first words that name computer use have it.
+        let mut icon = icons::pointer();
         for line in text.split('\n') {
             let first = mark(self.lines.len() == start);
             // What it is a reply to has a bar beside it, as a quote in an answer does.
@@ -442,7 +444,7 @@ impl Chat {
                 self.flow(row, self.margin, first, &[("│ ".to_string(), fg(theme::faint()))], &[(quoted.to_string(), fg(theme::soft()))], inner);
                 continue;
             }
-            self.wrapped(row, self.margin, first, &chips(line, look), inner);
+            self.wrapped(row, self.margin, first, &chips(line, look, &mut icon), inner);
         }
         // A picture is named in the text where it was sent from here. Reopened, or sent
         // from another frontend, its name is all there is.
@@ -1043,14 +1045,14 @@ fn hanging(runs: &[Run]) -> (Vec<Run>, Vec<Run>) {
 }
 
 /// A line you wrote, with what was a chip in the colour it had.
-/// "Computer use" has its icon and its colour, as it had while it was written.
-fn chips(line: &str, look: &Look) -> Vec<Run> {
+/// Computer use has its colour, and `icon` the first time, as it had while it was written.
+fn chips(line: &str, look: &Look, icon: &mut Option<Run>) -> Vec<Run> {
     let plain = fg(theme::bright());
-    chipped(line, look, plain).into_iter().flat_map(|(text, style)| if style == plain { naming(&text, look, plain) } else { vec![(text, style)] }).collect()
+    chipped(line, look, plain).into_iter().flat_map(|(text, style)| if style == plain { naming(&text, look, plain, icon) } else { vec![(text, style)] }).collect()
 }
 
-/// Words with "computer use" in them, wherever it is said, and the skills asked for.
-fn naming(text: &str, look: &Look, plain: Style) -> Vec<Run> {
+/// Words with computer use named in them, wherever that is, and the skills asked for.
+fn naming(text: &str, look: &Look, plain: Style, icon: &mut Option<Run>) -> Vec<Run> {
     let said: Vec<char> = text.chars().collect();
     let skills = skills(&said, |name| look.skills.iter().any(|item| item.value == name));
     let mut found: Vec<_> = named(&said).into_iter().map(|at| (at, false)).chain(skills.into_iter().map(|at| (at, true))).collect();
@@ -1058,7 +1060,9 @@ fn naming(text: &str, look: &Look, plain: Style) -> Vec<Run> {
     let (mut out, mut at) = (Vec::new(), 0);
     for ((from, to), skill) in found {
         out.push((said[at..from].iter().collect(), plain));
-        out.extend(icons::pointer().filter(|_| !skill));
+        if !skill {
+            out.extend(icon.take());
+        }
         out.push((said[from..to].iter().collect(), if skill { theme::skill(theme::raised()) } else { fg(theme::computer()) }));
         at = to;
     }

@@ -401,7 +401,8 @@ impl Draft {
     // ---- drawing
 
     /// Which picture each unit is, counting from one. A character is `FIRST` or `REST` where it is
-    /// of the words "computer use". Zero for everything else.
+    /// of words that name computer use, `FIRST` only once: it is one thing however often it is
+    /// said, so it has one icon. Zero for everything else.
     fn numbers(&self) -> Vec<usize> {
         let mut n = 0;
         let mut out: Vec<usize> = self
@@ -415,9 +416,11 @@ impl Draft {
                 _ => 0,
             })
             .collect();
-        for (from, to) in named(&self.chars()) {
+        for (n, (from, to)) in named(&self.chars()).into_iter().enumerate() {
             out[from..to].fill(REST);
-            out[from] = FIRST;
+            if n == 0 {
+                out[from] = FIRST;
+            }
         }
         out
     }
@@ -427,10 +430,9 @@ impl Draft {
         self.units.iter().map(|u| if let Unit::Char(c) = u { *c } else { '\u{fffc}' }).collect()
     }
 
-    /// How many times computer use is named in it.
-    pub fn names(&self) -> usize {
-        let numbers = self.numbers();
-        self.units.iter().zip(numbers).filter(|(u, n)| matches!(u, Unit::Char(_)) && *n == FIRST).count()
+    /// Whether computer use is named in it.
+    pub fn names(&self) -> bool {
+        !named(&self.chars()).is_empty()
     }
 
     fn wide(&self, at: usize, numbers: &[usize]) -> usize {
@@ -529,27 +531,58 @@ impl Draft {
     }
 }
 
-/// The marks of the words "computer use" in `Draft::numbers`.
+/// The marks of the words that name computer use in `Draft::numbers`.
 const FIRST: usize = 1;
 const REST: usize = 2;
 
-/// Where "computer use" is said in this, each from where to where. The worker looks for the same
-/// (`handler/computer.py`), to tell the model of it: not in a longer word, nor in a path.
+/// Where computer use is named in this, each from where to where: "computer use", or asking for
+/// it as "use my computer" does. The worker looks for the same (`handler/computer.py`), to tell the
+/// model of it, and `fixtures/computer_use.json` holds both to it.
 pub fn named(said: &[char]) -> Vec<(usize, usize)> {
-    const WORDS: &str = "computer use";
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at < said.len() {
+        let to = asked(said, at);
+        out.extend(to.map(|to| (at, to)));
+        at = to.unwrap_or(at + 1);
+    }
+    out
+}
+
+/// Where computer use ends when it is named from here on: not in a longer word, nor in a path,
+/// nor where the next word makes it another thing, as in "use computer vision".
+fn asked(said: &[char], from: usize) -> Option<usize> {
+    // The longer of two that start the same is first.
+    const DOING: &[&str] = &["using", "use", "controlling", "control", "operating", "operate", "take over", "take control of"];
+    const OTHER: &[&str] = &[
+        "use", "vision", "science", "graphics", "algebra", "architecture", "engineering", "network", "networks", "networking", "program",
+        "programs", "system", "systems", "name", "names", "model", "models", "game", "games", "address",
+    ];
     let of_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '\\');
-    let is = |from: usize| {
-        let to = from + WORDS.len();
-        let same = said[from..to].iter().zip(WORDS.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b) || (b, *a) == (' ', '-'));
-        let before = from.checked_sub(1).is_some_and(|at| of_word(said[at]));
-        let after = match said[to..] {
-            ['.', c, ..] => c.is_alphanumeric() || c == '_',
-            [c, ..] => of_word(c),
-            [] => false,
-        };
-        same && !before && !after
+    let letter = |c: char| c.is_alphanumeric() || c == '_';
+    let one = |at: usize, words: &[&str]| {
+        let is = |word: &&&str| said.get(at..at + word.len()).is_some_and(|s| s.iter().zip(word.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b)));
+        words.iter().find(is).map(|word| at + word.len())
     };
-    (0..(said.len() + 1).saturating_sub(WORDS.len())).filter(|&from| is(from)).map(|from| (from, from + WORDS.len())).collect()
+    let gap = |at: usize| Some(at + said[at..].iter().take_while(|c| **c == ' ').count()).filter(|to| *to > at);
+    let next = |at: usize, words: &[&str]| one(at, words).and_then(gap);
+
+    if from.checked_sub(1).is_some_and(|at| of_word(said[at])) {
+        return None;
+    }
+    let to = one(from, &["computer use", "computer-use"]).or_else(|| {
+        let what = next(from, DOING)?;
+        let to = one(what, &["computer"])
+            .or_else(|| one(next(what, &["my", "the", "this", "your"])?, &["computer"]))
+            .or_else(|| one(next(what, &["my", "this", "your"])?, &["macbook", "mac", "laptop", "pc"]))?;
+        let after: String = gap(to).map_or(&[][..], |at| &said[at..]).iter().take_while(|c| letter(**c)).collect();
+        (!OTHER.contains(&after.to_ascii_lowercase().as_str())).then_some(to)
+    })?;
+    let more = match said[to..] {
+        ['.' | '\'' | '\u{2019}', c, ..] => letter(c),
+        [c, ..] => of_word(c),
+        [] => false,
+    };
+    (!more).then_some(to)
 }
 
 /// Where a skill is asked for with `$name`, each from where to where. It starts a word, as the
@@ -621,6 +654,16 @@ fn near(path: &str, here: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computer_use_is_named_where_the_worker_finds_it() {
+        let cases: Vec<(String, Vec<String>)> = serde_json::from_str(include_str!("../../fixtures/computer_use.json")).unwrap();
+        for (text, marked) in cases {
+            let said: Vec<char> = text.chars().collect();
+            let found: Vec<String> = named(&said).into_iter().map(|(from, to)| said[from..to].iter().collect()).collect();
+            assert_eq!(found, marked, "{text:?}");
+        }
+    }
 
     fn draft(text: &str) -> Draft {
         let mut d = Draft::default();

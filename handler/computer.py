@@ -73,18 +73,26 @@ def refusal(somebody: bool) -> str:
     return (f"Computer use is off, because macOS does not allow it for {who} yet. The person has to allow {who} in System Settings > Privacy & Security > "
             f"{pages}{again}. Tell them; trying again before that changes nothing. Files and the shell still work.")
 
-# As `composer::named` in clovi has it, which lights the words up as they are typed. Not a part of
-# a longer word, nor of a path.
-_NAMED = re.compile(r"(?<![\w\-/\\])computer[ -]use(?![\w\-/\\]|\.\w)", re.I)
+# As `composer::named` in clovi has it, which lights the words up as they are typed: "computer use",
+# or asking for it as "use my computer" does. Not a part of a longer word, nor of a path, nor where
+# the next word makes it another thing ("use computer vision"). `rust/fixtures/computer_use.json`
+# has what is and is not, and the tests of both sides read it.
+_NAMED = re.compile(r"""(?<![\w\-/\\])
+    (?: computer[ -]use
+      | (?:use|using|control|controlling|operate|operating|take[ ]over|take[ ]control[ ]of) [ ]+
+        (?: (?:(?:my|the|this|your)[ ]+)? computer | (?:my|this|your)[ ]+ (?:macbook|mac|laptop|pc) )
+        (?![ ]+(?:use|vision|science|graphics|algebra|architecture|engineering|networks?|networking|programs?|systems?|names?|models?|games?|address)\b) )
+    (?![\w\-/\\]|\.\w|['\u2019]\w)""", re.I | re.X)
 
 HEAD = "Computer use mentioned"
 _NOTE = f"""{HEAD}
 
 <computer_use>
-The user's message says "computer use" by name. That is you working in the apps on their computer:
+The user's message names computer use, or using their computer. That is you working in the apps on it:
 opening one, looking at its window and doing steps in it. If any of what they ask is in an app, or
-can be checked in one, do it that way, also where a command would give the same answer. If they are
-only talking about computer use, or nothing here has a use for an app, answer as you would have.
+can be checked in one, do it that way, also where a command would give the same answer. If they ask
+you not to, use no app. If they are only talking about it, or nothing here has a use for an app,
+answer as you would have.
 </computer_use>"""
 
 

@@ -115,10 +115,11 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
 - **A question stays in the chat with its answer under it**, on a `└` line. The answer is what went
   to the worker (`Transcript::asked`), so one that was turned down says that nobody answered.
 - **What a message asks for by its name hangs from it**: each skill that was loaded, and computer
-  use, on a `└` line. "Also sent" is for what nobody asked for. The words "computer use" light up
-  as they are written (`composer::named`, `draw::glow`), move while they are written or worked on,
-  and are still after that. `handler/computer.py` looks for the same words and
-  tells the model, so change both.
+  use, on a `└` line. "Also sent" is for what nobody asked for. The words "computer use", or asking
+  for it as "use my computer" does, light up as they are written (`composer::named`, `draw::glow`),
+  move while they are written or worked on, and are still after that. Said more than once they are
+  all lit, and the first has the icon. `handler/computer.py` looks for the same words and tells the
+  model, so change both, and `rust/fixtures/computer_use.json`, which the tests of both read.
 - **What a message loads has a colour of its own in it**, with a little of it behind the words: a
   file (`theme::file`) and a skill (`theme::skill`), only one that there is. Something new that a
   message can load by its name gets one too, and a `└` line. Those are still. Only computer use moves.

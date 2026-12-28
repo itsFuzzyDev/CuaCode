@@ -184,8 +184,8 @@ pub struct App {
     /// What the screen last said about the cache, and since when a light goes over that.
     cached: Option<Cache>,
     lit: Option<Instant>,
-    /// How often the message names computer use, and when it last became more.
-    pub named: (usize, Option<Instant>),
+    /// When the message came to name computer use, while it does.
+    pub named: Option<Instant>,
     /// When somebody last did anything here, the pointer too.
     here: Instant,
     /// The message that `/compact` was put in place of, until that is gone.
@@ -336,7 +336,7 @@ impl App {
             boxed: false,
             cached: None,
             lit: None,
-            named: (0, None),
+            named: None,
             here: now,
             aside: None,
             pictures: Pictures::default(),
@@ -1095,7 +1095,7 @@ impl App {
             || self.calling().is_some()
             || self.warning().is_some()
             // A screen nobody is at stays still.
-            || self.named.1.is_some() && self.here.elapsed() < AWAY
+            || self.named.is_some() && self.here.elapsed() < AWAY
     }
 
     /// Whether there is a skill called this, as far as the worker has said. It is asked once
@@ -1104,16 +1104,10 @@ impl App {
         self.skills.iter().flatten().any(|item| item.value == name)
     }
 
-    /// How long ago the words "computer use" were written, for as long as they are in the message.
+    /// How long ago words that name computer use were written, for as long as they are in the message.
     pub fn naming(&mut self) -> Option<Duration> {
-        let names = self.draft.names();
-        if names > self.named.0 {
-            self.named.1 = Some(Instant::now());
-        } else if names == 0 {
-            self.named.1 = None;
-        }
-        self.named.0 = names;
-        self.named.1.map(|at| at.elapsed())
+        self.named = self.draft.names().then(|| self.named.unwrap_or_else(Instant::now));
+        self.named.map(|at| at.elapsed())
     }
 
     /// How long the light over the warning about the cache has been going, while it is. It

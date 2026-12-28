@@ -291,7 +291,7 @@ fn shimmer(buf: &mut Buffer, on: Rect, light: Color, at: Duration) {
     }
 }
 
-/// The words "computer use" and their icon, wherever they are on these rows: the colours of the
+/// The words that name computer use and their icon, wherever they are on these rows: the colours of the
 /// agent's cursor flowing through the letters, some of it on the ground behind them, and a light
 /// that goes over now and then. `at` is how long it has been going, or none for what is still.
 fn glow(buf: &mut Buffer, on: Rect, at: Option<Duration>, new: Option<Duration>) {
@@ -3248,7 +3248,7 @@ a \| b | long<br>one | 1
             assert_eq!((lit(&mut app).len(), app.naming()), (0, None));
             app.key(KeyCode::Char('e').into());
             assert!(app.naming().is_some() && app.moving());
-            app.named.1 = Some(Instant::now() - Duration::from_secs(5));
+            app.named = Some(Instant::now() - Duration::from_secs(5));
             let (now, _) = (lit(&mut app), later(&mut app));
             let many = now.iter().map(|(fg, _)| format!("{fg:?}")).collect::<std::collections::HashSet<_>>().len();
             assert!(now.len() == 12 + icon && many > 6, "each letter has its own colour: {now:?}");
@@ -3261,6 +3261,14 @@ a \| b | long<br>one | 1
             app.key(KeyCode::Char('r').into());
             assert_eq!(lit(&mut app).len(), 0);
             app.key(KeyCode::Backspace.into());
+            // Said again it is lit too, with no second icon, there and in the chat.
+            app.draft.paste(" to use my computer");
+            assert_eq!(lit(&mut app).len(), 12 + icon + 15);
+            let twice = app.draft.take().text;
+            let mut other = working();
+            feed(&mut other, "token", json!({ "state": "user", "token": twice }));
+            assert_eq!(lit(&mut other).len(), 12 + icon + 15);
+            app.draft.paste("try computer use");
             // Sent, it looks the same, and a copy of it is only the words.
             let text = app.draft.take().text;
             feed(&mut app, "token", json!({ "state": "user", "token": text }));
