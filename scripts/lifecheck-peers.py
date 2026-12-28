@@ -101,7 +101,7 @@ cmd = peers.as_cmds(mine.id)
 check("an idle agent gets a chat cmd", len(cmd), 1)
 check("shaped as a cmd", cmd[0].type, "cmd")
 check("action is chat", cmd[0].data["action"], "chat")
-check("it says a peer sent it", "agent peers-demo" in cmd[0].data["text"])
+check("it says a peer sent it", cmd[0].data["text"].startswith(peers.head(back)) and back["from_name"] in peers.head(back))
 check("the sender rides in the tag", f'from="{back["from_name"]}"' in cmd[0].data["text"])
 check("the envelope id is the message id", cmd[0].id, back["id"])
 
