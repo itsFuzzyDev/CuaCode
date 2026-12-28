@@ -1689,6 +1689,9 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
             (crate::voice::KEY, "Key", "right option", "right command"),
             (crate::voice::HOW, "How it works", "hold to talk", "press to start, press to stop"),
             (crate::voice::SEND, "After talking", "send", "put in the message box"),
+            (crate::voice::BACKGROUND, "Background audio", "keep playing", "mute while I talk"),
+            // Nothing knows them while it is off, so it stays as it is.
+            (crate::voice::MIC, "Microphone", "system default", "system default"),
         ] {
             assert!(row(&mut app, name).contains(was));
             app.menu.as_mut().unwrap().select(key);
@@ -1703,6 +1706,34 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         assert!(row(&mut app, "> Show screen context").contains(" on "));
         app.key(KeyCode::Enter.into());
         assert!(!app.recent.dictation.point && row(&mut app, "> Show screen context").contains("off"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_microphone_is_chosen_from_the_ones_there_are() {
+        let does = r#"echo '{"event":"mics","all":[{"id":"a","name":"Desk"},{"id":"b","name":"Headphones"}],"system":"Desk"}'
+echo '{"event":"ready"}'
+while read -r line; do echo "$line" >> told; case "$line" in *'"mic":"b"'*) echo '{"event":"mics","all":[{"id":"a","name":"Desk"}],"system":"Desk"}';; esac; done"#;
+        let (mut app, dir) = talking("mics", with_apps(apps(&[])), does);
+        let row = |app: &mut App| seen(app, 100, 40).into_iter().find(|r| r.contains("Microphone")).unwrap_or_default();
+        crate::voice::tests::until("it is ready", || {
+            app.pump();
+            app.voice.as_ref().unwrap().ready
+        });
+        app.menu.as_mut().unwrap().select("dictation");
+        app.key(KeyCode::Enter.into());
+        assert!(row(&mut app).contains("system default, Desk"), "{}", row(&mut app));
+        app.menu.as_mut().unwrap().select(crate::voice::MIC);
+        app.key(KeyCode::Enter.into());
+        assert!(row(&mut app).trim_end().ends_with(" Desk") && !row(&mut app).contains("default"));
+        app.key(KeyCode::Enter.into());
+        // The helper is told which, and says here that it has gone.
+        crate::voice::tests::until("it is gone", || {
+            app.pump();
+            row(&mut app).contains("Headphones, not connected, using Desk")
+        });
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -1884,7 +1915,10 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         app.key(KeyCode::Esc.into());
         let rows = seen(&mut app, 100, 40);
         assert!(rows.iter().any(|r| r.contains("> Model & permissions") && r.contains("high effort")), "{rows:#?}");
-        // One row for the side jobs, which is a page of its own, and back the same way.
+        // One row in there for the side jobs, which is a page of its own, and back the same way.
+        assert!(!rows.iter().any(|r| r.contains("Helper models")));
+        app.key(KeyCode::Enter.into());
+        let rows = seen(&mut app, 100, 40);
         click(&mut app, 20, at(&rows, "automatic, gemma4"));
         let rows = seen(&mut app, 100, 40);
         assert!(rows.iter().any(|r| r.contains("gemma4 (ollama)")));
@@ -1894,6 +1928,8 @@ read -r x; echo '{"event":"dropped"}'; cat > /dev/null"#;
         assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Step names")));
         app.key(KeyCode::Esc.into());
         assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Helper models")));
+        app.key(KeyCode::Esc.into());
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Model & permissions")));
         click(&mut app, 0, 0);
         assert!(app.menu.is_none());
         // The page over the chat has a corner to press.

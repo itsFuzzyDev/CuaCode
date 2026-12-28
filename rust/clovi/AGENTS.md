@@ -171,6 +171,14 @@ settings has all of it but what the mouse is on, which is under "Computer use".
   Where it was left on and fails at a start, `/voice` tries once more, and is off if that
   fails too. Without the microphone or Accessibility it ends before it is `ready`, so voice is
   never on. Turned on by hand (`--asked`), it opens the page for it in System Settings.
+- **The microphone** (`voice_mic`, `Mic.swift`) is the one of the system unless one is chosen, and
+  also while the chosen one is not connected. The helper says which there are (`mics`). It is opened
+  anew for every time somebody talks, because one that is kept hears nothing once headphones with
+  another sample rate are connected.
+- **What else is playing** (`voice_background`, `Background.swift`) goes on, is muted or is paused.
+  It is played again only once an app that was playing has stopped, so that music that was
+  paused before never starts. `voice-muted` in the state directory names an output that is muted, and
+  the next helper takes it back if this one was killed.
 - `voice-chat` in the state directory has the pid of the chat last used, which is the one
   that is talked to. It is written when voice starts, when the terminal gets the focus and
   at a key.

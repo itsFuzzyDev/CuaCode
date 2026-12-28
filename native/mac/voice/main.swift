@@ -7,8 +7,9 @@
 // A chat starts it with --chat <its pid> --state <its state directory>, reads one JSON object a
 // line, and ends it by closing its stdin. `rust/clovi` is what does.
 //
-// `Names.swift` has the names it listens for and puts right, `Pointer.swift` what the mouse was on, and
-// `Pill.swift` what they see and press.
+// `Names.swift` has the names it listens for and puts right, `Pointer.swift` what the mouse was on,
+// `Pill.swift` what they see and press, `Mic.swift` the microphone and `Background.swift` what else
+// is playing meanwhile.
 import AppKit
 import AVFoundation
 import Speech
@@ -89,7 +90,7 @@ final class Ear {
 }
 
 final class Talk {
-    private let pill = VoicePill(), engine = AVAudioEngine(), chat = option("--chat").flatMap { pid_t($0) }, state = option("--state"), pointer = Pointer(chat: option("--chat").flatMap { pid_t($0) })
+    private let pill = VoicePill(), chat = option("--chat").flatMap { pid_t($0) }, state = option("--state"), pointer = Pointer(chat: option("--chat").flatMap { pid_t($0) })
     /// Whether what the mouse is on goes along. Only the chat says so.
     var points = false
     /// The key: its code, and what is set while it is down. The one on the other side has its own.
@@ -116,6 +117,13 @@ final class Talk {
     private var ear: Ear?, format: AVAudioFormat?, began = Date(), on = false, starting: Task<Void, Error>?
     /// The last thing said has gone where it goes, which is what a test waits for.
     private var settled = true
+    /// The microphone that was chosen, or nothing for the one of the system.
+    var chosenMic = ""
+    let background = Background(state: option("--state"))
+    /// The one that is open, the loudest it has been, and when the bars were last drawn.
+    private var mic: Mic?, loudest: Float = 0, drawn = Date.distantPast
+    /// One that has said nothing at all for this long does not work.
+    private static let dead = 3.0
     /// What was said and has not gone to the chat yet.
     private var waiting: String?, turn = 0, letGo = 0, lock: Int32 = -1
 
@@ -184,7 +192,7 @@ final class Talk {
         waiting = nil; pointed = nil; wish = nil
         if on {
             on = false; letGo += 1
-            engine.inputNode.removeTap(onBus: 0); engine.stop(); give(); pointer.stop(); drop()
+            quit(); pointer.stop(); drop()
         } else {
             // The words may not be in yet, and are not wanted when they are.
             thrown.insert(turn); tell("dropped")
@@ -215,23 +223,42 @@ final class Talk {
         var sum: Float = 0
         for i in 0..<Int(b.frameLength) { sum += p[i] * p[i] }
         let loud = (sum / Float(b.frameLength)).squareRoot()
-        DispatchQueue.main.async { [self] in if on { pill.level(loud) } }
+        DispatchQueue.main.async { [self] in
+            guard on else { return }
+            loudest = max(loudest, loud)
+            if Date().timeIntervalSince(drawn) > 0.05 { drawn = Date(); pill.level(loud) }
+        }
+    }
+    /// Listen with the one that was chosen, for what is being said now.
+    private func listen() throws {
+        guard let device = Mic.named(chosenMic) else { throw NSError(domain: "voice", code: 3) }
+        // Headphones that are taken off in the middle of it are not the end of it.
+        mic = try Mic(device, hears: { [weak self, ear] in self?.heard($0, ear) }, lost: { [weak self] gone in
+            guard let self, self.on, self.mic === gone else { return }
+            gone.stop(); self.mic = nil
+            do { try self.listen() } catch { self.silent("The microphone stopped") }
+        })
+    }
+    /// The microphone is off, another chat can have it, and the rest can be heard again.
+    private func quit() { mic?.stop(); mic = nil; give(); background.back() }
+    /// Nothing can be heard. What was said before this has to go somewhere.
+    private func silent(_ why: String) {
+        on = false; letGo += 1; ticking?.invalidate(); quit(); pointer.stop(); drop()
+        if waiting != nil { pass(send: false) }
+        pill.end(why, after: 2.4)
     }
 
     func down() {
         // Down again before the last of it was in: it is one thing being said.
         letGo += 1
         guard !on, format != nil, ours, take() else { return }
-        let input = engine.inputNode, f = input.outputFormat(forBus: 0)
-        guard f.sampleRate > 0, f.channelCount > 0 else { give(); pill.end("No microphone", after: 2); return }
-        on = true; open(f)
-        input.installTap(onBus: 0, bufferSize: 1024, format: f) { [weak self, ear] b, _ in self?.heard(b, ear) }
-        engine.prepare()
-        do { try engine.start() } catch {
-            on = false; input.removeTap(onBus: 0); give(); pointer.stop(); drop()
-            // What was said before this has to go somewhere.
-            if waiting != nil { pass(send: false) }
-            pill.end("The microphone did not start", after: 2)
+        guard Mic.named(chosenMic) != nil else { give(); pill.end("No microphone", after: 2); return }
+        on = true; loudest = 0; open(Mic.format)
+        do { try listen() } catch { return silent("The microphone did not start") }
+        background.quiet()
+        let mine = letGo
+        DispatchQueue.main.asyncAfter(deadline: .now() + Talk.dead) { [self] in
+            if on, letGo == mine, loudest == 0 { silent("No sound from \(mic?.name ?? "the microphone")") }
         }
     }
     /// From the chat, about what became of it.
@@ -246,7 +273,7 @@ final class Talk {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [self] in
             guard on, letGo == mine else { return }
             on = false
-            engine.inputNode.removeTap(onBus: 0); engine.stop(); give()
+            quit()
             finish(Date().timeIntervalSince(began) - 0.12)
         }
     }
@@ -285,7 +312,7 @@ final class Talk {
                 let new = known.learn(heard)
                 let text = [before ?? "", known.fix(heard, basic + names)].filter { !$0.isEmpty }.joined(separator: " ")
                 if !new.isEmpty { tell("learned", ["names": new]) }
-                guard !text.isEmpty else { settled = true; tell("dropped"); if turn == mine, !on { pill.end("Didn't catch that", after: 1.4) }; return }
+                guard !text.isEmpty else { settled = true; tell("dropped"); if turn == mine, !on { pill.end(loudest == 0 ? "No sound from the microphone" : "Didn't catch that", after: 1.4) }; return }
                 guard turn == mine, !on else { tell("said", ["text": text, "send": sends]); return }
                 waiting = text
                 let asked = wish; wish = nil
@@ -398,6 +425,7 @@ Task {
         NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: key)
         NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { key($0); return $0 }
         NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { talk.otherKey(typed: $0.type == .keyDown) }
+        Mic.watch { tell("mics", ["all": $0, "system": $1]) }
         tell("ready")
     }
 }
@@ -408,10 +436,12 @@ if !CommandLine.arguments.contains("--play") {
             if c["op"] as? String == "show", let text = c["text"] as? String { DispatchQueue.main.async { talk.show(text) } }
             if c["op"] as? String == "names" { let all = c["names"] as? [String] ?? []; DispatchQueue.main.async { names = Array(all.prefix(60)) } }
             if c["op"] as? String == "set" {
-                DispatchQueue.main.async { talk.choose(c["key"] as? String); talk.presses = c["press"] as? Bool == true; talk.sends = c["send"] as? Bool != false; talk.points = c["point"] as? Bool == true }
+                DispatchQueue.main.async { talk.choose(c["key"] as? String); talk.presses = c["press"] as? Bool == true; talk.sends = c["send"] as? Bool != false; talk.points = c["point"] as? Bool == true
+                    talk.chosenMic = c["mic"] as? String ?? ""; talk.background.way = (c["background"] as? String).flatMap(Background.Way.init) ?? .play }
             }
         }
-        exit(0)          // the chat is gone
+        // The chat is gone.
+        DispatchQueue.main.async { talk.background.leave(); exit(0) }
     }.start()
 }
 app.run()

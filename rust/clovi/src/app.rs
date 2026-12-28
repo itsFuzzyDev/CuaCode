@@ -575,11 +575,11 @@ impl App {
     pub fn relist(&mut self) {
         let items = match self.menu.as_ref().map(|m| m.kind) {
             Some(Kind::Config) => self.settings(),
-            Some(Kind::Setup) => menu::setup(self.snap()),
+            Some(Kind::Setup) => menu::setup(self.snap(), &self.helpers),
             Some(Kind::Helpers) => menu::helpers(&self.helpers),
             Some(Kind::Compaction) => menu::compaction(&self.compaction),
             Some(Kind::Computer) => menu::computer(&self.apps, self.recent.preview, self.pointing()),
-            Some(Kind::Voice) => menu::dictation(self.voice_said(), &self.recent.dictation),
+            Some(Kind::Voice) => menu::dictation(self.voice_said(), &self.recent.dictation, self.voice.as_ref()),
             Some(Kind::Apps) => menu::apps(&self.apps),
             Some(Kind::Clock) => self.recent.ways(),
             Some(Kind::Notify) => menu::notify(&self.recent.notify, self.test_in()),
@@ -1003,7 +1003,7 @@ impl App {
         let drew = !heard.is_empty();
         for one in heard {
             if one == Heard::Ready {
-                self.voice.iter().for_each(|v| v.set(self.recent.dictation));
+                self.voice.iter().for_each(|v| v.set(self.recent.dictation.clone()));
             }
             match one {
                 // Kept only once it has worked, or every start would say why it does not.
@@ -1025,7 +1025,7 @@ impl App {
                     let open = self.prompt.as_ref().map(|ask| ask.id.clone());
                     self.voice.iter_mut().for_each(|v| v.about.clone_from(&open));
                 }
-                Heard::Ready | Heard::Words(_) | Heard::Dropped | Heard::Pointed(_) => {}
+                Heard::Ready | Heard::Words(_) | Heard::Dropped | Heard::Pointed(_) | Heard::Mics(..) => {}
             }
         }
         if drew && self.menu.as_ref().is_some_and(|m| matches!(m.kind, Kind::Voice | Kind::Config)) {
@@ -1283,11 +1283,11 @@ impl App {
         let snap = self.snap();
         let here = match kind {
             Kind::Config => Some(self.settings()),
-            Kind::Setup => Some(menu::setup(snap)),
+            Kind::Setup => Some(menu::setup(snap, &self.helpers)),
             Kind::Helpers => Some(menu::helpers(&self.helpers)),
             Kind::Compaction => Some(menu::compaction(&self.compaction)),
             Kind::Computer => Some(menu::computer(&self.apps, self.recent.preview, self.pointing())),
-            Kind::Voice => Some(menu::dictation(self.voice_said(), &self.recent.dictation)),
+            Kind::Voice => Some(menu::dictation(self.voice_said(), &self.recent.dictation, self.voice.as_ref())),
             Kind::Apps => Some(menu::apps(&self.apps)),
             Kind::Clock => Some(self.recent.ways()),
             Kind::Notify => Some(menu::notify(&self.recent.notify, self.test_in())),
@@ -1300,7 +1300,11 @@ impl App {
             menu.fill(items, &self.recent);
         }
         self.menu = Some(menu);
-        self.back = matches!(kind, Kind::Helpers | Kind::Setup | Kind::Computer | Kind::Compaction).then_some(Kind::Config);
+        self.back = match kind {
+            Kind::Helpers => Some(Kind::Setup),
+            Kind::Setup | Kind::Computer | Kind::Compaction => Some(Kind::Config),
+            _ => None,
+        };
         self.ask_rows();
         if kind == Kind::Config {
             self.act("helper.list", json!({}));
@@ -1329,7 +1333,7 @@ impl App {
             _ => String::new(),
         };
         let does = if matches!(self.update, Some(Step::Offered(_))) { "update" } else { "doctor" };
-        menu::config(self.snap(), &self.place_name(), &self.helpers, &self.compaction, &self.apps, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy, voice: self.has_voice().then(|| self.voice_said()) })
+        menu::config(self.snap(), &self.place_name(), &self.compaction, &self.apps, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy, voice: self.has_voice().then(|| self.voice_said()) })
     }
 
     /// Choose who does one of the side jobs: a provider, then one of its models.
@@ -1563,10 +1567,15 @@ impl App {
                 }
                 return self.relist();
             }
-            if let Err(why) = self.recent.dictate(&value) {
+            // Only the helper knows which there are.
+            let mics = self.voice.as_ref().map(|v| v.mics.clone()).unwrap_or_default();
+            if value == voice::MIC && mics.is_empty() {
+                return self.flash("Turn dictation on to choose a microphone");
+            }
+            if let Err(why) = self.recent.dictate(&value, &mics) {
                 self.say(format!("This is not kept for the next time: {why}."));
             }
-            self.voice.iter().for_each(|v| v.set(self.recent.dictation));
+            self.voice.iter().for_each(|v| v.set(self.recent.dictation.clone()));
             return self.relist();
         }
         if kind == Kind::Computer && value != "apps" {
@@ -1648,13 +1657,15 @@ impl App {
                 self.back = Some(Kind::Computer);
             }
             Kind::Setup => {
-                self.command(&value, "");
+                match value.as_str() {
+                    "helpers" => self.pick(Kind::Helpers),
+                    _ => self.command(&value, ""),
+                }
                 self.back = self.menu.as_ref().map(|_| Kind::Setup);
             }
             Kind::Config => {
                 match value.as_str() {
                     "setup" => self.pick(Kind::Setup),
-                    "helpers" => self.pick(Kind::Helpers),
                     "compaction" => self.pick(Kind::Compaction),
                     "computer" => self.pick(Kind::Computer),
                     "dictation" => self.pick(Kind::Voice),

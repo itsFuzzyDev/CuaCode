@@ -500,8 +500,8 @@ impl Recent {
     }
 
     /// Turn one of the settings about talking on to its next choice.
-    pub fn dictate(&mut self, key: &str) -> std::io::Result<()> {
-        let kept = self.dictation.step(key);
+    pub fn dictate(&mut self, key: &str, mics: &[voice::Mic]) -> std::io::Result<()> {
+        let kept = self.dictation.step(key, mics);
         self.save(key, kept)
     }
 
@@ -895,23 +895,11 @@ pub struct About {
 /// The setting for what a selection does, in the file and on its row.
 pub const COPY: &str = "copy_select";
 
-pub fn config(snap: &Snapshot, folder: &str, helpers: &Value, compaction: &Value, apps: &Value, about: &About) -> Vec<Item> {
+pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, about: &About) -> Vec<Item> {
     let mut out = vec![
-        Item { also: "provider effort permissions", ..Item::new(Kind::Setup.title(), said(snap), "setup") },
+        Item { also: "provider effort permissions helper models", ..Item::new(Kind::Setup.title(), said(snap), "setup") },
         Item::new("Folder", folder, "cwd"),
     ];
-    if !helpers.is_null() {
-        // Which models those are, each of them once.
-        let mut said: Vec<&str> = Vec::new();
-        for role in &ROLES {
-            let (who, model) = role.named(helpers);
-            let name = if who.is_empty() { "automatic" } else if model.is_empty() { who } else { model };
-            if !said.contains(&name) {
-                said.push(name);
-            }
-        }
-        out.push(Item::new("Helper models", said.join(", "), "helpers"));
-    }
     if !compaction.is_null() {
         out.push(Item { also: "compress summarize limit tokens", ..Item::new(Kind::Compaction.title(), compacts(compaction), "compaction") });
     }
@@ -1008,10 +996,24 @@ pub fn computer(apps: &Value, preview: Size, point: Option<bool>) -> Vec<Item> {
     out
 }
 
-/// The settings about talking to the chat.
-pub fn dictation(on: &str, set: &voice::Settings) -> Vec<Item> {
+/// The settings about talking to the chat. `there` is it while it is on, and knows the microphones.
+pub fn dictation(on: &str, set: &voice::Settings, there: Option<&voice::Voice>) -> Vec<Item> {
+    let there = there.filter(|voice| voice.ready);
+    let system = there.map(|voice| voice.system.as_str()).filter(|name| !name.is_empty());
+    let mic = match &set.mic {
+        Some(mic) if there.is_some_and(|voice| voice.mics.iter().all(|one| one.id != mic.id)) => format!("{}, not connected, using {}", mic.name, system.unwrap_or("system default")),
+        Some(mic) => mic.name.clone(),
+        None => system.map_or("system default".into(), |name| format!("system default, {name}")),
+    };
+    let background = match set.background {
+        "mute" => "mute while I talk",
+        "pause" => "pause while I talk, then resume",
+        _ => "keep playing",
+    };
     vec![
         Item::new("Dictation", on, "voice"),
+        Item { also: "voice input", ..Item::new("Microphone", mic, voice::MIC) },
+        Item { also: "music sound", ..Item::new("Background audio", background, voice::BACKGROUND) },
         Item::new("Key", set.key, voice::KEY),
         Item::new("How it works", if set.press { "press to start, press to stop" } else { "hold to talk" }, voice::HOW),
         Item::new("After talking", if set.send { "send" } else { "put in the message box" }, voice::SEND),
@@ -1043,13 +1045,26 @@ fn said(snap: &Snapshot) -> String {
     out.join(", ")
 }
 
-pub fn setup(snap: &Snapshot) -> Vec<Item> {
-    vec![
+pub fn setup(snap: &Snapshot, helpers: &Value) -> Vec<Item> {
+    let mut out = vec![
         Item::new("Provider", Setting::Provider.now(snap), "provider"),
         Item::new("Model", Setting::Model.now(snap), "model"),
         Item::new("Effort", Setting::Effort.now(snap), "effort"),
         Item::new("Permissions", Setting::Permissions.now(snap), "permissions"),
-    ]
+    ];
+    if !helpers.is_null() {
+        // Which models those are, each of them once.
+        let mut said: Vec<&str> = Vec::new();
+        for role in &ROLES {
+            let (who, model) = role.named(helpers);
+            let name = if who.is_empty() { "automatic" } else if model.is_empty() { who } else { model };
+            if !said.contains(&name) {
+                said.push(name);
+            }
+        }
+        out.push(Item::new(Kind::Helpers.title(), said.join(", "), "helpers"));
+    }
+    out
 }
 
 fn rows<'a>(data: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
@@ -1234,8 +1249,8 @@ mod tests {
         let read = Recent::load(&path);
         assert!(read.voice);
         assert_eq!(read.dictation, voice::Settings::default(), "what it does until it is changed");
-        [voice::KEY, voice::HOW, voice::SEND, voice::POINT].iter().for_each(|key| one.dictate(key).unwrap());
-        assert_eq!(Recent::load(&path).dictation, voice::Settings { key: "right command", press: true, send: false, point: false });
+        [voice::KEY, voice::HOW, voice::SEND, voice::POINT, voice::BACKGROUND].iter().for_each(|key| one.dictate(key, &[]).unwrap());
+        assert_eq!(Recent::load(&path).dictation, voice::Settings { key: "right command", press: true, send: false, point: false, mic: None, background: "mute" });
         assert_eq!(read.style(), Style { full: true, date: when::Date::Iso });
         assert_eq!(read.place(Kind::Skills, "ship"), 0);
         let on: Vec<String> = read.ways().into_iter().filter(|i| i.now).map(|i| i.value).collect();
