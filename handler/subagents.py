@@ -7,7 +7,7 @@ the first choice of each, so a chat hears of them only once somebody has chosen 
 import re
 import threading
 
-from handler import config
+from handler import config, mentions
 
 # What there is to choose from, in the order they go round. The first is what a setting is until
 # somebody changes it. `maximum` is how many the person wants running at the same time, and 0 is as
@@ -27,12 +27,20 @@ _USE = {
 # clovi lights up the same words. The tests of both read `rust/fixtures/subagents.json`.
 _NAMED = re.compile(r"(?<![\w\-/\\])(?:sub[ -]?|child[ -])agents?(?![\w\-/\\]|\.\w|['\u2019]\w)", re.I)
 
-_MENTIONED = """Subagents mentioned
+HEAD = "Subagents mentioned"
+_DO = """Those are the children that the child tool starts. Use them, also
+where you would have done the work yourself, and start as many as the user says. Start them first. Do not
+look into the task yourself before that, because that is work for them too. If they ask you not to use
+subagents, do not. If they only ask a question about subagents, answer it."""
+_MENTIONED = f"""{HEAD}
 
 <subagents>
-The user's message mentions subagents. Those are the children that the child tool starts. If they ask
-you to use them, do it, also where you would have done the work yourself, and start as many as they say.
-If they ask you not to, do not. If they only talk about subagents, answer normally.
+The user's message mentions subagents. {_DO}
+</subagents>"""
+_BEFORE = f"""{HEAD} in the last message
+
+<subagents>
+The user's last message mentions subagents, and this one has the task. {_DO}
 </subagents>"""
 
 _lock = threading.Lock()
@@ -58,6 +66,11 @@ def mentioned(text: str) -> str:
     """The note for a message that names them, or "". Words the person quotes are not theirs."""
     own = "\n".join(line for line in (text or "").splitlines() if not line.startswith(">"))
     return _MENTIONED if _NAMED.search(own) else ""
+
+
+def note(text: str, records: list[dict]) -> str:
+    """The same for a message that starts a turn, which can be the task for the one before it."""
+    return mentioned(text) or (_BEFORE if mentions.waits(records, HEAD) else "")
 
 
 def _said(now: dict) -> str:

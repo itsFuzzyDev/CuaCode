@@ -5,7 +5,7 @@ from tools.loader import dispatch, registry, visible, wire_result
 from tools._parser.ToProvider import to_provider
 from handler.agent import compact, effort, goal, images, interrupt, providers
 from handler.session import store
-from handler import computer, faults, subagents, usage
+from handler import computer, faults, mentions, subagents, usage
 from handler.agent.background import JOBS
 from handler import peers
 
@@ -587,6 +587,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
     # Rounds since the plan was last spoken to. Counted here, not in the tool: the
     # interesting number is how many rounds went by without a todo call.
     since_todo = 0
+    unused = mentions.Unused(messages[-1].get("content") if messages else "")
     # Rounds lost to a connection that dropped before producing anything: the one
     # failure that retries invisibly, so a per-round counter would retry forever.
     stream_retries = 0
@@ -969,6 +970,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         # for every provider, and both in one message: two in a row is a 400.
         stale = _todo_note(ctx) if since_todo >= TODO_STALE else ""
         if stale: since_todo = 0
+        put_off = unused.after(parsed)
         # Anything typed while this round ran goes in first and in the same message: a
         # person wrote it, and two user messages in a row is the 400 this seam avoids.
         typed = (steer() or []) if steer else []
@@ -976,6 +978,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         # A skill named in one of those messages loads here too, or the same words
         # would mean two different things depending on whether a round was running.
         skill_blocks = _skill_note(typed, bool(ctx and ctx.get("children"))) if typed else ""
+        unused.hear(skill_blocks)
         # Peer mail rides the same seam and the same message, for the same reason. The
         # collect has to happen here and not on the main loop: that loop is parked in
         # this function for the whole turn, so a message that arrives while a tool is
@@ -991,7 +994,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         if mail: peers.ack([r.get("id") for r in mail])
         told = _peer_note(mail) if mail else ""
         heard = news() if news else ""
-        runtime = "\n\n".join(n for n in (missing, _finished_note(), stale) if n)
+        runtime = "\n\n".join(n for n in (missing, _finished_note(), stale, put_off) if n)
         note = "\n\n".join(n for n in (said, skill_blocks, told, heard, runtime) if n)
         # Steered attachments ride the same message through the adapter, and are
         # dropped for a blind model: the names stay in the note, beating a 400.

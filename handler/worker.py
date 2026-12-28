@@ -905,9 +905,9 @@ class Worker:
         # The block itself still rides beside the message for the model; on a peer turn
         # the peer state already said all of it, and drawing it twice is a row nobody
         # can read.
-        about = [] if peer_tag or news else [computer.mentioned(text), self.goals.note(text)]
+        about = [] if peer_tag or news else [computer.note(text, self.sess.records()), self.goals.note(text)]
         if self.shows_children and not self.parent:
-            about += [subagents.changed(self.messages), "" if peer_tag or news else subagents.mentioned(text)]
+            about += [subagents.changed(self.messages), "" if peer_tag or news else subagents.note(text, self.sess.records())]
         for extra in (self.pending_note, take_news(), *notes, docs, skill_block, *about):
             if not extra: continue
             self.sess.add_recall(extra)

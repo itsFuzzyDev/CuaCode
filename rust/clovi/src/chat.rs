@@ -1016,13 +1016,15 @@ fn asked(told: &str) -> Vec<Vec<Run>> {
             && ["Loaded the skill ", "skill loaded: "].iter().any(|said| head.strip_prefix(said) == Some(name))
         {
             out.push(vec![("Loaded the skill ".into(), gray), (name.to_string(), theme::skill(theme::page()))]);
-        } else if let Some(topic) = match (line, head) {
-            ("<computer_use>", "Computer use mentioned") => Some(Topic::Computer),
-            ("<subagents>", "Subagents mentioned") => Some(Topic::Agents),
-            _ => None,
-        } {
-            let name = head.trim_end_matches(" mentioned").to_string();
-            out.push(topic.icon().into_iter().chain([(name, fg(topic.colour())), (" mentioned".into(), gray)]).collect());
+        } else if let Some((name, rest)) = head.split_once(" mentioned")
+            && let Some(topic) = match (line, name) {
+                ("<computer_use>", "Computer use") => Some(Topic::Computer),
+                ("<subagents>", "Subagents") => Some(Topic::Agents),
+                _ => None,
+            }
+        {
+            // The rest says so when it was in the message before this one.
+            out.push(topic.icon().into_iter().chain([(name.to_string(), fg(topic.colour())), (format!(" mentioned{rest}"), gray)]).collect());
         } else if line == "<goal>" && head.starts_with("Goal ") {
             out.push(verb(head, theme::work(Kind::Think), gray));
         }
@@ -1342,6 +1344,8 @@ mod tests {
             said(&[docs, skill("ship", "Loaded the skill other"), computer.into()]),
             ["> $ship it", "└ Loaded the skill ship", "└ Computer use mentioned", "+ Also sent: 1 unread project doc"]
         );
+        let before = r"Subagents mentioned in the last message\n\n<subagents>\nfor the model\n</subagents>";
+        assert_eq!(said(&[before.into()]), ["> $ship it", "└ Subagents mentioned in the last message"]);
         // Sent while it worked, all of it is one note.
         let one = [skill("ship", "x"), skill("tidy", "x"), computer.into()].join(r"\n\n");
         assert_eq!(said(&[one]), ["> $ship it", "└ Loaded the skill ship", "└ Loaded the skill tidy", "└ Computer use mentioned"]);
