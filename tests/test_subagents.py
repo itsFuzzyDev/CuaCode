@@ -25,9 +25,9 @@ def test_they_are_named_where_clovi_lights_them_up():
 def test_a_chat_is_told_once_and_again_after_a_change_or_a_compaction():
     chat = [{"role": "user", "content": "hello"}]
     assert subagents.changed(chat) == "", "the instructions say what is so at first"
-    subagents.step("count")
+    subagents.step("maximum")
     note = subagents.changed(chat)
-    assert "Up to 6 " in note
+    assert "more than 6 running" in note
     chat.append({"role": "user", "content": [{"type": "text", "text": "go on\n\n" + note}]})
     chat.append({"role": "assistant", "content": "ok"})
     assert subagents.changed(chat) == ""
@@ -42,9 +42,9 @@ def test_a_chat_is_told_once_and_again_after_a_change_or_a_compaction():
 
 def test_a_setting_nobody_knows_is_as_it_was_at_first():
     path = Path(os.environ["CUACODE_HOME"]) / "config.json"
-    for kept in ("many", {"count": 99, "use": ["x"]}, None):
+    for kept in ("many", {"maximum": 99, "use": ["x"]}, {"count": 6}, None):
         path.write_text(json.dumps({**json.loads(path.read_text()), "subagents": kept}))
-        assert subagents.read() == {"count": 4, "use": "balanced"}, kept
+        assert subagents.read() == {"maximum": 4, "use": "balanced"}, kept
 
 
 if __name__ == "__main__":

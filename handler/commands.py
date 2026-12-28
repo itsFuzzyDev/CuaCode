@@ -788,8 +788,6 @@ def _subagents(w, env):
 
 def _subagents_step(w, env):
     subagents.step(env.data.get("key") or "")
-    # One that waits can start now, if more of them may run.
-    if w.children: w.children.refill()
     _subagents(w, env)
 
 
@@ -879,8 +877,8 @@ TABLE = {
     # Answered during a turn, which is when somebody sees that the limit is near. The turn
     # reads it before its next request.
     "compact.set": Command(_compaction_set, "set one of those: first, again or keep", direct=True, fields=("key", "value")),
-    "subagents.list": Command(_subagents, "how many subagents run at once, and how much the agent uses them", direct=True),
-    "subagents.step": Command(_subagents_step, "the next choice for one of those: count or use", direct=True, fields=("key",)),
+    "subagents.list": Command(_subagents, "how much the agent uses subagents, and how many it should run at most", direct=True),
+    "subagents.step": Command(_subagents_step, "the next choice for one of those: use or maximum", direct=True, fields=("key",)),
     "app.list": Command(_apps, "apps the agent may use for longer than one chat (macOS)", direct=True),
     "app.use": Command(_app_use, "turn computer use on or off; it stays off until macOS allows it", direct=True, fields=("on",)),
     "app.look": Command(_app_look, "the next choice for how the agent looks on the screen: cursor_size, cursor_color or announce", direct=True, fields=("key",)),

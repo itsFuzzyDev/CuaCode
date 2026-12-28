@@ -58,8 +58,9 @@ def blank() -> dict:
         "compact_keep": None,
         # Whether the agent may use the apps on this computer at all. Only a Mac has this one.
         "computer_use": True,
-        # How many subagents run at once, and how much the agent uses them. See `handler/subagents.py`.
-        "subagents": {"count": 4, "use": "balanced"},
+        # How much the agent uses subagents, and how many it should run at the same time at most.
+        # See `handler/subagents.py`.
+        "subagents": {"maximum": 4, "use": "balanced"},
         "always_skills": [],
         "providers": {name: {"model": "", "api_key": "", "params": {}, "model_params": {}}
                       for name in sorted(providers.PROVIDERS)},

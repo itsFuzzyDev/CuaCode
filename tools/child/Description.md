@@ -33,7 +33,7 @@ in two to four words.
 - `wait: true` waits up to 45 seconds for the result. Use it when you cannot go on without it.
 - `provider`, `model`, `effort` and `cwd` are yours if you leave them out. `mode` can only ask the user
   more than yours does. `tools` is a shorter list of the tools it may use.
-- Four run at once, or as many as the user has set, and the rest are queued.
+- Try not to have more than four running at the same time, or the number the user has set.
 - Two children cannot use the same app at the same time. Give each its own.
 - Two children can edit in the same folder. Say in each task which files are its own.
 

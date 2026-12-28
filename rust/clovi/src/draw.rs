@@ -3947,17 +3947,17 @@ a \| b | long<br>one | 1
         "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
         app.key(KeyCode::Enter.into());
         assert!(!seen(&mut app, 100, 40).iter().any(|r| r.contains("Subagents")), "an older one has none");
-        feed(&mut app, "status", json!({ "state": "subagents", "count": 4, "use": "balanced" }));
+        feed(&mut app, "status", json!({ "state": "subagents", "maximum": 4, "use": "balanced" }));
         let rows = seen(&mut app, 100, 40);
-        assert!(rows.iter().any(|r| r.contains("Subagents") && r.contains("when it helps, 4 at once")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("Subagents") && r.contains("when it helps, maximum 4")), "{rows:#?}");
         "subag".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
         app.key(KeyCode::Enter.into());
         app.key(KeyCode::Down.into());
-        feed(&mut app, "status", json!({ "state": "subagents", "count": 6, "use": "often" }));
+        feed(&mut app, "status", json!({ "state": "subagents", "maximum": 6, "use": "often" }));
         let rows = seen(&mut app, 100, 40);
-        assert!(rows.iter().any(|r| r.contains("> At once") && r.contains("up to 6")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("> Recommended maximum   6")), "{rows:#?}");
         app.key(KeyCode::Esc.into());
-        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Subagents") && r.contains("often, 6 at once")));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Subagents") && r.contains("often, maximum 6")));
     }
 
     /// A chat with a title and these workers.

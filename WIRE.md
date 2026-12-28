@@ -75,9 +75,10 @@ There are five groups:
   knows, and `choices` is what to offer. `window` is the model's context, 0 where nobody knows.
   `compact.set` takes a `key` and a `value`, answers the same, and holds from the next request
   of a turn that is running.
-  `subagents.list` answers with a `status` whose `state` is `subagents`: `count`, how many run at
-  once, and `use`, which is `balanced`, `often`, `most` or `asked`. `subagents.step` takes one of
-  the two as its `key`, turns it on to its next choice and answers the same.
+  `subagents.list` answers with a `status` whose `state` is `subagents`: `use`, which is `balanced`,
+  `often`, `most` or `asked`, and `maximum`, how many the agent is told to run at the same time at
+  most, or 0 for no number. `subagents.step` takes one of the two as its `key`, turns it on to its
+  next choice and answers the same.
   `model.list` takes a provider's `name`, or none for the one in use. It is answered up to
   three times: with the list from last time, with the provider's own, and once more when new
   models have been looked up. All but the last have `more`. `info` has each model's `window`

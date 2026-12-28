@@ -392,14 +392,15 @@ def test_a_parent_that_is_killed_takes_them_along():
     assert not workers(s.id)
 
 
-def test_a_child_that_dies_is_said_to_have_failed_and_makes_room():
+def test_a_child_that_dies_is_said_to_have_failed_and_the_others_go_on():
     s = Screen(mode="off")
-    s.ask("DO: " + " ; ".join(f"SPAWN N{n} => SLOW 100" for n in range(5)) + " ; SAY ok")
-    rows = s.states("running", "running", "running", "running", "queued")
+    s.ask("DO: " + " ; ".join(f"SPAWN N{n} => SLOW 100" for n in range(6)) + " ; SAY ok")
+    # None of them waits, however many the person recommends.
+    rows = s.states(*["running"] * 6)
     s.rows(lambda r: r and r[0].get("doing", {}).get("what") == "writing")
     victim = next(p for p in workers(s.id))
     os.kill(victim, signal.SIGKILL)
-    rows = s.rows(lambda r: len(r) == 5 and any(x["state"] == "failed" for x in r) and r[4]["state"] == "running")
+    rows = s.rows(lambda r: sorted(x["state"] for x in r) == ["failed"] + ["running"] * 5)
     assert "process ended" in next(r for r in rows if r["state"] == "failed")["said"], rows
     s.close()
 

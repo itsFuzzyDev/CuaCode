@@ -10,18 +10,17 @@ import threading
 from handler import config
 
 # What there is to choose from, in the order they go round. The first is what a setting is until
-# somebody changes it. `count` is how many run at once, and the rest wait.
-CHOICES = {"count": (4, 6, 8, 12, 16, 1, 2, 3), "use": ("balanced", "often", "most", "asked")}
+# somebody changes it. `maximum` is how many the person wants running at the same time, and 0 is as
+# many as there is work for. The agent is told, and nothing stops it from starting more.
+CHOICES = {"maximum": (4, 6, 8, 12, 16, 0, 1, 2, 3), "use": ("balanced", "often", "most", "asked")}
 
 _USE = {
-    "balanced": "when it helps, as <delegation> in your instructions says.",
-    "often": ("often. Before you begin a task, look for parts that can go on side by side, and start a child for "
-              "each of them. Do the part that the others depend on yourself."),
-    "most": ("as much as the work allows. Plan the task first, then hand out every part that can be handed out, and "
-             "keep as many children busy as there is real work for. When a part is done, have a different child "
-             "check it. Only do yourself what takes one or two calls."),
-    "asked": ("only when the user asks for it. Do not start a child by yourself. If one would help a lot, say so and "
-              "let the user decide."),
+    "balanced": "Start one when it helps, as <delegation> in your instructions says.",
+    "often": ("Use them often. Before you begin a task, look for parts that can be done side by side, and start a "
+              "child for each. Do the part that the others need first yourself."),
+    "most": ("Use them as much as you can. Plan the task, then give away every part that can be given away. When a "
+             "part is done, have another child check it. Only do yourself what takes one or two calls."),
+    "asked": ("Only start one when the user asks. If one would help a lot, say so and let the user decide."),
 }
 
 # "subagents", "sub-agent", "child agents". Not inside a longer word or a path. `composer::named` in
@@ -62,12 +61,13 @@ def mentioned(text: str) -> str:
 
 
 def _said(now: dict) -> str:
+    most = now["maximum"]
+    many = (f"Try not to have more than {most} running at the same time. The user recommends that number. You can go "
+            "over it when the task needs it." if most else "Run as many at the same time as there is work for.")
     return ("Subagent settings\n\n<subagent_settings>\n"
-            "The user has set how you use subagents, the children that the child tool starts. This holds until they "
-            "change it, and what they ask for in a message comes first.\n"
-            f"- Use them {_USE[now['use']]}\n"
-            f"- Up to {now['count']} run at once. That is a limit and not a goal. More than that wait for a free place.\n"
-            "</subagent_settings>")
+            "The user has set how you use subagents, the children that the child tool starts. If a message asks for "
+            "something else, do what the message says.\n"
+            f"- {_USE[now['use']]}\n- {many}\n</subagent_settings>")
 
 
 def changed(messages: list) -> str:

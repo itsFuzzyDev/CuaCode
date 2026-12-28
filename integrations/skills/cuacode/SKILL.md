@@ -144,8 +144,8 @@ the user can open one, write to it, answer it, stop it, or start one of their ow
 another chat is open and stop when CuaCode closes, but their chats stay and a message continues one. Only
 Clovi can show them, so the tool is not there in other frontends.
 
-`/settings`, Subagents says how many run at once and how much you use them (`subagents` in `config.json`). A
-chat is told of it with the next message.
+`/settings`, Subagents says how much you use them and how many you should run at the same time (`subagents` in
+`config.json`). Nothing enforces that number. A chat is told of a change with the next message.
 
 The subagent files in `~/.cuacode/subagents` and workflows are something else, and use the same `generate()`. Such
 a subagent has its own system prompt, fewer tools and a schema to fill in. A workflow is a script that runs several subagents.

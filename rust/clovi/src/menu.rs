@@ -43,7 +43,7 @@ pub enum Kind {
     Size,
     /// Using apps: which ones, how the agent looks there, and how it is watched.
     Computer,
-    /// The agents a chat starts: how many at once, and how readily.
+    /// The agents a chat starts: how readily, and how many.
     Agents,
     /// Talking to the chat.
     Voice,
@@ -971,7 +971,7 @@ pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, a
         out.push(Item { also: "apps cursor preview accessibility screen recording", ..Item::new(Kind::Computer.title(), said, "computer") });
     }
     if !agents.is_null() {
-        let said = format!("{}, {} at once", eager(agents).0, agents["count"]);
+        let said = format!("{}, maximum {}", eager(agents).0, maximum(agents));
         out.push(Item { also: "child agents workers parallel delegate", ..Item::new(Kind::Agents.title(), said, "agents") });
     }
     let (time, date) = about.style.sample();
@@ -1058,13 +1058,21 @@ pub fn computer(apps: &Value, preview: Size, point: Option<bool>) -> Vec<Item> {
     out
 }
 
-/// How much the agent uses subagents, and what that comes to.
+/// How much the agent uses subagents, and what that means.
 fn eager(agents: &Value) -> (&'static str, &'static str) {
     match text(agents, "use") {
-        "asked" => ("only when I ask", "It says so when one would help"),
-        "often" => ("often", "Splits every task that has parts to split"),
-        "most" => ("as much as possible", "Hands out all it can and has the work checked, which costs the most"),
-        _ => ("when it helps", "For long or separate work"),
+        "asked" => ("only when I ask", "Tells you when one would help"),
+        "often" => ("often", "Splits a task whenever it can"),
+        "most" => ("as much as possible", "Splits everything and checks the results. Uses the most tokens"),
+        _ => ("when it helps", "For long tasks and separate parts"),
+    }
+}
+
+/// How many it is told to run at the same time at most.
+fn maximum(agents: &Value) -> String {
+    match agents["maximum"].as_i64() {
+        Some(most) if most > 0 => most.to_string(),
+        _ => "none".into(),
     }
 }
 
@@ -1073,7 +1081,7 @@ pub fn agents(agents: &Value) -> Vec<Item> {
     let (much, note) = eager(agents);
     vec![
         Item { also: "eager delegate", note, ..Item::new("Use them", much, "use") },
-        Item { also: "count limit parallel", note: "The rest wait. The ones you start do not count", ..Item::new("At once", format!("up to {}", agents["count"]), "count") },
+        Item { also: "count limit parallel", note: "It can go over this when a task needs more", ..Item::new("Recommended maximum", maximum(agents), "maximum") },
     ]
 }
 

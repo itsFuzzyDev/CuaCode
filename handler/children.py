@@ -16,7 +16,7 @@ reader per child. `_lock` is around all of it.
 import collections, functools, json, os, re, subprocess, sys, threading, time, uuid
 from pathlib import Path
 
-from handler import config, subagents
+from handler import config
 from handler.agent import providers
 from handler.session import store
 from handler.session.main import Session
@@ -305,18 +305,10 @@ class Children:
 
     # ---- processes ----
 
-    @_locked
-    def refill(self):
-        """How many may run at once has changed."""
-        self._fill()
-        self._report(now=True)
-
     def _fill(self):
-        """Start whoever waits, for as long as there is room. The person's own go first."""
+        """Start whoever waits."""
         if not self._here: return
-        for child in sorted(self._queue, key=lambda c: not c.task.get("priority")):
-            busy = sum(not c.task.get("priority") and not c.over.is_set() for c in self._live.values())
-            if not child.task.get("priority") and busy >= subagents.read()["count"]: break
+        for child in list(self._queue):
             # Taken by a call of this that a failed start made, or its last process is still saving.
             if child not in self._queue or child.id in self._live: continue
             self._queue.remove(child)

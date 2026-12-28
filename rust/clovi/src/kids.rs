@@ -132,7 +132,7 @@ impl Kid {
         match self.state {
             _ if self.stopping && !self.over() => "Stopping".into(),
             _ if self.paused => "Paused".into(),
-            State::Queued => "Waiting for another one to finish".into(),
+            State::Queued => "Waiting to start".into(),
             State::WaitingUser => match ask.map(|ask| (ask.kind.as_str(), ask.app.as_str())) {
                 Some(("app", app)) => format!("Asking to use {app}"),
                 Some(("permission", _)) if self.doing.what == "call" => format!("Asking permission to {}", steps::to_do(&self.doing.name, &self.doing.args)),
