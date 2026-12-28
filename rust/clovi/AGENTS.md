@@ -104,6 +104,8 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
 
 - **The marks of `needs_you()` and `answered()` are not written here.** Some terminals show them
   as text. quik and fastrs still write them.
+- **The settings are in three groups**: what the agent does, how the app behaves, and this chat. The
+  version is under them on a small line (`Item::small`), which enter still updates or checks.
 - **A setting with several parts is one row and one list.** "Model & permissions", "Compaction", "Computer use",
   "Date & time" and "Notifications" open a list that stays when something in it is chosen, and esc goes back
   to the settings.

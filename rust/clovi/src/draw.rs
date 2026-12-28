@@ -146,7 +146,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         // the lists with headings are seen whole where they can be.
         let most = match m.kind {
             Kind::Models => 14.min(room.saturating_sub(7)).max(ROWS),
-            Kind::Config => 12.min(room.saturating_sub(5)).max(ROWS),
+            Kind::Config => 17.min(room.saturating_sub(5)).max(ROWS),
             Kind::Clock | Kind::Computer | Kind::Apps | Kind::Size => 12.min(room.saturating_sub(5)).max(ROWS),
             _ => ROWS,
         };
@@ -1309,7 +1309,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     // The other name of a command only matters once something is typed that could be it.
     let named = |i: &Item| if menu.typed.is_empty() { i.label.clone() } else { i.shown() };
     // One width for the first column however far the list is scrolled.
-    let widest = all().map(|i| columns(&named(i)) + if i.now { 2 } else { 0 }).max().unwrap_or(0);
+    let widest = all().filter(|i| !i.small).map(|i| columns(&named(i)) + if i.now { 2 } else { 0 }).max().unwrap_or(0);
     // How long an app is still allowed is short, and is what that list is for. So is how
     // each kind of notification is set.
     let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Compaction | Kind::Agents)) && all().any(|i| !i.hint.is_empty());
@@ -1329,6 +1329,11 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
         let on = n == menu.at;
         if on && picker {
             put(buf, edge, y, ">", theme::bright());
+        }
+        if item.small {
+            put(buf, text, y, &dots(&item.label, most), if on { theme::text() } else { theme::gray() });
+            hits.push((Rect { y, height: 1, ..at }, Hit::Row(n)));
+            continue;
         }
         if mark > 0 {
             icons::provider(buf, text, y, &item.value);
@@ -3950,6 +3955,9 @@ a \| b | long<br>one | 1
         feed(&mut app, "status", json!({ "state": "subagents", "maximum": 4, "use": "balanced" }));
         let rows = seen(&mut app, 100, 40);
         assert!(rows.iter().any(|r| r.contains("Subagents") && r.contains("when it helps, maximum 4")), "{rows:#?}");
+        // They are under headings, and the version is on a line of its own at the end.
+        let order: Vec<usize> = ["Agent", "Model & permissions", "App", "Notifications", "This chat", "Folder", "Version"].iter().map(|w| row_of(&rows, w)).collect();
+        assert!(order.is_sorted() && rows[order[6] - 1].is_empty(), "{rows:#?}");
         "subag".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
         app.key(KeyCode::Enter.into());
         app.key(KeyCode::Down.into());

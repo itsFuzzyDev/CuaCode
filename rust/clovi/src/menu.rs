@@ -143,6 +143,8 @@ pub struct Item {
     pub can: Option<Option<Vec<Can>>>,
     /// The heading it goes under.
     group: &'static str,
+    /// Something to know under the list, in gray and in no column.
+    pub small: bool,
 }
 
 /// One row of a list as it is drawn.
@@ -344,7 +346,7 @@ impl Menu {
             let group = self.item(n).filter(|_| self.typed.is_empty()).map_or("", |i| i.group);
             if group != last {
                 out.extend((!out.is_empty()).then_some(Slot::Gap));
-                out.push(Slot::Head(group));
+                out.extend((!group.is_empty()).then_some(Slot::Head(group)));
                 last = group;
             }
             out.push(Slot::Row(n));
@@ -954,12 +956,11 @@ pub struct About {
 pub const COPY: &str = "copy_select";
 
 pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, agents: &Value, about: &About) -> Vec<Item> {
-    let mut out = vec![
-        Item { also: "provider effort permissions helper models", ..Item::new(Kind::Setup.title(), said(snap), "setup") },
-        Item::new("Folder", folder, "cwd"),
-    ];
-    if !compaction.is_null() {
-        out.push(Item { also: "compress summarize limit tokens", ..Item::new(Kind::Compaction.title(), compacts(compaction), "compaction") });
+    let group = "Agent";
+    let mut out = vec![Item { group, also: "provider effort permissions helper models", ..Item::new(Kind::Setup.title(), said(snap), "setup") }];
+    if !agents.is_null() {
+        let said = format!("{}, maximum {}", eager(agents).0, maximum(agents));
+        out.push(Item { group, also: "child agents workers parallel delegate", ..Item::new(Kind::Agents.title(), said, "agents") });
     }
     if !apps.is_null() {
         let said = match rows(apps, "apps").count() {
@@ -968,25 +969,27 @@ pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, a
             1 => "1 app allowed".to_string(),
             n => format!("{n} apps allowed"),
         };
-        out.push(Item { also: "apps cursor preview accessibility screen recording", ..Item::new(Kind::Computer.title(), said, "computer") });
+        out.push(Item { group, also: "apps cursor preview accessibility screen recording", ..Item::new(Kind::Computer.title(), said, "computer") });
     }
-    if !agents.is_null() {
-        let said = format!("{}, maximum {}", eager(agents).0, maximum(agents));
-        out.push(Item { also: "child agents workers parallel delegate", ..Item::new(Kind::Agents.title(), said, "agents") });
+    if !compaction.is_null() {
+        out.push(Item { group, also: "compress summarize limit tokens", ..Item::new(Kind::Compaction.title(), compacts(compaction), "compaction") });
     }
+    let group = "App";
+    out.push(Item { group, ..Item::new(Kind::Notify.title(), about.notify.said(), "notify") });
     let (time, date) = about.style.sample();
-    out.push(Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock"));
-    out.push(Item::new(Kind::Notify.title(), about.notify.said(), "notify"));
+    out.push(Item { group, ..Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock") });
     if let Some(on) = about.voice {
-        out.push(Item { also: "voice microphone", ..Item::new(Kind::Voice.title(), on, "dictation") });
+        out.push(Item { group, also: "voice microphone", ..Item::new(Kind::Voice.title(), on, "dictation") });
     }
-    out.push(Item::new("Copy what I select", if about.copy { "on" } else { "off, ctrl+c to copy" }, COPY));
+    out.push(Item { group, ..Item::new("Copy what I select", if about.copy { "on" } else { "off, ctrl+c to copy" }, COPY) });
+    let group = "This chat";
+    out.push(Item { group, ..Item::new("Folder", folder, "cwd") });
     let used = snap.context_used.max(0);
     if snap.context_max > 0 {
         let said = format!("{} of {} used", steps::amount(used), steps::amount(snap.context_max));
-        out.push(Item::new("Context", said, "context"));
+        out.push(Item { group, ..Item::new("Context", said, "context") });
     }
-    out.push(Item::new("Version", &about.version, about.does));
+    out.push(Item { small: true, also: "update", ..Item::new(format!("Version {}", about.version), "", about.does) });
     out
 }
 
