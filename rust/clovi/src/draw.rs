@@ -408,6 +408,24 @@ fn orbit(buf: &mut Buffer, on: Rect, light: Color, at: Duration) {
     }
 }
 
+/// A light going up one side of a box, over the top and down the other, for one with no bottom of
+/// its own. It goes out at the end and comes again.
+fn arch(buf: &mut Buffer, on: Rect, light: Color, at: Duration) {
+    let (right, foot) = (on.right() - 1, on.bottom() - 1);
+    let up = (on.y + 1..foot).rev().map(|y| (on.x, y));
+    let down = (on.y + 1..foot).map(|y| (right, y));
+    let cells: Vec<_> = up.chain((on.x..=right).map(|x| (x, on.y))).chain(down).collect();
+    let reach = 10.0;
+    let head = (at.as_secs_f32() * PACE * 0.7) % (cells.len() as f32 + reach);
+    for (n, at) in cells.into_iter().enumerate() {
+        let behind = head - n as f32;
+        if (0.0..reach).contains(&behind) {
+            let cell = &mut buf[at];
+            cell.set_fg(theme::mix(cell.fg, light, 1.0 - behind / reach));
+        }
+    }
+}
+
 fn bold(colour: Color) -> Style {
     Style::new().fg(colour).add_modifier(Modifier::BOLD)
 }
@@ -506,9 +524,13 @@ fn chip(buf: &mut Buffer, room: Rect, border: bool, app: &mut App) {
     let over = app.hover.is_some_and(|p| on.contains(p));
     let (tone, light) = if need { (theme::amber(), theme::bright()) } else { (theme::worker(), theme::worker()) };
     if border {
+        // The line it stands on is the message's, and keeps the colour of that.
+        let foot = Rect { y: on.bottom() - 1, height: 1, ..on };
+        let line: Vec<_> = foot.positions().map(|at| buf[at].clone()).collect();
         edged(buf, on, if over { theme::gray() } else { theme::line() });
+        foot.positions().zip(line).for_each(|(at, cell)| buf[at] = cell);
         if busy {
-            orbit(buf, Rect { height: 2, ..on }, tone, app.born.elapsed());
+            arch(buf, on, tone, app.born.elapsed());
         }
     }
     let (x, y) = (on.x + 2, room.y);
@@ -3972,6 +3994,17 @@ a \| b | long<br>one | 1
         let x = rows[y].chars().position(|c| c == '1').unwrap() - 2;
         let at = |y: usize, x: usize| rows[y].chars().nth(x);
         assert_eq!((at(y - 1, x), at(y + 1, x)), (Some('╭'), Some('┴')), "{}", rows.join("\n"));
+        // Whatever light is on the box, the line it stands on is one colour from end to end.
+        app.hover = Some(Position::new(x as u16 + 3, y as u16));
+        for _ in 0..12 {
+            app.born -= Duration::from_millis(90);
+            let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            term.draw(|f| draw(f, &mut app)).unwrap();
+            let cells = term.backend().buffer();
+            let foot: Vec<Color> = (x as u16 - 2..x as u16 + 28).map(|x| cells[(x, y as u16 + 1)].fg).collect();
+            assert!(foot.iter().all(|c| *c == foot[0]), "{foot:?}");
+        }
+        app.hover = None;
         // The same press that opens the board closes it, by the key too.
         click(&mut app, x as u16 + 3, y as u16);
         assert_eq!(app.view, View::Board);
