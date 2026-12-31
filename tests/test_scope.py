@@ -63,6 +63,19 @@ def here(w):
 def say(w, text): return list(w.turn(text))
 
 
+def test_yolo_is_another_name_for_off():
+    w = start()
+    said = tell(w, "permission.mode", mode="yolo", scope="all")
+    assert w.mode == "off" and on_file()[3] == "off", "what is stored is what it was always called"
+    assert any("Permissions set to yolo" in str(d.get("token", d)) for _, d in said), said
+    assert next(d for _, d in said if d.get("state") == "permission")["mode"] == "off"
+    tell(w, "permission.mode", mode="off", scope="all")
+    assert w.mode == "off"
+    json.dump({**config.load(), "permission": {"mode": "yolo"}}, open(config.path(), "w"))
+    config._cache.clear()
+    assert config.permission_mode() == "off", "a file that says yolo is read too"
+
+
 FILE = ("anthropic", "a1", "low", "ask")
 
 

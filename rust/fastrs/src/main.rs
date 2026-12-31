@@ -1029,7 +1029,7 @@ impl App {
             said.push(format!("{} turns", snap.turns));
         }
         if !snap.mode.is_empty() {
-            said.push(format!("perms {}", snap.mode));
+            said.push(format!("perms {}", cuacode::setting::mode_name(&snap.mode)));
         }
         // What the agent may not stop before. Last, because it is the longest.
         if snap.goal.checking {
@@ -1686,10 +1686,10 @@ impl App {
                 match arg.as_str() {
                     // On its own it is the question, and the list is the answer.
                     "" => self.pick_permissions(),
-                    mode @ ("ask" | "auto" | "bypass" | "off") => {
-                        self.act("permission.mode", serde_json::json!({ "mode": mode }));
-                    }
-                    other => self.say(format!("permissions: no mode called {other} (ask, auto, bypass, off)")),
+                    typed => match cuacode::setting::mode(typed) {
+                        Some(mode) => self.act("permission.mode", serde_json::json!({ "mode": mode })),
+                        None => self.say(format!("permissions: no mode called {typed} (ask, auto, bypass, yolo)")),
+                    },
                 }
                 return;
             }
@@ -4636,7 +4636,7 @@ mod tests {
         assert_eq!(app.menu.as_ref().expect("no modes").kind, Kind::Permissions);
         let modes = menu::modes("ask");
         let rows: Vec<&str> = modes.iter().map(|i| i.label.as_str()).collect();
-        assert_eq!(rows, ["ask", "auto", "bypass", "off"]);
+        assert_eq!(rows, ["ask", "auto", "bypass", "yolo"]);
         assert!(modes[0].hint.contains("acting now"), "the mode in use is marked");
         assert!(modes[1].hint.is_empty(), "the others are not");
         assert!(app.log.rows.is_empty(), "the command was said to the conversation");

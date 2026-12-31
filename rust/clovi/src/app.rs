@@ -1680,7 +1680,7 @@ impl App {
                 }
             }
             ("permissions", _) => match scoped(arg) {
-                (mode @ ("ask" | "auto" | "bypass" | "off"), here) => self.set(Setting::Permissions, mode, "", here),
+                (typed, here) if let Some(mode) = setting::mode(typed) => self.set(Setting::Permissions, mode, "", here),
                 _ => self.pick(Kind::Permissions),
             },
             ("provider", "") => self.pick(Kind::Providers),

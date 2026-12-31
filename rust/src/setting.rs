@@ -18,6 +18,19 @@ pub const KEYS: &str = "enter for all chats, tab for this chat only";
 /// What is said beside a value that is this chat's alone.
 pub const ALONE: &str = "this chat only";
 
+/// The mode that never asks is `off` on the wire and in the config, and yolo on screen.
+pub const YOLO: &str = "yolo";
+
+/// What a permission mode is called on screen.
+pub fn mode_name(mode: &str) -> &str {
+    if mode == "off" { YOLO } else { mode }
+}
+
+/// The worker's word for a mode that was typed, under either of its names.
+pub fn mode(typed: &str) -> Option<&'static str> {
+    ["ask", "auto", "bypass", "off"].into_iter().find(|mode| *mode == typed || mode_name(mode) == typed)
+}
+
 /// Typed after a value, it is for this chat only: `/permissions off -s`. The worker reads
 /// it off its own commands, and this is for the ones a screen answers itself.
 pub fn scoped(arg: &str) -> (&str, bool) {
@@ -51,7 +64,7 @@ impl Setting {
             Setting::Provider => ("provider", snap.provider.clone()),
             Setting::Model => ("model", snap.model.clone()),
             Setting::Effort => ("effort", snap.effort.to_lowercase()),
-            Setting::Permissions => ("mode", snap.mode.clone()),
+            Setting::Permissions => ("mode", mode_name(&snap.mode).to_string()),
         };
         if value.is_empty() || !snap.own.iter().any(|own| own == key) { value } else { format!("{value}, {ALONE}") }
     }
@@ -65,6 +78,13 @@ mod tests {
     fn a_choice_says_who_it_is_for() {
         assert_eq!(Setting::Model.choose("m", "p", true), ("provider.set", json!({ "name": "p", "model": "m", "scope": "chat" })));
         assert_eq!(Setting::Permissions.choose("off", "", false), ("permission.mode", json!({ "mode": "off", "scope": "all" })));
+    }
+
+    #[test]
+    fn the_mode_that_never_asks_has_two_names() {
+        assert_eq!((mode("yolo"), mode("off"), mode("ask"), mode("sideways")), (Some("off"), Some("off"), Some("ask"), None));
+        assert_eq!((mode_name("off"), mode_name("auto")), ("yolo", "auto"));
+        assert_eq!(Setting::Permissions.now(&Snapshot { mode: "off".into(), ..Snapshot::default() }), "yolo");
     }
 
     #[test]

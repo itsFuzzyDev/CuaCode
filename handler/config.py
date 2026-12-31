@@ -15,6 +15,15 @@ DEFAULTS = {"active": "ollama", "vision": "", "providers": {}, "always_skills": 
 # its own copy of the four names, so a fifth mode would have been accepted by one
 # and rewritten to "ask" by the other.
 MODES = ("ask", "auto", "bypass", "off")
+# The name people see and type for the last one. It is stored and sent as `off`.
+YOLO = "yolo"
+
+def mode_of(typed) -> str:
+    """The stored word for a permission mode, under either of its names."""
+    word = str(typed or "ask").strip().lower()
+    return "off" if word == YOLO else word
+
+def mode_name(mode: str) -> str: return YOLO if mode == "off" else mode
 
 def path() -> Path: return store.home() / "config.json"
 
@@ -248,19 +257,20 @@ def set_compact(value, key: str = "compact") -> dict:
 def permission_mode(cfg: dict = None) -> str:
     """Which of ask | auto | bypass | off governs tool permission prompts. ask (the default) puts each
     call to the user; auto settles the plain ones by rule and hands the rest to a small model; bypass runs all but the
-    irreversible calls, which go to the same model and then to the user if it says no; off never asks.
-    Unknown values land on ask.
+    irreversible calls, which go to the same model and then to the user if it says no; off never asks,
+    and is called yolo wherever a person sees it. Unknown values land on ask.
     """
     p = (cfg or current()).get("permission")
     if isinstance(p, dict):
-        mode = (p.get("mode") or "ask").strip().lower()
+        mode = mode_of(p.get("mode"))
     else:
-        mode = (p or "ask").strip().lower()
+        mode = mode_of(p)
     return mode if mode in MODES else "ask"
 
 def set_permission_mode(mode: str) -> dict:
     """The mode every chat asks by, unless it has one of its own. Who decides in auto stays."""
-    if mode not in MODES: raise ValueError(f"There is no permission mode called {mode}. Choose one of {', '.join(MODES)}.")
+    mode = mode_of(mode)
+    if mode not in MODES: raise ValueError(f"There is no permission mode called {mode}. Choose one of {', '.join(map(mode_name, MODES))}.")
     cfg = load()
     was = cfg.get("permission")
     cfg["permission"] = {**(was if isinstance(was, dict) else {"provider": "", "model": ""}), "mode": mode}

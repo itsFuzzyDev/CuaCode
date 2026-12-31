@@ -110,8 +110,8 @@ Tell the user:
   that box's sessions. `/cwd <path>` sets the directory before the first message, and not after it.
 - The worker runs on the box in a tmux pane (`Host::pane`, with its output in `~/.cuacode/live/cua.log`).
   Closing the frontend or this machine does not stop it. `ctrl-d` disconnects and `ctrl-g` reconnects.
-- That worker is started with `--detached`, so its permission mode is `off`, because nobody may be there
-  to answer.
+- That worker is started with `--detached`, so its permission mode is `off` (`yolo` on screen), because nobody
+  may be there to answer.
 - The box needs `tmux` and the same version of CuaCode. An older checkout does not know `--detached`.
 - A frontend never sends its own directory to a box, because that path does not exist there.
 

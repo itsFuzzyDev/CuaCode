@@ -418,7 +418,7 @@ def _background_kill(w, env):
 
 
 def _permission_mode(w, env):
-    mode = (env.data.get("mode") or "ask").lower()
+    mode = config.mode_of(env.data.get("mode"))
     if (here := _here(env)) is not None:
         _said(w, env, w.choose_mode(mode, here))
     else:

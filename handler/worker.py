@@ -248,12 +248,13 @@ class Worker:
         return f"Effort set to {level or 'automatic'} {self._keep(here, effort=level)}"
 
     def choose_mode(self, mode: str, here: bool = False) -> str:
-        if self.detached: raise Refused("Permissions stay off on this computer, because nobody is there to answer.")
+        if self.detached: raise Refused("Permissions stay on yolo on this computer, because nobody is there to answer.")
+        mode = config.mode_of(mode)
         if mode not in config.MODES:
-            raise Refused(f"There is no permission mode called {mode}. Choose ask, auto, bypass or off.")
+            raise Refused(f"There is no permission mode called {mode}. Choose ask, auto, bypass or yolo.")
         if not here: config.set_permission_mode(mode)
         self.standing_mode = ""
-        return f"Permissions set to {mode} {self._keep(here, mode=mode)}"
+        return f"Permissions set to {config.mode_name(mode)} {self._keep(here, mode=mode)}"
 
     def choose_helper(self, roles: list, name: str, model: str = "", here: bool = False) -> str:
         """Give side jobs to a model. All of them are checked before any is given."""

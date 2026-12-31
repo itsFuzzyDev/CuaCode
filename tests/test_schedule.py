@@ -127,7 +127,7 @@ Say hello from Markdown.
 """)
 write("scheduled/at/job.md", """---
 at: "2026-12-01 10:00"
-permissions: "off"
+permissions: "yolo"
 ---
 From a file with frontmatter.
 """)
@@ -144,6 +144,7 @@ check("toml limits", by_name["toml"]["max_rounds"] == 4)
 check("tools", by_name["toml"]["tools"] == ["file", "shell"])
 check("markdown body is the prompt", by_name["md"]["prompt"] == "Say hello from Markdown.")
 check("yaml off reads as off", by_name["md"]["permissions"] == "off")
+check("yolo reads as off", by_name["at"]["permissions"] == "off")
 check("markdown disabled", by_name["md"]["enabled"] is False)
 check("at from frontmatter", by_name["at"]["kind"] == "at")
 

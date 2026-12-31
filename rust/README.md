@@ -159,7 +159,7 @@ run is decided:
 | project | where the session stands | only until the session has started |
 | provider | which account answers | always |
 | model | which model on that account | always |
-| permissions | `ask`, `auto`, `bypass`, `off` | always |
+| permissions | `ask`, `auto`, `bypass`, `yolo` | always |
 
 The location chip locks the moment a session is selected, and wears a lock rather
 than a chevron so it reads as settled instead of broken. That is the worker's own

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use cuacode::hosts::Host;
 use cuacode::models::{Can, Model, Models};
 use cuacode::session::Snapshot;
-use cuacode::setting::{ALONE, Setting};
+use cuacode::setting::{ALONE, Setting, mode_name};
 use cuacode::steps;
 use serde_json::{Value, json};
 
@@ -771,7 +771,7 @@ pub fn permissions(now: &str) -> Vec<Item> {
         ("off", "Never asks"),
     ]
     .iter()
-    .map(|(mode, said)| Item::new(*mode, *said, *mode).current(*mode == now))
+    .map(|(mode, said)| Item { also: if *mode == "off" { "off" } else { "" }, ..Item::new(mode_name(mode), *said, *mode).current(*mode == now) })
     .collect()
 }
 
@@ -1172,7 +1172,7 @@ fn said(snap: &Snapshot) -> String {
     let mut out: Vec<String> = Vec::new();
     out.extend(Some(snap.model.clone()).filter(|m| !m.is_empty()));
     out.extend(Some(&snap.effort).filter(|e| !e.is_empty()).map(|e| format!("{} effort", e.to_lowercase())));
-    out.extend(Some(&snap.mode).filter(|m| !m.is_empty()).map(|m| format!("permissions {m}")));
+    out.extend(Some(&snap.mode).filter(|m| !m.is_empty()).map(|m| format!("permissions {}", mode_name(m))));
     out.join(", ")
 }
 

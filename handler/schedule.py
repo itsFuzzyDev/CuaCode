@@ -391,6 +391,8 @@ def load_job(folder: Path) -> dict:
     if isinstance(permission, dict):
         permission = permission.get("mode", "off")
     permission = str(permission).strip().lower()
+    if permission == "yolo":        # what the screens call it
+        permission = "off"
     if permission != "off":
         raise ValueError(f'permissions must be "off" for a scheduled run (got {permission!r})')
     tools = raw.get("tools")
