@@ -1675,11 +1675,14 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     // The line under it: who answers, how hard, and how full the window is.
     let snap = app.snap();
     let (used, most) = (snap.context_used, snap.context_max);
-    let context = match (most > 0, fit.narrow) {
+    let about = if snap.context_guess { "~" } else { "" };
+    let context = match (snap.context(), most > 0, fit.narrow) {
+        (None, true, false) => format!("/{}", whole(most)),
+        (None, ..) => String::new(),
         // How much the model can hold is not always known. How much it was sent is.
-        (false, _) => if used > 0 { whole(used) } else { String::new() },
-        (_, true) => format!("{}%", used * 100 / most),
-        _ => format!("{}/{}", whole(used), whole(most)),
+        (_, false, _) => if used > 0 { format!("{about}{}", whole(used)) } else { String::new() },
+        (_, _, true) => format!("{about}{}%", used * 100 / most),
+        _ => format!("{about}{}/{}", whole(used), whole(most)),
     };
     let end = end - columns(&context) as u16;
     put(buf, end, y, &context, if most > 0 && used * 100 > most * 85 { theme::amber() } else { theme::gray() });
@@ -2929,6 +2932,22 @@ while read -r line; do echo "$line" >> told; case "$line" in *'"mic":"b"'*) echo
         let rows = seen(&mut app, 100, 40);
         assert_eq!(rows.iter().filter(|r| r.contains("HOST_KEY")).count(), 1, "{rows:#?}");
         assert!(rows.iter().any(|r| r.contains("╭") && r.contains(" No API key ")), "{rows:#?}");
+    }
+
+    /// After a compaction the size is an estimate and says so, and one that nobody knows is not 0.
+    #[test]
+    fn the_context_after_a_compaction_is_not_empty() {
+        let mut app = App::new(None);
+        app.still.model = "m".into();
+        app.still.context_max = 1_000_000;
+        let has = |app: &mut App, w: u16, said: &str| seen(app, w, 30).iter().any(|r| r.contains(said));
+        assert!(has(&mut app, 100, " 0/1m"), "a new chat");
+        (app.still.msgs, app.still.context_used, app.still.context_guess) = (12, 85_000, true);
+        assert!(has(&mut app, 100, " ~85k/1m") && has(&mut app, 36, " ~8%"));
+        app.still.context_guess = false;
+        assert!(has(&mut app, 100, " 85k/1m"));
+        app.still.context_used = 0;
+        assert!(has(&mut app, 100, " /1m") && !has(&mut app, 100, "0/1m") && !has(&mut app, 36, "0%"));
     }
 
     /// A long chat says when the provider has probably let go of it, and nothing says so

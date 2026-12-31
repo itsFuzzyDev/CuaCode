@@ -66,6 +66,8 @@ pub struct Snapshot {
 
     pub context_left: i64,
     pub context_used: i64,
+    /// That is an estimate, until the next reply after a compaction.
+    pub context_guess: bool,
     /// When the provider probably lets go of the prompt of a long chat, or 0. See [`crate::cache`].
     pub cache_ends: i64,
     /// When the last reply of a long chat was, or 0.
@@ -186,6 +188,12 @@ pub fn compact_state(snap: &mut Snapshot, stage: &str, folded: i64, freed: i64) 
 }
 
 impl Snapshot {
+    /// How many tokens of the context the chat takes, and whether that is an estimate. `None` when
+    /// nobody knows, which is not the same as the 0 of a chat that has had no answer yet.
+    pub fn context(&self) -> Option<(i64, bool)> {
+        (self.context_used > 0 || self.msgs <= 1).then_some((self.context_used.max(0), self.context_guess))
+    }
+
     /// Fold one event in.
     pub fn apply(&mut self, ev: &Event) {
         let p = &ev.payload;
@@ -238,7 +246,7 @@ impl Snapshot {
             self.context_left = n;
         }
         if let Some(n) = p.context_used {
-            self.context_used = n;
+            (self.context_used, self.context_guess) = (n, p.context_guess);
         }
         if let Some(n) = p.context_max {
             self.context_max = n;
@@ -294,10 +302,10 @@ impl Snapshot {
             compact_state(self, p.stage.as_deref().unwrap_or(""),
                           p.folded.unwrap_or(0), p.freed.unwrap_or(0));
             (self.compact_step, self.compact_steps) = (p.step.unwrap_or(0), p.steps.unwrap_or(0));
-            // It ended with every call answered, so the chat is a new and shorter one. How
-            // full that is, nobody has measured until the next round is billed.
-            if self.compacting == "done" && self.compact_steps > 0 && self.compact_step == self.compact_steps {
-                (self.context_used, self.context_left) = (0, 0);
+            // It ended with every call answered, so the chat is a new and shorter one. The size
+            // it had is wrong now, also where the worker does not say what the new one is.
+            if p.context_used.is_none() && self.compacting == "done" && self.compact_steps > 0 && self.compact_step == self.compact_steps {
+                (self.context_used, self.context_left, self.context_guess) = (0, 0, false);
             }
         }
         // Cleared by any state that says a turn ended, like the knock above: a
@@ -765,6 +773,23 @@ mod tests {
         assert_eq!((snap.context_used, snap.context_max), (0, 0));
         assert_eq!(snap.tps, 0.0);
         assert!(snap.error.is_empty() && snap.peer_waiting.is_none());
+    }
+
+    /// The size from before a compaction never stays, and the new one is an estimate until the
+    /// next reply is counted.
+    #[test]
+    fn a_compaction_changes_how_full_the_context_is() {
+        let mut snap = Snapshot::default();
+        assert_eq!(snap.context(), Some((0, false)), "an empty chat");
+        let mut hear = |data: &str| {
+            snap.apply(&crate::wire::parse(&format!(r#"{{"type":"status","id":"a","data":{data}}}"#)).unwrap());
+            snap.context()
+        };
+        assert_eq!(hear(r#"{"state":"session","context_used":239000,"msg_count":40}"#), Some((239_000, false)));
+        assert_eq!(hear(r#"{"state":"compacting","stage":"done","step":0,"steps":3}"#), Some((239_000, false)), "it was stopped");
+        assert_eq!(hear(r#"{"state":"compacting","stage":"done","step":3,"steps":3,"context_used":85000,"context_guess":true}"#), Some((85_000, true)));
+        assert_eq!(hear(r#"{"state":"usage","context_used":80000,"context_guess":false}"#), Some((80_000, false)));
+        assert_eq!(hear(r#"{"state":"compacting","stage":"done","step":3,"steps":3}"#), None, "a worker that does not say");
     }
 
     #[test]

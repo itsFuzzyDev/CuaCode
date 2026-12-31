@@ -19,7 +19,7 @@ os.environ["CUACODE_HOME"] = tempfile.mkdtemp(prefix="compact-worker-")
 # A frontend that stays. With stdin closed the worker takes it to be gone, and stops.
 sys.stdin = os.fdopen(os.pipe()[0])
 
-from handler import protocol, worker
+from handler import commands, protocol, worker
 from handler.agent import compact
 from handler.agent import main as loop
 from handler.session import store
@@ -148,6 +148,7 @@ def test_one_asked_for_by_hand():
     stages = [d for kind, d in SENT if d.get("state") == "compacting"]
     assert [stages[0]["stage"], stages[1]["stage"], stages[-1]["stage"]] == ["start", "step", "done"], stages
     assert stages[-1]["step"] == stages[-1]["steps"] > 0, "a done that did it says so"
+    assert not any("context_used" in s for s in stages[:-1])
     told = [d for _, d in SENT if d.get("compacted")]
     assert len(told) == 1 and told[0]["compacted"]["note"] == "THE NOTE" and told[0]["compacted"]["said"] == 1, told
     # What the context went from and to, in the chat and on the record it reopens from. The
@@ -156,6 +157,10 @@ def test_one_asked_for_by_hand():
     assert did["used"] > did["now"] > compact.tokens(w.messages), did
     kept = store.read_jsonl(w.sess.dir / "messages.jsonl")[0]["shown"]
     assert (kept["used"], kept["now"]) == (did["used"], did["now"])
+    # The screen has the new size at once, and again when the chat is opened later.
+    assert (stages[-1]["context_used"], stages[-1]["context_guess"]) == (did["now"], True), stages[-1]
+    again = commands._session_fields(w)
+    assert (again["context_used"], again["context_guess"]) == (did["now"], True), again
     assert len(w.messages) < before and "THE NOTE" in str(w.messages[0]["content"])
     assert store.read_jsonl(w.sess.dir / "messages.jsonl")[0]["t"] == "compact"
 

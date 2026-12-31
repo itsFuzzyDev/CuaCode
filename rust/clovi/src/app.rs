@@ -566,7 +566,9 @@ impl App {
                     to.clone_from(said);
                 }
             }
-            still.context_used = p.context_used.unwrap_or(still.context_used);
+            if let Some(used) = p.context_used {
+                (still.context_used, still.context_guess) = (used, p.context_guess);
+            }
             still.context_max = p.context_max.unwrap_or(still.context_max);
             app.log.apply(&ev);
         }

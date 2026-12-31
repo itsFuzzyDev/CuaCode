@@ -89,6 +89,9 @@ There are five groups:
   provider has probably let go of this chat's prompt, in seconds since 1970. It is 0 for a
   chat under 100k tokens and where there is nothing to go by. See `handler/cachelife.py`.
   `replied`, with it, is when the last reply of such a chat was, for one that is opened again.
+  `context_used` is how many tokens of the context the chat takes, after every round and when it
+  is opened again. It is the provider's count, except between a compaction and the next reply:
+  then it is an estimate, and `context_guess` is true. It is absent when nobody knows.
 - **the menus** — `command.list`, `skill.list`, `fs.list`, `fs.find`, `dir.list`,
   `provider.list`, `session.list`, `tool.detail`, `context.report`,
   `usage.report`. These are `direct`: the loop is inside a turn for its whole
@@ -199,7 +202,8 @@ replayed `user` token has it too, with `picture` only `true`. A typed `answer` t
    - `{"state":"compacting"}` — the conversation is being compacted. `stage` is `start`, then
      `step` for each of its model calls that comes back (`step` of `steps`), then `done`.
      `step` equals `steps` on a `done` that compacted, and is 0 on one that was stopped or
-     failed and changed nothing. `cancel` stops it.
+     failed and changed nothing. `cancel` stops it. A `done` that compacted has the new
+     `context_used`.
    - `{"state":"goal"}` — `goal` was set, checked, paused or ended. `{}` means there is none.
      `text` is the goal, `since` when it was set (seconds since 1970), `checks` how many checks
      found it not met, and `checking` whether one is running. `last` is what the latest check

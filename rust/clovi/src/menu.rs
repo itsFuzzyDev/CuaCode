@@ -995,9 +995,12 @@ pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, a
     out.push(Item { group, ..Item::new("Copy what I select", if about.copy { "on" } else { "off, ctrl+c to copy" }, COPY) });
     let group = "This chat";
     out.push(Item { group, ..Item::new("Folder", folder, "cwd") });
-    let used = snap.context_used.max(0);
     if snap.context_max > 0 {
-        let said = format!("{} of {} used", steps::amount(used), steps::amount(snap.context_max));
+        let most = steps::amount(snap.context_max);
+        let said = match snap.context() {
+            Some((used, guess)) => format!("{}{} of {most} used", if guess { "~" } else { "" }, steps::amount(used)),
+            None => format!("holds {most}"),
+        };
         out.push(Item { group, ..Item::new("Context", said, "context") });
     }
     out.push(Item { small: true, also: "update", ..Item::new(format!("Version {}", about.version), "", about.does) });

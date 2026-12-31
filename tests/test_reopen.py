@@ -95,6 +95,17 @@ def test_how_full_a_reopened_chat_is():
     assert said([{"t": "user", "ts": at(1), "text": "hi"}]) == {}
 
 
+def test_a_compacted_chat_reopens_with_the_size_it_came_to():
+    said = context.how_full
+    old = {"t": "assistant", "ts": at(4), "u": {"in": 239000, "out": 30}}
+    did = {"t": "compact", "ts": at(10), "text": "x", "shown": {"used": 239030, "now": 85000}}
+    assert said([did, old]) == {"input": 85000, "output": 0, "guess": True}
+    # The next reply has the real one.
+    assert said([did, old, {"t": "assistant", "ts": at(12), "u": {"in": 80000, "out": 12}}]) == {"input": 80000, "output": 12}
+    # One from before the size was kept has nothing to say, and neither has an empty chat.
+    assert said([{"t": "compact", "ts": at(10), "text": "x"}, old]) == {} == said([])
+
+
 def test_a_compacted_history_claims_nothing_for_the_turn_whose_records_are_gone():
     records = [
         {"t": "user", "ts": at(0), "text": "first"},
