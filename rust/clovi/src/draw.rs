@@ -631,6 +631,10 @@ fn board(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
                 put(buf, left + 2, y, &format!("+{more} finished"), theme::gray());
                 Pick::More
             }
+            Entry::Less => {
+                put(buf, left + 2, y, "Show less", theme::gray());
+                Pick::More
+            }
             Entry::Row(pick) => pick.clone(),
         };
         let lit = app.hover.is_some_and(|p| on.contains(p));
@@ -4137,6 +4141,26 @@ a \| b | long<br>one | 1
         press(&mut app, KeyCode::Down, KeyModifiers::NONE);
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.view, View::Chat, "the first row is the chat itself");
+    }
+
+    #[test]
+    fn the_finished_ones_open_and_close_again() {
+        let mut app = working();
+        let old: Vec<Value> = (0..20).map(|n| kid(&format!("k{n}"), &format!("Old {n}."), "done")).collect();
+        with_kids(&mut app, json!(old));
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        let listed = |app: &mut App| seen(app, 100, 40).iter().filter(|r| r.contains("Old ")).count();
+        let few = listed(&mut app);
+        for _ in 0..2 {
+            let y = row_of(&seen(&mut app, 100, 40), &format!("+{} finished", 20 - few));
+            click(&mut app, 10, y as u16);
+            assert_eq!(listed(&mut app), 20);
+            let y = row_of(&seen(&mut app, 100, 40), "Show less");
+            click(&mut app, 10, y as u16);
+            assert_eq!(listed(&mut app), few);
+        }
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(listed(&mut app), 20, "the line stays chosen, and Enter opens it too");
     }
 
     #[test]
