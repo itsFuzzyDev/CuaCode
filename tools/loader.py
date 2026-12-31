@@ -58,8 +58,8 @@ class Tool:
     # because it is the tool that decides what "deleted" means (the file tool puts
     # what it removes in the Trash; shell can wipe a disk).
     irreversible: Callable = None
-    # For such a call: why no model may approve it for the user, or "", and the
-    # directory it runs in, for the model that may.
+    # Both are for irreversible calls. person_only says why only the user may approve
+    # one, or "". runs_in is the directory it runs in, which the model is told.
     person_only: Callable = None
     runs_in: Callable = None
 

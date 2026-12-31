@@ -418,14 +418,14 @@ class Worker:
         return decider.decide(ctx, tool, name, args, preview, tail)
 
     def bypass_decide(self, tool, name: str, args: dict, preview: dict, tail: str, ctx) -> tuple:
-        """The same for bypass mode, where ordinary calls answer themselves. One that cannot be undone
-        goes to the model, which says yes to ordinary cleanup, and to the user when it says no.
+        """The bypass gate. Ordinary calls run. One that cannot be undone goes to the model, and to the
+        user if the model says no.
 
         Which calls those are is the tool's own answer (`Tool.irreversible`), not a
         list of tool names kept here: this said `if name == "shell"`, so a second
         tool that could wipe something would have been waved through by a gate
-        written to catch exactly that. The few that no model may approve are its
-        answer too (`Tool.person_only`).
+        written to catch exactly that. The tool also says
+        which calls only the user may approve (`Tool.person_only`).
         """
         if tool is None: return True, ""
         try:
@@ -441,16 +441,15 @@ class Worker:
         return decider.decide(ctx, tool, name, args, preview, tail, system=decider.DELETES, cwd=cwd)
 
     def screen(self, tool, name: str, args: dict, preview: dict, tail: str, ctx) -> tuple:
-        """Whether a call may run without asking, and why it may not. Read at each call and not once a
-        turn, because the mode, or that of a child's parent, can become a stricter one meanwhile."""
+        """Whether a call may run without asking, and if not, why. This reads the mode at every call,
+        because the user can switch to a stricter one during a turn."""
         if self.mode == "off": return True, ""
         if self.mode == "auto": return self.auto_decide(tool, name, args, preview, tail, ctx)
         if self.mode == "bypass": return self.bypass_decide(tool, name, args, preview, tail, ctx)
         return False, None
 
     def gate(self) -> tuple:
-        """Who a call that needs asking goes to, for the mode in force: the user, and what looks at it
-        before them.
+        """Who decides on a call that needs asking, as (the user, the screen that goes first).
 
         Returned rather than applied, so a mode with nobody to ask answers None and
         the run proceeds instead of hanging on a question nothing will ever answer.

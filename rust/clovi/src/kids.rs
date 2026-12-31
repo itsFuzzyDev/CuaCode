@@ -58,7 +58,7 @@ pub struct Kid {
     pub state: State,
     /// The person started it, and not the agent.
     pub priority: bool,
-    /// The agent hears of it with the next message.
+    /// The agent has not heard about it yet and will with the next message.
     pub untold: bool,
     pub paused: bool,
     pub stopping: bool,
@@ -243,8 +243,7 @@ impl Kids {
         self.list.iter().filter(|kid| kid.group() == Group::Needs).count()
     }
 
-    /// What the agent will hear with the next message, in full and in short. It is silent: nobody
-    /// asked the agent for it, so it starts nothing.
+    /// What the agent will hear with the next message, as a long and a short line.
     pub fn untold(&self) -> Option<[String; 2]> {
         let told: Vec<&Kid> = self.list.iter().filter(|kid| kid.untold).collect();
         let what = match told[..] {
@@ -255,7 +254,7 @@ impl Kids {
                 State::Cancelled => "was stopped",
                 _ => "started",
             }),
-            _ => format!("news of {} subagents", told.len()),
+            _ => format!("updates from {} subagents", told.len()),
         };
         Some([format!("Your next message also tells the agent: {what}"), format!("Also tells: {what}")])
     }

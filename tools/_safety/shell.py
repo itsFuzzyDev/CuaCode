@@ -2,7 +2,7 @@
 
 A yes here skips the permission prompt, so anything not understood (an unknown command, a construct the tokenizer cannot take apart, a flag not on the list) comes back unsafe and the user is asked as before, and the list grows only by deliberate addition.
 Three checks, in order: the raw text for redirects and command substitutions, which make the tokens meaningless; each segment split on its separators, since `date && rm -rf /` is not the `date` its first token says; each command's name against the read-only set, then its flags, since half of them have a mode that writes.
-`destructive` asks the opposite question with the same tokenizer, because bypass mode asks nothing and this is then the only thing between the user and the machine, so it names the few calls there is nothing to undo after. A model looks at those first. `person_only` names the ones it may not approve.
+`destructive` asks the opposite question with the same tokenizer, because bypass mode asks nothing and this is then the only thing between the user and the machine, so it names the few calls there is nothing to undo after. A model checks those first, except the ones `person_only` keeps for the user.
 """
 import os
 import re
@@ -236,12 +236,12 @@ def destructive(command: str) -> str:
                 return "diskutil erases a disk"
     return ""
 
-# The folders in a home that hold what a person made. Deleting a whole one is never cleanup.
+# The folders in a home that hold a person's own files. Deleting a whole one is never cleanup.
 _OWN = {"desktop", "documents", "downloads", "library", "movies", "music", "pictures", "videos"}
 
 def _commands(line: str) -> list[list[str]]:
-    """The commands in a line, also in one that `_segments` cannot take apart. Then it is only split
-    where a command can end, which is enough to see what one is given."""
+    """The commands in a line. If `_segments` cannot parse it, this splits it at every separator, which
+    is enough to find the paths."""
     if (segs := _segments(line)) is not None: return segs
     out = []
     for part in re.split(r"[|&;<>()`]+", line):
@@ -251,11 +251,11 @@ def _commands(line: str) -> list[list[str]]:
     return out
 
 def _whole(target: str, cwd: str) -> str:
-    """What a delete of this would take that nobody means to delete, or ""."""
+    """The disk, home folder or other big target this path stands for, or ""."""
     home = os.path.expanduser("~")
     path = re.sub(r"^(\$HOME|\$\{HOME\})(?=/|$)", lambda _: home, target)
     path = os.path.normpath(os.path.join(cwd or home, os.path.expanduser(path)))
-    # Everything in a folder is the folder.
+    # Deleting `x/*` counts as deleting `x`.
     while os.path.basename(path) in ("*", ".*", "{*,.*}"): path = os.path.dirname(path)
     path = "/" + path.strip("/")
     low, mine = path.lower(), home.lower()
@@ -266,9 +266,9 @@ def _whole(target: str, cwd: str) -> str:
     return f"{path}, which can hold passwords or keys" if paths.is_sensitive(path) else ""
 
 def person_only(command: str, cwd: str = "") -> str:
-    """Why no model may approve this delete, or "". For what is too much to lose to one wrong yes: a
-    disk, the home folder, a folder that holds everything of one kind, and keys. Asked only about
-    what `destructive` stops, and a path it cannot know, such as `$DIR`, is left to the model."""
+    """Why no model may approve this delete, or "". It covers disks, the home folder,
+    top-level folders, folders such as Documents, and keys. Call it only for commands that `destructive`
+    stops. It cannot resolve a path such as `$DIR`, so the model judges those."""
     for line in (command or "").splitlines():
         for argv in _commands(line):
             names = [a.rsplit("/", 1)[-1] for a in argv]

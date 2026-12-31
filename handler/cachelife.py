@@ -24,7 +24,7 @@ FEW, SURE = 8, 0.8
 # Where nothing is known yet: what the provider's own pages say. Anthropic's is from the last use,
 # and is the kind that handler/agent/providers/anthropic.py asks for. OpenAI's is "typically".
 SAID = {"api.anthropic.com": 300, "api.openai.com": 1800}
-# Nobody keeps one for this long without being asked to. `rust/src/cache.rs` has the same.
+# No provider keeps a cache this long by default. `rust/src/cache.rs` has the same number.
 DAY = 24 * 3600
 
 _lock, _reading = threading.Lock(), threading.Event()
@@ -133,8 +133,8 @@ def life(provider: str, model: str, host: str = ""):
 def standing(records: list, provider: str, model: str, host: str = "") -> dict:
     """When the last reply was and when its prompt is let go of: `{replied, ends, used, learned}`, or
     nothing for a small one. `ends` is 0 when nobody can say, or when it was another model's."""
-    # The compact record is first and the replies it kept are after it, so only the time tells
-    # one of those from a reply to the shorter chat.
+    # A compaction writes its own record first and the replies it kept after it. Only the time
+    # shows which replies are older than the compaction.
     compacted = max((r.get("ts") or "" for r in records if r.get("t") == "compact"), default="")
     for r in reversed(records):
         if r.get("t") == "compact": return {}
@@ -148,7 +148,7 @@ def standing(records: list, provider: str, model: str, host: str = "") -> dict:
 
 
 def of(sess) -> dict:
-    """`standing` for a chat, with the provider and the model that it is on."""
+    """`standing` for a chat, using the chat's own provider and model."""
     name = sess.provider
     p = providers.get(name)
     base = getattr(p, "base_url", None) or f"https://api.{getattr(p, 'name', '')}.com"
@@ -156,8 +156,8 @@ def of(sess) -> dict:
 
 
 def fields(sess) -> dict:
-    """The same for the frontend, as times so that it can count by itself. 0 is that there is
-    nothing to say."""
+    """The same for the frontend. These are times, so it can run its own countdown. 0 means there is
+    nothing to show."""
     try:
         now = of(sess)
         return {"cache_ends": now.get("ends", 0), "replied": now.get("replied", 0)}

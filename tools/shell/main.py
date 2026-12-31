@@ -30,7 +30,7 @@ def irreversible(args: dict) -> str:
 
 
 def runs_in(args: dict, ctx) -> str:
-    """The directory this command would run in, which is not always the chat's own: a `cd` holds."""
+    """The directory this command would run in, which differs from the chat's own after a `cd`."""
     return os.path.expanduser(str(args.get("cwd") or "")) or _cwd or _start_dir(ctx)
 
 

@@ -334,7 +334,8 @@ A program with nobody to ask has three answers, in order of preference:
 
 1. `permission.mode` → `off` before the turn: the gate asks nothing at all.
 2. `permission.mode` → `bypass`: ordinary calls proceed; an irreversible one goes to
-   the model that checks tool calls, and still blocks if that says no, which a program must then answer or cancel.
+   the model that checks tool calls. If that says no, the call blocks until the
+   program answers or cancels it.
 3. Answer every `permission` envelope as it arrives, with a policy of its own.
 
 `--detached` forces `off` and cannot be talked out of it: a worker hosted on a
@@ -364,9 +365,9 @@ after it are answered by a `children` event for the chat that is open:
 - `ask` is there while one waits for an answer: the `id` of the request, its `kind`
   (`permission`, `question` or `app`), and `parent`, which is whether the agent is to answer it.
 - `priority` is on one that the person started. The agent cannot write to it, stop it or answer it.
-- `untold` is on one that the agent will hear of with the person's next message, and not before: that they
-  started it, or how something ended that they asked for. It starts no turn. An agent that is working
-  hears it after its current step.
+- `untold` marks one the agent has not heard about yet. Either the person started it, or it finished
+  something the person asked for. The worker tells the agent with the person's next message, or after the
+  current step if the agent is working. It never starts a turn for this.
 
 `child.watch` puts one on the screen. It is answered by `child` events, each with the `child_id`:
 first `{"opened":true}`, then its chat so far, one `event` at a time, and `{"ready":true}`, or only an `error` when it could not be read. After that
@@ -377,8 +378,8 @@ And a message that another agent wrote is sent when it is read, because the clie
 `child.watch` without an id ends this.
 
 - `child.input` writes to one as the person, under the id of the envelope. It is a `chat` like any
-  other: read after the step that is running, or the next turn of one that is finished. A finished one
-  that is only sent a command, such as `/compact`, runs it and is then in the list as it was before.
+  other: read after the step that is running, or the next turn of one that is finished. If you send
+  a finished one only a command, such as `/compact`, it runs that and its row stays as it was.
 - `child.answer` takes the `id` of a request and the `reply` it is to have. The event
   `{"type":"answered"}` with that id says that the request is over, whoever answered.
 - `child.new` starts one with `priority`. `child.cancel`, `child.recall`, `child.background` and
