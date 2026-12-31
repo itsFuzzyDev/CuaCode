@@ -1,19 +1,25 @@
 {
   "properties": {
-    "app": {"type": "string", "description": "the app's name, as in the look before this. Leave out for a card with one note"},
+    "app": {"type": "string", "description": "the app's name, as in the look before this. Leave out to use the board, or a card with one note"},
     "window": {"type": "string", "description": "words from the title, when the app has several windows"},
     "marks": {
       "type": "array",
-      "maxItems": 12,
+      "maxItems": 40,
       "description": "what to draw",
       "items": {
         "type": "object",
         "properties": {
           "circle": {"description": "the number of an element, [x, y] or [x, y, width, height]"},
-          "arrow": {"type": "array", "items": {}, "minItems": 2, "maxItems": 2},
-          "line": {"type": "array", "items": {}, "minItems": 2},
+          "box": {"description": "the number of an element, [x, y] or [x, y, width, height]"},
+          "highlight": {"description": "the number of an element, [x, y] or [x, y, width, height]"},
+          "underline": {"description": "the number of an element, [x, y] or [x, y, width, height]"},
+          "arrow": {"type": "array", "items": {}, "minItems": 2, "maxItems": 2, "description": "from and to. Each is a number, [x, y], or on the board the label of a box"},
+          "line": {"type": "array", "items": {}, "minItems": 2, "description": "the places it goes through, each [x, y]"},
           "note": {"type": "string", "description": "a few plain words"},
-          "at": {"description": "where a note by itself goes: a number, or [x, y]"}
+          "at": {"description": "where a note by itself goes: beside an element by its number, or centered on [x, y]"},
+          "label": {"type": "string", "description": "words inside a box"},
+          "color": {"type": "string", "description": "blue, purple, pink, orange, green, red or yellow"},
+          "fill": {"type": "boolean", "description": "true to fill the shape"}
         }
       }
     },

@@ -165,13 +165,38 @@ final class Worker {
     func hurry(_ id: Int?) { flag.lock(); spoke = id ?? now; flag.unlock() }
     private var hurried: Bool { flag.lock(); defer { flag.unlock() }; return spoke == now }
 
+    /// The marks that can be drawn, and what is wrong with the others. One that is wrong does not
+    /// keep the rest off the screen, but a list of steps with one missing would lead nowhere.
+    private func sorted(_ asked: [[String: Any]], whole: Bool, _ make: ([String: Any], [Mark]) throws -> Mark) throws -> ([Mark], [String]) {
+        var good: [Mark] = [], bad: [String] = []
+        for (i, m) in asked.enumerated() {
+            do {
+                var one = try make(m, good)
+                one.color = m["color"] as? String; one.fill = m["fill"] as? Bool ?? false; one.label = m["label"] as? String ?? ""
+                good.append(one)
+            } catch let e as Failure { bad.append("Mark \(m["n"] as? Int ?? i + 1): \(e.say)") }
+        }
+        if !bad.isEmpty, whole || good.isEmpty { throw Failure("Nothing was drawn. \(bad.joined(separator: " ")) Correct this and call show again.") }
+        return (good, bad)
+    }
+
+    /// A drawing on a board of its own, for what is in no window.
+    private func board(_ c: [String: Any]) throws -> [String: Any] {
+        guard (c["wait"] as? NSNumber)?.doubleValue ?? 0 <= 0, c["in_turn"] as? Bool != true else { throw Failure("wait and in_turn are for clicks in an app, so they need `app`. Nothing was drawn.") }
+        let (marks, bad) = try sorted(c["marks"] as? [[String: Any]] ?? [], whole: false) { try Canvas.shared.mark($0, $1) }
+        let gone = Canvas.shared.add(marks)
+        var out: [String: Any] = ["window": "the board", "showing": Marks.shared.names]
+        if !bad.isEmpty { out["failed"] = bad }
+        if gone > 0 { out["notes"] = "The \(gone) oldest were taken off, because \(Marks.most) is the most there can be." }
+        if c["picture"] as? Bool ?? true, let image = Canvas.shared.picture() { out["image"] = Camera.data(image).base64EncodedString() }
+        return out
+    }
+
     /// Something said on a card, for somebody who is not at the chat.
     private func card(_ c: [String: Any]) throws -> [String: Any] {
         let marks = c["marks"] as? [[String: Any]] ?? []
         if marks.isEmpty, c["clear"] as? Bool == true { return ["showing": Marks.shared.names] }
-        guard marks.count == 1, marks[0].count == 1, let text = marks[0]["note"] as? String, !text.isEmpty else {
-            throw Failure("Without an app there can only be one note, which is shown on a card of its own. Anything else is drawn on an app's window, so say which.")
-        }
+        guard marks.count == 1, Set(marks[0].keys).isSubset(of: ["note", "n", "color"]), let text = marks[0]["note"] as? String, !text.isEmpty else { return try board(c) }
         if Apps.atChat != false { return ["showing": [], "notes": "Not shown. The person is at the chat, so say it there."] }
         DispatchQueue.main.async { Card.shared.show(text) }
         return ["showing": ["a card"]]
@@ -185,20 +210,27 @@ final class Worker {
         // Into view before anything is measured, since that moves everything else on the page. The
         // first one last, so that it is the one that is seen.
         for m in (inTurn ? Array(asked.prefix(1)) : asked).reversed() {
-            for v in [m["circle"], m["at"]] + (m["arrow"] as? [Any] ?? []).map({ $0 as Any? }) { if let i = try? item(v, had), i.element != nil { _ = try? Hands(t).place(of: i) } }
+            for v in ["circle", "box", "highlight", "underline", "at"].map({ m[$0] }) + (m["arrow"] as? [Any] ?? []).map({ $0 as Any? }) { if let i = try? item(v, had), i.element != nil { _ = try? Hands(t).place(of: i) } }
         }
-        let marks = try asked.enumerated().map { i, m in
-            do { return try mark(m, t, had) } catch let e as Failure { throw Failure("Mark \(i + 1) could not be drawn: \(e.say) None of them was.") }
-        }
+        let (marks, bad) = asked.isEmpty ? ([], []) : try sorted(asked, whole: inTurn || seconds > 0) { m, _ in try mark(m, t, had) }
         if seconds > 0, !marks.isEmpty, !marks.contains(where: \.press) {
-            throw Failure("There is nothing here to wait for: the wait is for a click on a circle or at the end of an arrow, on something smaller than 160 by 160. Nothing was drawn.")
+            throw Failure("There is nothing here to wait for: the wait is for a click on a circle, on a box or at the end of an arrow, on something smaller than 160 by 160. Nothing was drawn.")
         }
         // The person is meant to go to the app now, and it is theirs to click in.
         Front.shared.working = nil; Awake.end(); Cursor.shared.leave()
         using(t, cursor: false)
-        var windows = now(t); let ids = marks.isEmpty ? Marks.shared.open(nil) : Marks.shared.add(marks, to: t, inTurn: inTurn)
+        var windows = now(t); let (ids, gone) = marks.isEmpty ? (Marks.shared.open(nil), 0) : Marks.shared.add(marks, to: t, inTurn: inTurn)
         var out: [String: Any] = ["app": t.name, "window": t.title, "showing": Marks.shared.names]
-        if t.hidden { out["notes"] = "The window is behind others. What was drawn is seen once the person brings it to the front." }
+        if !bad.isEmpty { out["failed"] = bad }
+        var notes: [String] = []
+        if t.hidden { notes.append("The person cannot see this yet, because the window is behind others. Begin your reply with which window to bring to the front.") }
+        if gone > 0 { notes.append("The \(gone) oldest were taken off, because \(Marks.most) is the most there can be.") }
+        if seconds <= 0, c["picture"] as? Bool ?? true {
+            let scale = min(1, 1500 / max(t.frame.width, 1))
+            if let image = try? Camera.take(t.id, size: t.frame.size, scale: scale), let all = Marks.shared.painted(t.id, image, scale) { out["image"] = Camera.data(all).base64EncodedString() }
+            else { notes.append("There is no picture to check this in.") }
+        }
+        if !notes.isEmpty { out["notes"] = notes.joined(separator: " ") }
         guard seconds > 0 else { return out }
         let wait = Marks.shared.open(ids)
         guard !wait.isEmpty else { throw Failure("There is nothing left to wait for.") }
@@ -251,17 +283,18 @@ final class Worker {
             return (r, "", under(CGPoint(x: r.midX, y: r.midY), t), max(r.width, r.height) < 160)
         }
         let note = m["note"] as? String ?? ""
-        if let v = m["circle"] {
-            guard let (r, about, e, small) = try what(v) else { throw Failure("circle takes the number of an element, [x, y] or [x, y, width, height].") }
-            return Mark(kind: .circle, note: note, about: about, on: r, anchor: e, press: small)
+        for (key, kind) in [("circle", .circle), ("box", .box), ("highlight", .highlight), ("underline", .underline)] as [(String, Mark.Kind)] {
+            guard let v = m[key] else { continue }
+            guard let (r, about, e, small) = try what(v) else { throw Failure("\(key) takes the number of an element, [x, y] or [x, y, width, height].") }
+            // Those two are for reading, and a click on the words is not what they ask for.
+            return Mark(kind: kind, note: note, about: about, on: r, anchor: e, press: small && (kind == .circle || kind == .box))
         }
         if let v = m["arrow"] {
             guard let a = v as? [Any], a.count == 2, let (from, _, _, _) = try what(a[0]), let (to, about, e, small) = try what(a[1]) else { throw Failure("arrow takes where it comes from and where it goes, and each is the number of an element or [x, y].") }
-            // To the edge of what it points at, and not onto it.
-            let start = CGPoint(x: from.midX, y: from.midY), mid = CGPoint(x: to.midX, y: to.midY), dx = start.x - mid.x, dy = start.y - mid.y
-            guard hypot(dx, dy) > 30 else { throw Failure("the two ends of the arrow are too close to each other.") }
-            let k = min(1, min((to.width / 2 + 6) / max(abs(dx), 0.01), (to.height / 2 + 6) / max(abs(dy), 0.01)))
-            return Mark(kind: .arrow, note: note, about: about, on: to, path: [start, CGPoint(x: mid.x + dx * k, y: mid.y + dy * k)], anchor: e, press: small)
+            // From a place it begins right there, and from an element at its edge.
+            let start = a[0] is [Any] ? CGRect(x: from.midX, y: from.midY, width: 0, height: 0) : from
+            guard let path = Mark.between(start, to) else { throw Failure("the two ends of the arrow are too close to each other.") }
+            return Mark(kind: .arrow, note: note, about: about, on: to, path: path, anchor: e, press: small)
         }
         if let v = m["line"] {
             guard let a = v as? [Any], a.count >= 2, a.count <= 200 else { throw Failure("line takes a list of places it goes through, each [x, y].") }
@@ -269,10 +302,10 @@ final class Worker {
             let xs = path.map(\.x), ys = path.map(\.y), r = CGRect(x: xs.min()!, y: ys.min()!, width: max(1, xs.max()! - xs.min()!), height: max(1, ys.max()! - ys.min()!))
             return Mark(kind: .line, note: note, on: r, path: path, anchor: under(path[0], t))
         }
-        guard !note.isEmpty else { throw Failure("a mark has one of circle, arrow, line or note.") }
+        guard !note.isEmpty else { throw Failure("a mark has one of circle, box, highlight, underline, arrow, line or note.") }
         guard let at = m["at"] else { return Mark(kind: .note, note: note) }
         guard let (r, about, e, _) = try what(at) else { throw Failure("at takes the number of an element or [x, y].") }
-        return Mark(kind: .note, note: note, about: about, on: r, anchor: e)
+        return Mark(kind: .note, note: note, exact: at is [Any], about: about, on: r, anchor: e)
     }
 
     /// What is at a place in this window. In a page that is scrolled, the place goes with it.
