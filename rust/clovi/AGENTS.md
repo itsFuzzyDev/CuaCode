@@ -123,7 +123,8 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
   to the worker (`Transcript::asked`), so one that was turned down says that nobody answered.
 - **A compaction says what the model still knows.** Under its line are the files it changed, the files
   it read and its skills, one line each, with as many names as fit. Opened, it shows the note and all
-  of the paths. The worker sends the same lists it gave the model (`compacted` in `WIRE.md`).
+  of the paths. The subagents and the apps it used have the label of their `Topic`, icon and colours too.
+  The worker sends the same lists it gave the model (`compacted` in `WIRE.md`).
 - **What a message asks for by its name hangs from it**: each skill that was loaded, and computer
   use and subagents, on a `└` line. "Also sent" is for what nobody asked for. "computer use",
   requests such as "use my computer", and "subagents" light up as they are written (`composer::Topic`,
