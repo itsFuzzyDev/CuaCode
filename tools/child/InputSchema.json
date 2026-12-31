@@ -17,6 +17,7 @@
     "child_id": {"type": "string", "description": "send: which child"},
     "text": {"type": "string", "description": "send: the message"},
     "user_asked": {"type": "boolean", "description": "send: true only if the user asked you to have it finish early"},
+    "compact": {"type": "boolean", "description": "send: only when asked to choose. Whether to summarize the chat of a finished child first"},
     "task_id": {"type": "string", "description": "status, answer, cancel: which task"},
     "question_id": {"type": "string", "description": "answer: which question"},
     "answer": {"type": "string", "description": "answer: the answer"}

@@ -301,7 +301,8 @@ def _saved_chat(sid: str) -> list:
     tape = _Tape(Session.open(sid))
     meta, used = tape.sess.meta, context.last_measured(tape.sess.records())
     about = {k: meta.get(k) or "" for k in ("title", "provider", "model", "effort")}
-    about.update(state="session", session_id=sid, context_used=used.get("input", 0) + used.get("output", 0))
+    about.update(state="session", session_id=sid, context_used=used.get("input", 0) + used.get("output", 0),
+                 **cachelife.fields(tape.sess))
     if window := config.context_window(about["provider"], about["model"]): about["context_max"] = window
     env = Envelope("cmd", sid, {})
     tape.reply(env, "status", about)
@@ -470,7 +471,7 @@ def _context_report(w, env):
         # A copy, because a reply that is running goes on adding to it.
         rep = context.report(w.sess, w.settings, w.ctx, messages=list(w.messages), last=dict(w.last_turn))
         limit = compact.trigger(w.settings, again=bool(w.sess.meta.get("compactions")))
-        about = cachelife.said(w.cache_now())
+        about = cachelife.said(cachelife.of(w.sess))
         rows = context.page(rep, limit) + ([pages.GAP, pages.say(about, "quiet")] if about else [])
         return {**rep, "compact_at": limit, "page": rows}
     _aside(w, env, "context", "what is using the context", build)
@@ -699,7 +700,7 @@ def _session_load(w, env):
     w.ipc.reply(env, "status", _session_fields(w))
     w.show_children()
     w.announce_title(env)
-    cachelife.prepare(lambda: w.ipc.send("status", {"state": "cache", **w.cache_fields()}))
+    cachelife.prepare(lambda: w.ipc.send("status", {"state": "cache", **cachelife.fields(w.sess)}))
     replay(w, env)
     w.ipc.reply(env, "token", {"state": "done", "token": "done", "status": "done",
                                "msg_count": len(w.messages)})

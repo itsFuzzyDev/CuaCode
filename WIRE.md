@@ -375,7 +375,8 @@ And a message that another agent wrote is sent when it is read, because the clie
 `child.watch` without an id ends this.
 
 - `child.input` writes to one as the person, under the id of the envelope. It is a `chat` like any
-  other: read after the step that is running, or the next turn of one that is finished.
+  other: read after the step that is running, or the next turn of one that is finished. A finished one
+  that is only sent a command, such as `/compact`, runs it and is then in the list as it was before.
 - `child.answer` takes the `id` of a request and the `reply` it is to have. The event
   `{"type":"answered"}` with that id says that the request is over, whoever answered.
 - `child.new` starts one with `priority`. `child.cancel`, `child.recall`, `child.background` and

@@ -7,8 +7,10 @@ came from the cache, after how long a pause. Those pairs are kept for each model
 """
 import threading, time
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from handler import faults
+from handler.agent import providers
 from handler.session import store
 
 # A smaller prompt costs little to send again.
@@ -22,6 +24,8 @@ FEW, SURE = 8, 0.8
 # Where nothing is known yet: what the provider's own pages say. Anthropic's is from the last use,
 # and is the kind that handler/agent/providers/anthropic.py asks for. OpenAI's is "typically".
 SAID = {"api.anthropic.com": 300, "api.openai.com": 1800}
+# Nobody keeps one for this long without being asked to. `rust/src/cache.rs` has the same.
+DAY = 24 * 3600
 
 _lock, _reading = threading.Lock(), threading.Event()
 
@@ -141,6 +145,32 @@ def standing(records: list, provider: str, model: str, host: str = "") -> dict:
         secs, learned = (name == f"{provider} {model}" and life(provider, model, host)) or (0, False)
         return {"replied": round(at), "ends": round(at + secs) if secs else 0, "used": used, "learned": learned}
     return {}
+
+
+def of(sess) -> dict:
+    """`standing` for a chat, with the provider and the model that it is on."""
+    name = sess.provider
+    p = providers.get(name)
+    base = getattr(p, "base_url", None) or f"https://api.{getattr(p, 'name', '')}.com"
+    return standing(sess.records(), name, sess.meta.get("model", ""), urlsplit(base).hostname or "")
+
+
+def fields(sess) -> dict:
+    """The same for the frontend, as times so that it can count by itself. 0 is that there is
+    nothing to say."""
+    try:
+        now = of(sess)
+        return {"cache_ends": now.get("ends", 0), "replied": now.get("replied", 0)}
+    except Exception as e:
+        faults.note("working out how long the cache lasts", e, "the hint about it is left out")
+        return {"cache_ends": 0, "replied": 0}
+
+
+def gone(now: dict, at: float = None) -> bool:
+    """Whether the next message to a long chat probably pays for all of it again."""
+    if not now: return False
+    at = at or time.time()
+    return now["ends"] <= at if now["ends"] else at - now["replied"] >= DAY
 
 
 def said(now: dict, at: float = None) -> str:

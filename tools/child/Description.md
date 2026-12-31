@@ -47,6 +47,10 @@ Send a working child what it needs to know, such as a fact you found or a change
 to wrap up, to hurry or to return what it has. That you are done or waiting is no reason, and such a message
 is refused. If the user asked for it, set `user_asked: true`.
 
+When a finished child has a long chat that is no longer cached, `send` asks you to choose first. Set
+`compact: true` to have its chat summarized before it reads your message, or `compact: false` if the work
+needs the details. Leave it out otherwise.
+
 ## status, list, cancel
 
 `status` takes a `task_id` and returns the whole result, for one that was cut short in its update.

@@ -16,7 +16,6 @@ run last, and nothing said so.
 import os, re, sys, threading, time
 from functools import partial
 
-from urllib.parse import urlsplit
 
 from handler import cachelife, children, compaction, computer, config, context, environment, faults, gate, peers, subagents, usage, version
 from handler.agent import compact, inline, stepname
@@ -283,7 +282,7 @@ class Worker:
         out = {"provider": self.sess.provider, "model": self.sess.meta.get("model", ""),
                "effort": self.sess.effort, "mode": self.mode, "own": self.own_names(),
                "goal": self.goals.fields(),
-               **self.cache_fields()}
+               **cachelife.fields(self.sess)}
         # No window beats a window somebody invented.
         if window := config.context_window(self.sess.provider, self.sess.meta.get("model", "")):
             out["context_max"] = window
@@ -320,23 +319,6 @@ class Worker:
             out["context_max"] = window
             out["context_left"] = max(window - used, 0)
         return out
-
-    def cache_now(self) -> dict:
-        """When the provider probably lets go of this chat's prompt. See cachelife."""
-        name, model = self.sess.provider, self.sess.meta.get("model", "")
-        p = providers.get(name)
-        base = getattr(p, "base_url", None) or f"https://api.{getattr(p, 'name', '')}.com"
-        return cachelife.standing(self.sess.records(), name, model, urlsplit(base).hostname or "")
-
-    def cache_fields(self) -> dict:
-        """The same for the frontend, as times so that it can count by itself. 0 is that there is
-        nothing to say."""
-        try:
-            now = self.cache_now()
-            return {"cache_ends": now.get("ends", 0), "replied": now.get("replied", 0)}
-        except Exception as e:
-            faults.note("working out how long the cache lasts", e, "the hint about it is left out")
-            return {"cache_ends": 0, "replied": 0}
 
     def announce_title(self, env=None):
         """Tell the frontend what this conversation is called, if that changed.
@@ -1221,8 +1203,8 @@ class Worker:
         saved()
         if family := self.children: family.parent_done(failed=stopped == "error")
         cachelife.learn(self.sess.records(), began)
-        cachelife.prepare(lambda: ipc.send("status", {"state": "cache", **self.cache_fields()}))
-        yield "status", {"state": "cache", **self.cache_fields()}
+        cachelife.prepare(lambda: ipc.send("status", {"state": "cache", **cachelife.fields(self.sess)}))
+        yield "status", {"state": "cache", **cachelife.fields(self.sess)}
         if stopped == "max_rounds":
             # Said as a done, with the reason: the rounds that ran are whole and the
             # conversation is resumable, so this is a ceiling reached, not a failure.
