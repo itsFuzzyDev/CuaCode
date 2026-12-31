@@ -6,8 +6,10 @@ the first choice of each, so a chat hears of them only once somebody has chosen 
 """
 import re
 import threading
+from pathlib import Path
 
 from handler import config, mentions
+from handler.session import store
 
 # What there is to choose from, in the order they go round. The first is what a setting is until
 # somebody changes it. `maximum` is how many the person wants running at the same time, and 0 is as
@@ -95,3 +97,28 @@ def changed(messages: list) -> str:
         told = [text for text in texts if isinstance(text, str) and "<subagent_settings>" in text]
         if told: return "" if note in told[-1] else note
     return "" if now == {k: all_[0] for k, all_ in CHOICES.items()} else note
+
+
+# How many of a chat's subagents a compaction lists.
+KEPT_MOST = 12
+_ENDED = {"done": "finished", "failed": "failed", "cancelled": "was stopped"}
+
+
+def kept(spoken: list[str], still: list[str], folder) -> tuple[str, list[str]]:
+    """What a chat still knows about subagents once it is compacted, and the titles of those it has.
+    The settings are in it because a turn can go on for a hundred rounds after a compaction, and
+    `changed` only tells them with the next message."""
+    now, parts = read(), []
+    if now != {k: all_[0] for k, all_ in CHOICES.items()}: parts.append(_said(now))
+    if said := mentions.carried(spoken, still, _NAMED, "subagents"): parts.append(said)
+    # Each as its latest task has it, newest first. The person's own are not the agent's to write to.
+    last = {}
+    for t in store.read_json(Path(folder) / "children.json").get("tasks") or []:
+        if t.get("priority"): continue
+        last.pop(t.get("child_id"), None)
+        last[t.get("child_id")] = t
+    mine = list(reversed(last.values()))[:KEPT_MOST]
+    if mine:
+        parts.append("The children you started, newest first. Send more work to one if it builds on what that one did.\n\n"
+                     + "\n".join(f"- {t.get('title')}, child_id {t.get('child_id')}, {_ENDED.get(t.get('state'), 'not finished yet')}" for t in mine))
+    return "\n\n".join(parts), [str(t.get("title")) for t in mine]

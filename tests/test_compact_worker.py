@@ -70,6 +70,48 @@ def test_what_it_still_knows_is_said():
     assert "src/a.py" in first and "src/b.py" in first and "be brief" in first
 
 
+def test_subagents_and_apps_outlast_it():
+    """A chat that asked for subagents went from nine of them to none over four compactions."""
+    from handler import config, subagents
+    w = a_worker(rounds=0)
+    w.shows_children = True
+    config.save({**config.load(), "subagents": {"use": "often", "maximum": 4}})
+    def did(name, args, result={"result": "ok"}):
+        w.sess.add_assistant("", "work " * 400, [{"function": {"name": name, "arguments": args}}])
+        w.sess.add_tool(name, result)
+    task = lambda child, title, state, **more: {"task_id": "t" + title, "child_id": child, "title": title, "state": state, **more}
+    store.write_json(w.sess.dir / "children.json", {"tasks": [
+        task("a", "Old name", "done"), task("b", "Prices", "running"), task("m", "Mine", "done", priority=True), task("a", "Check installer", "done")]})
+    try:
+        w.sess.add_user("look at the video\nlets do this work with subagents, it is a cool idea\n> no subagents, he said")
+        did("app_open", {"app": "/Applications/Safari.app"}, {"result": {}}); did("look", {"app": "Notes"}, {"result": {}}); did("look", {"app": "Mail"}, {"error": "blocked"})
+        for _ in range(60): did("shell", {})
+        w.sess.commit()
+        for again in range(2):
+            w.messages = w.sess.messages()
+            SENT.clear()
+            assert w.fold_now() == ""
+            shown = next(d["compacted"] for _, d in SENT if d.get("compacted"))
+            assert (shown["subagents"], shown["apps"]) == (["Check installer", "Prices"], ["Notes", "Safari"]), (again, shown)
+            first = str(w.messages[0]["content"])
+            assert 'about subagents: "lets do this work with subagents, it is a cool idea"' in first, first[:3000]
+            assert "- Check installer, child_id a, finished" in first and "- Prices, child_id b, not finished yet" in first and "Mine" not in first and "Old name" not in first
+            # The settings are there at once, and the next message does not say them again.
+            assert "Use them often" in first and subagents.changed(w.messages) == ""
+            for _ in range(60): did("shell", {})
+            w.sess.commit()
+        # A newer word on it that is still in the chat has its own note, and wins.
+        w.sess.add_user("no more subagents please")
+        w.sess.commit()
+        w.messages = w.sess.messages()
+        assert w.fold_now() == "" and "The last thing the user said about subagents" not in str(w.messages[0]["content"])
+    finally: config.save({k: v for k, v in config.load().items() if k != "subagents"})
+    # A chat that never had any of it says nothing of it.
+    w = a_worker()
+    w.fold_now()
+    assert "# Subagents" not in str(w.messages[0]["content"]) and "# Computer use" not in str(w.messages[0]["content"])
+
+
 def test_one_asked_for_by_hand():
     w = a_worker()
     before = len(w.messages)

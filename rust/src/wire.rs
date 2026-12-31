@@ -105,6 +105,9 @@ pub struct Compacted {
     pub read: Vec<String>,
     /// The skills it still has.
     pub skills: Vec<KeptSkill>,
+    /// The subagents it still knows of by title, and the apps it used.
+    pub subagents: Vec<String>,
+    pub apps: Vec<String>,
 }
 
 /// A skill after a compaction. Without `whole` the model has only the path of its file.

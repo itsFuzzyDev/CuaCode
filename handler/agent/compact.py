@@ -12,7 +12,8 @@ record in the place of everything before that.
 - **What the person said**, word for word. A summary of a correction is not the
   correction, and a model that lost one does the wrong thing with confidence.
 - **What the runtime knows for a fact**: the plan, the files that were changed and read, the
-  skills in force. Read out of the records, never remembered by a model.
+  skills in force, the subagents it has, the apps it used, and what the person last said about
+  using either. Read out of the records, never remembered by a model.
 - **An index of sections.** The past cut into stretches of about SECTION_TOKENS, each
   summarized once from its own records and then left alone. `history` opens one.
 
@@ -141,7 +142,8 @@ What the person wants now, in their own terms. If they changed their mind, write
 
 ## How they want it done
 Every instruction, correction and preference that still holds: what they like, what they rejected and
-why, what not to touch. Do not leave any out.
+why, what not to touch. Also how they want you to work, such as with subagents or in their apps. Do
+not leave any out.
 
 ## Done
 What is finished, what was checked, and how. Call something done or checked only if the conversation
@@ -678,10 +680,12 @@ def entry(n: int, got: dict, archive: str, a: int, b: int, records: list) -> dic
 
 
 def record_text(state: str, sections: list, asked: str = "", plan: str = "",
-                files: list = (), skills: str = "", read: list = ()) -> str:
+                files: list = (), skills: str = "", read: list = (), agents: str = "", apps: str = "") -> str:
     """The compact record's text. Rebuilt every time, never carried forward."""
     parts = ["# Where things stand\n\n" + (state.strip() or "(No note could be written. Use the messages below, "
                                              "and read a section before you rely on what happened in it.)")]
+    if agents: parts.append("# Subagents\n\n" + agents)
+    if apps: parts.append("# Computer use\n\n" + apps)
     if plan: parts.append("# The to-do list\n\n" + plan)
     if files:
         more = f"\n- and {len(files) - FILES_MOST} more" if len(files) > FILES_MOST else ""

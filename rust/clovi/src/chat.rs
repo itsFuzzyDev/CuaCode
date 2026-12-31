@@ -1107,10 +1107,13 @@ fn still_known(did: &Compacted, room: usize) -> Vec<Vec<Run>> {
         true => (s.name.clone(), theme::skill(theme::page())),
         false => (format!("{} (to read again)", s.name), fg(theme::gray())),
     };
+    let plain = |names: &[String]| names.iter().map(|name| (name.clone(), fg(theme::soft()))).collect::<Vec<Run>>();
     let kinds = [
         ("Files changed", changed, did.changed_more),
         ("Files read", read, 0),
         ("Skills", did.skills.iter().map(skill).collect(), 0),
+        ("Subagents", plain(&did.subagents), 0),
+        ("Apps used", plain(&did.apps), 0),
     ];
     kinds.into_iter().filter(|(_, names, _)| !names.is_empty()).map(|(label, names, more)| names_line(label, &names, more, room)).collect()
 }
@@ -1369,17 +1372,19 @@ mod tests {
 
     #[test]
     fn a_compaction_says_what_the_model_still_knows() {
-        let log = log(&[r##"{"type":"token","id":"a","data":{"state":"notice","token":"Compacted the chat","compacted":{"freed":9000,"note":"n","changed":["rust/clovi/src/draw.rs","rust/clovi/src/main.rs","rust/quik/src/main.rs"],"changed_more":2,"read":["tools/_mac.py"],"skills":[{"name":"unslop","whole":true},{"name":"how","whole":false}]}}}"##]);
+        let log = log(&[r##"{"type":"token","id":"a","data":{"state":"notice","token":"Compacted the chat","compacted":{"freed":9000,"note":"n","changed":["rust/clovi/src/draw.rs","rust/clovi/src/main.rs","rust/quik/src/main.rs"],"changed_more":2,"read":["tools/_mac.py"],"skills":[{"name":"unslop","whole":true},{"name":"how","whole":false}],"subagents":["Check installer","Prices"],"apps":["Safari"]}}}"##]);
         let said = |all, width| Chat::build(&log, &Look { all, ..Look::default() }, width).lines.iter().map(|l| text(&l.line).trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
         // Two files of one name are told apart, and no other is any longer for it.
         assert_eq!(said(false, 90)[1..], [
             "└ Files changed  draw.rs  clovi/src/main.rs  quik/src/main.rs  +2",
             "Files read     _mac.py",
             "Skills         unslop  how (to read again)",
+            "Subagents      Check installer  Prices",
+            "Apps used      Safari",
         ]);
         // One line each, however little room there is.
         let narrow = said(false, 50);
-        assert!(narrow.len() == 4 && narrow[1].ends_with("draw.rs  clovi/src/main.rs  +3") || narrow[1].ends_with("draw.rs  +4"), "{narrow:?}");
+        assert!(narrow.len() == 6 && narrow[1].ends_with("draw.rs  clovi/src/main.rs  +3") || narrow[1].ends_with("draw.rs  +4"), "{narrow:?}");
         // Opened, all of them are there, once.
         let open = said(true, 90);
         assert!(open.iter().any(|l| l.contains("rust/quik/src/main.rs")) && open.iter().any(|l| l.contains("and 2 more")) && !open.iter().any(|l| l.contains('└')), "{open:?}");

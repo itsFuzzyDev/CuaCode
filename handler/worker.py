@@ -633,6 +633,8 @@ class Worker:
         here = compact.tokens(self.messages)
         nothing = "There is not enough to compact yet"
         if not here: return nothing
+        # For a chat that was just opened, where no turn has set it yet.
+        self.ctx["children"] = self.raise_children if self.shows_children and not self.parent else None
         # A run of its own as far as stopping goes, so that Esc reaches it.
         self.ipc.begin_run()
         work = compacting(self.messages, used=here, limit=max(here * 3 // 4, 1), ctx=self.ctx,

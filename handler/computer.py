@@ -109,3 +109,23 @@ def mentioned(text: str) -> str:
 def note(text: str, records: list[dict]) -> str:
     """The same for a message that starts a turn, which can be the task for the one before it."""
     return mentioned(text) or (_BEFORE if mentions.waits(records, HEAD) else "")
+
+
+# How many apps a compaction lists.
+KEPT_MOST = 10
+
+
+def kept(spoken: list[str], still: list[str], calls) -> tuple[str, list[str]]:
+    """What a chat still knows about computer use once it is compacted, and the apps it used, newest
+    first. `calls` has each call with its result."""
+    parts, apps = [], {}
+    if said := mentions.carried(spoken, still, _NAMED, "computer use"): parts.append(said)
+    for call, result in calls:
+        name = str((call.get("args") or {}).get("app") or "")
+        if call.get("name") not in ("app_open", "look", "act") or not name or "error" in result: continue
+        name = Path(name).name.removesuffix(".app")
+        apps.pop(name.lower(), None)
+        apps[name.lower()] = name
+    names = list(reversed(apps.values()))[:KEPT_MOST]
+    if names: parts.append(f"Apps you used, newest first: {', '.join(names)}. Look at one again before you do steps in it.")
+    return "\n\n".join(parts), names
