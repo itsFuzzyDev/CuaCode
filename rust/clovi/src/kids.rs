@@ -174,7 +174,7 @@ pub enum Pick {
     #[default]
     Parent,
     Kid(String),
-    /// The finished ones that are not listed.
+    /// The finished ones that are not listed, and once they are, the line that folds them again.
     More,
 }
 
@@ -185,6 +185,7 @@ pub enum Line {
     Row(Pick),
     /// How many `Pick::More` stands for.
     More(usize),
+    Less,
     Air,
 }
 
@@ -192,7 +193,7 @@ impl Line {
     pub fn pick(&self) -> Option<Pick> {
         match self {
             Line::Row(pick) => Some(pick.clone()),
-            Line::More(_) => Some(Pick::More),
+            Line::More(_) | Line::Less => Some(Pick::More),
             _ => None,
         }
     }
@@ -296,8 +297,18 @@ impl Kids {
             let shown = if group == Group::Over && !self.all { RECENT } else { usize::MAX };
             out.extend(kids.iter().take(shown).map(|kid| Line::Row(Pick::Kid(kid.id.clone()))));
             out.extend(kids.len().checked_sub(shown).filter(|&n| n > 0).map(Line::More));
+            out.extend((group == Group::Over && self.all && kids.len() > RECENT).then_some(Line::Less));
         }
         out
+    }
+
+    /// List all of the finished ones, or only the last few again.
+    pub fn fold(&mut self, parent: Group) {
+        let line = self.lines(parent).iter().position(|line| line.pick() == Some(Pick::More));
+        self.all = !self.all;
+        // What was folded is where one goes on reading, and the end of it can be far down.
+        let next = line.filter(|_| self.all).and_then(|n| self.lines(parent)[n].pick());
+        self.at = next.unwrap_or(Pick::More);
     }
 
     /// Choose the row `by` further, and stop at the ends.
@@ -337,8 +348,18 @@ mod tests {
         assert_eq!(lines.last(), Some(&Line::More(3)));
         kids.step(100, Group::Working);
         assert_eq!(kids.at, Pick::More);
+        // Opened, it goes on from the first of them. The line at the end folds them again.
+        kids.fold(Group::Working);
+        assert_eq!(kids.at, Pick::Kid("old2".into()));
+        assert!(kids.lines(Group::Working).ends_with(&[row("old0"), Line::Less]));
+        kids.step(100, Group::Working);
+        assert_eq!(kids.at, Pick::More);
+        kids.fold(Group::Working);
+        assert_eq!((kids.lines(Group::Working), &kids.at), (lines, &Pick::More));
+        // With nothing to fold there is no such line.
         kids.all = true;
-        assert_eq!(kids.lines(Group::Working).last(), Some(&row("old0")));
+        kids.list.truncate(5);
+        assert!(!kids.lines(Group::Working).contains(&Line::Less));
     }
 
     #[test]

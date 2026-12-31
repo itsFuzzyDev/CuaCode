@@ -1204,7 +1204,7 @@ impl App {
         match pick {
             Pick::Parent => self.show(View::Chat),
             Pick::Kid(id) => self.show_kid(&id),
-            Pick::More => self.kids.all = true,
+            Pick::More => self.kids.fold(self.main_state().0),
         }
     }
 
