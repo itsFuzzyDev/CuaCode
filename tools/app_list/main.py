@@ -12,4 +12,11 @@ def _platform_module():
 
 def run(args: dict, ctx) -> dict:
     m = _platform_module()
-    return {"running": m.running(), "installed": m.installed()}
+    out = {"running": m.running(), "installed": m.installed()}
+    if OS != "Darwin": return out
+    from handler import apps
+    blocked = sorted(apps.blocked().values(), key=str.lower)
+    if not blocked: return out
+    # Said apart, or a blocked app looks like one that is not installed.
+    no = {name.lower() for name in blocked}
+    return {**{k: [a for a in names if a.lower() not in no] for k, names in out.items()}, "blocked": blocked}

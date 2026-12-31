@@ -11,6 +11,7 @@ shows the picture the helper keeps writing to one file in the session's director
 """
 import json, os, queue, re, shutil, subprocess, threading, time
 from pathlib import Path
+from urllib.parse import unquote
 
 from handler import applocks, apps, computer, faults, looks
 
@@ -125,7 +126,7 @@ class Helper:
             if self._proc is None or self._proc.poll() is not None: self._start()
             self._n += 1
             if self._file: Path(self._file).parent.mkdir(parents=True, exist_ok=True)
-            try: self._write({"id": self._n, "op": op, "file": self._file, "looks": looks.read(), **{k: v for k, v in args.items() if v is not None}})
+            try: self._write({"id": self._n, "op": op, "file": self._file, "looks": looks.read(), "blocked": list(apps.blocked()), **{k: v for k, v in args.items() if v is not None}})
             except OSError as e: raise RuntimeError(f"the macOS helper stopped ({e}). The next call starts it again") from e
             patience = PATIENCE + _waits(args.get("steps")) + min(120.0, float(args.get("wait") or 0))
             deadline, halted, hurried = time.monotonic() + patience, False, False
@@ -219,9 +220,16 @@ _unasked = set()    # the same, where it is used because the mode was one that d
 def ask(ctx, op: str, **args) -> dict:
     """One thing done in one app, in a window that the person is fine with."""
     if why := computer.refusal(callable(ctx.get("ask_user") if hasattr(ctx, "get") else None)): raise RuntimeError(why)
-    if op not in ("open", "look", "act", "show") or not args.get("app"): return HELPER.ask(ctx, op, **args)
+    if op not in ("open", "look", "act", "show") or not args.get("app"):
+        # A picture of the whole screen leaves the blocked apps out, so it has to be known which they are.
+        if op == "screen" and (why := apps.refusal("", "")): raise RuntimeError(why)
+        return HELPER.ask(ctx, op, **args)
     found = HELPER.ask(ctx, "whose", app=args.get("app"), window=args.get("window"))
     name = found.get("app") or args["app"]
+    if why := apps.refusal(found.get("id") or "", name): raise RuntimeError(why)
+    # Finder and others open an app when they are given one.
+    what = str(args.get("open") or "").removeprefix("file://").rstrip("/")
+    if what.lower().endswith(".app") and (why := apps.refusal(apps.at(unquote(what)), Path(what).stem)): raise RuntimeError(why)
     applocks.hold(found.get("id") or name, name, _chat(ctx))
     while _over(ctx, found):
         # What they said yes to in this chat stays, and every other window of that copy goes back.

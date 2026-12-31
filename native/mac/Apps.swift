@@ -80,6 +80,9 @@ final class Front {
 }
 
 enum Apps {
+    /// The apps that the person never lets the agent use. The worker refuses them by name, and
+    /// here they are left out of what is seen of the whole screen.
+    static var blocked: Set<String> = []
     /// Every running copy of an app. Two profiles of a browser are two programs with one name.
     static func copies(_ name: String) -> [NSRunningApplication] {
         // By number too, for one of them.
@@ -258,7 +261,12 @@ enum Apps {
     /// Whether the next thing done in this app would be done in a window of the person's that
     /// they have not been asked about.
     static func whose(_ name: String, _ title: String?) throws -> [String: Any] {
-        guard let app = running(name, title), app.processIdentifier != host else { return ["theirs": false] }
+        guard let app = running(name, title) else {
+            // Which app would be started, so that one that is blocked never is.
+            guard let url = location(name), let b = Bundle(url: url) else { return ["theirs": false] }
+            return ["theirs": false, "app": url.deletingPathExtension().lastPathComponent, "id": b.bundleIdentifier ?? ""]
+        }
+        guard app.processIdentifier != host else { return ["theirs": false] }
         let own = current(app.processIdentifier) != nil
         // What they have full screen is what they are looking at, and a new window or tab of that
         // app comes up over it. Only a browser opens things in the window the agent is in, so only
@@ -449,6 +457,9 @@ enum Apps {
     static func windows() -> [[String: Any]] {
         (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
             .filter { ($0[kCGWindowLayer as String] as? Int) == 0 && bounds($0).width > 60 && bounds($0).height > 60 }
+            .filter { w in
+                blocked.isEmpty || !blocked.contains((w[kCGWindowOwnerPID as String] as? pid_t).flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }?.lowercased() ?? "")
+            }
             .map { w in
                 ["app": w[kCGWindowOwnerName as String] ?? "", "window": w[kCGWindowName as String] ?? "",
                  "yours": (w[kCGWindowOwnerPID as String] as? pid_t) == host]

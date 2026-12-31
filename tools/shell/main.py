@@ -2,7 +2,7 @@ import os, platform, re, signal, subprocess, threading, time
 from pathlib import Path
 
 from tools import _window
-from handler import faults
+from handler import apps, faults
 from handler.agent import ephemeral
 from tools._safety import shell as safety
 
@@ -233,6 +233,9 @@ def run(args: dict, ctx) -> dict:
     if names := _waits_for(command, ctx):
         return {"error": f"Not run: do not sleep while subagents work ({', '.join(names)}). If you have no other work, "
                          "tell the user what is running and end your turn now. Each result starts a new turn by itself."}
+
+    if platform.system() == "Darwin" and (name := apps.in_command(command)):
+        return {"error": f"Not run: the person has blocked {name}, and this command would use it. Go on without it, or say that this is left."}
 
     if _cwd is None: _cwd = _start_dir(ctx)
     if args.get("cwd"):

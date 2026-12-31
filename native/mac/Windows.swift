@@ -143,7 +143,7 @@ enum Camera {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let d = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else { throw Failure("There is no display.") }
             let c = SCStreamConfiguration(); c.width = d.width; c.height = d.height; c.showsCursor = false
-            let own = content.applications.filter { $0.processID == getpid() }
+            let own = content.applications.filter { $0.processID == getpid() || Apps.blocked.contains($0.bundleIdentifier.lowercased()) }
             return try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: d, excludingApplications: own, exceptingWindows: []), configuration: c)
         }
     }

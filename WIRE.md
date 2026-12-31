@@ -411,7 +411,13 @@ Exit codes: `0` for `stop` or stdin closing, `2` for the removed
 Before the agent uses a window the person has open it asks, as a question like any other. An
 answer for longer than the chat is kept by the worker. `app.list` answers with
 `{"state":"apps","apps":[{"id":"org.mozilla.firefox","name":"Firefox","left":"5 hours left"}]}`,
-and `app.forget` with an `id` takes one back and answers the same. `bypass` in the
+and `app.forget` with an `id` takes one back and answers the same. `blocked` in the answer is
+the apps that are never used, in any mode, each an `id` and a `name`. `app.block` and `app.allow`
+take those two and put an app in that list or in the other one for good, and answer the same.
+`app.forget` takes one out of either, and a blocked app has to be taken out before it is allowed.
+`app.installed` answers with the apps there are to choose from:
+`{"state":"installed","apps":[{"id":"org.mozilla.firefox","name":"Firefox","longer":true}]}`,
+where one with `longer` false can only be blocked. `bypass` in the
 answer is what bypass mode does about an app that is not in the list: `all` uses it, and `ask`
 asks. `app.bypass` with `apps` set to one of those changes it. `use` is computer use itself:
 `{"on":false,"missing":["Accessibility"],"who":"iTerm"}`, where `missing` is what macOS has to

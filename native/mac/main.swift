@@ -28,6 +28,7 @@ final class Worker {
         Style.take(c["looks"] as? [String: Any])
         if op == "release" { Awake.end(); Front.shared.working = nil; Live.shared.stop(); Cursor.shared.leave(); DispatchQueue.main.async { Pill.shared.hide() }; pages = [:]; Marks.shared.turnOver(); return [:] }
         if !Private.missing.isEmpty { throw Failure("This macOS does not have \(Private.missing.joined(separator: ", ")), which working in the background needs.") }
+        Apps.blocked = Set((c["blocked"] as? [String] ?? []).map { $0.lowercased() })
         if op == "screen" { return ["image": Camera.data(try Camera.screen()).base64EncodedString(), "windows": Apps.windows()] }
         if op == "windows" { return ["windows": Apps.windows()] }
         guard AXIsProcessTrusted() else { throw Failure(Permission.control) }

@@ -350,6 +350,79 @@ def test_bypass_can_be_set_to_ask_about_apps():
     else: raise AssertionError("there is no such choice")
 
 
+def test_a_blocked_app_is_refused_in_every_mode():
+    for mode in ("ask", "auto", "bypass", "off"):
+        helper()
+        c, asked, _ = ctx(_mac.YES, permissions=mode)
+        _mac.ask(c, "look", app="Firefox")
+        n = len(asked)
+        # In a chat that uses it already too, and whatever it was allowed.
+        apps.allow("org.test.firefox", "Firefox", "Always")
+        apps.block("org.test.Firefox", "Firefox")
+        assert apps.listed() == [] and not apps.allowed("org.test.firefox")
+        for op in ("open", "look", "act", "show"):
+            try: _mac.ask(c, op, app="Firefox")
+            except RuntimeError as e: assert "blocked Firefox" in str(e), e
+            else: raise AssertionError((mode, op))
+        assert len(asked) == n, "nobody is asked about it"
+        _mac.ask(c, "look", app="Safari")
+        try: apps.allow("org.test.firefox", "Firefox", "Always")
+        except ValueError: pass
+        else: raise AssertionError("allowing it does not unblock it")
+        # Another setting leaves it, and it can be taken back.
+        apps.set_bypass("ask"); apps.set_bypass("all"); apps.forget("org.test.safari")
+        assert apps.listed_blocked() == [{"id": "org.test.Firefox", "name": "Firefox"}]
+        apps.forget("org.test.Firefox")
+        assert not apps.blocked() and _mac.ask(c, "look", app="Firefox")
+
+
+def test_a_blocked_app_is_not_opened_with_another():
+    import plistlib
+    helper()
+    app = TMP / "Some Chat.app"
+    (app / "Contents").mkdir(parents=True, exist_ok=True)
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.test.chat"}))
+    assert apps.at(app) == "org.test.chat" and apps.at(TMP) == ""
+    c, _, _ = ctx(_mac.YES, permissions="off")
+    apps.block("org.test.chat", "Some Chat")
+    for path in (str(app), f"{app}/", "file://" + str(app).replace(" ", "%20")):
+        try: _mac.ask(c, "open", app="Finder", open=path)
+        except RuntimeError as e: assert "blocked" in str(e), e
+        else: raise AssertionError(path)
+
+
+def test_no_app_is_used_while_the_blocks_cannot_be_read():
+    for broken in ("{", "[]", '{"blocked": ["a"]}'):
+        helper()
+        apps._path().write_text(broken)
+        c, _, _ = ctx(_mac.YES, permissions="off")
+        for op, more in (("look", {"app": "Firefox"}), ("screen", {})):
+            try: _mac.ask(c, op, **more)
+            except RuntimeError as e: assert str(apps._path()) in str(e), e
+            else: raise AssertionError((broken, op))
+        # A setting does not write over what was in it.
+        try: apps.set_bypass("all")
+        except ValueError: pass
+        else: raise AssertionError(broken)
+        assert apps._path().read_text() == broken
+    apps._path().unlink()
+
+
+def test_a_command_that_uses_a_blocked_app_is_found():
+    helper()
+    apps.block("com.tinyspeck.slackmacgap", "Slack"); apps.block("com.google.Chrome", "Google Chrome"); apps.block("com.apple.Notes", "Notes")
+    for command, name in (
+        ("open -a Slack", "Slack"), ("open -ga 'slack.app'", "Slack"), ("cd /tmp && open /Applications/Slack.app", "Slack"),
+        ("open -b com.tinyspeck.slackmacgap", "Slack"), ("open -a Google\\ Chrome https://a.b", "Google Chrome"),
+        ('open -na "Google Chrome" --args --x', "Google Chrome"), ('open -a "/Applications/Google Chrome.app"', "Google Chrome"),
+        ("/Applications/Google\\ Chrome.app/Contents/MacOS/Google\\ Chrome --headless", "Google Chrome"),
+        ("osascript -e 'tell application \"Notes\" to activate'", "Notes"), ('osascript -e "tell app \\"Notes\\" to quit"', "Notes"),
+        ("osascript -l JavaScript -e 'Application(\"Notes\").activate()'", "Notes"), ("osascript <<E\ntell application id \"com.apple.Notes\"\nE", "Notes"),
+        ("open notes.md", ""), ("open -a TextEdit notes.txt", ""), ("grep -rn slack src", ""), ("echo 'my app notes'", ""),
+        ("open -a Notesy", ""), ("osascript -e 'tell application \"Finder\" to activate'", ""), ("ls /Applications/Slack.app", "")):
+        assert apps.in_command(command) == name, (command, apps.in_command(command))
+
+
 def test_asking_again_after_bypass_asks_about_what_it_let_in():
     for mode in ("bypass", "off"):
         helper()
