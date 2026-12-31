@@ -9,6 +9,8 @@ import threading
 from pathlib import Path
 
 from handler import config, mentions
+from handler.agent import providers
+from handler.agent.effort import LADDER
 from handler.session import store
 
 # What there is to choose from, in the order they go round. The first is what a setting is until
@@ -48,11 +50,42 @@ The user's last message mentions subagents, and this one has the task. {_DO}
 _lock = threading.Lock()
 
 
+def _kept(cfg: dict) -> dict:
+    kept = cfg.get("subagents")
+    return kept if isinstance(kept, dict) else {}
+
+
 def read() -> dict:
     """Both settings. One that is missing or is not a choice is as it was at first."""
-    kept = config.current().get("subagents")
-    kept = kept if isinstance(kept, dict) else {}
+    kept = _kept(config.current())
     return {k: kept[k] if kept.get(k) in all_ else all_[0] for k, all_ in CHOICES.items()}
+
+
+def picks() -> list[dict]:
+    """The models the person listed for subagents, each with every key of `config.NO_MODEL`.
+    A line without a model is left out, and so is an effort that is no level."""
+    rows = _kept(config.current()).get("models")
+    rows = [{k: " ".join(str(row.get(k) or "").split()) for k in config.NO_MODEL}
+            for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
+    return [{**row, "effort": row["effort"] if row["effort"] in LADDER else ""} for row in rows if row["model"]]
+
+
+def set_pick(line: int | None, fields: dict, remove: bool = False):
+    """Change what `fields` names on one line of that list, or remove the line. None adds one."""
+    with _lock:
+        rows = picks()
+        if line is None: rows.append(dict(config.NO_MODEL))
+        elif not isinstance(line, int) or not 0 <= line < len(rows): raise ValueError("That model is not in the list any more.")
+        at = len(rows) - 1 if line is None else line
+        if remove: del rows[at]
+        else:
+            row = rows[at] = {**rows[at], **{k: str(v or "").strip() for k, v in fields.items() if k in config.NO_MODEL}}
+            if not row["model"]: raise ValueError("Choose a model first.")
+            if row["provider"]: providers.get(row["provider"])
+            config.check_effort(row["effort"])
+        cfg = config.load()
+        # The blank line comes back with the last one gone, for whoever opens the file.
+        config.save({**cfg, "subagents": {**_kept(cfg), "models": rows or [dict(config.NO_MODEL)]}})
 
 
 def step(key: str):
@@ -61,7 +94,8 @@ def step(key: str):
     with _lock:
         now, all_ = read(), CHOICES[key]
         now[key] = all_[(all_.index(now[key]) + 1) % len(all_)]
-        config.save({**config.load(), "subagents": now})
+        cfg = config.load()
+        config.save({**cfg, "subagents": {**_kept(cfg), **now}})
 
 
 def mentioned(text: str) -> str:
@@ -75,28 +109,40 @@ def note(text: str, records: list[dict]) -> str:
     return mentioned(text) or (_BEFORE if mentions.waits(records, HEAD) else "")
 
 
-def _said(now: dict) -> str:
+def _line(row: dict) -> str:
+    named = ", ".join(f"{k} {row[k]}" for k in ("provider", "model", "effort") if row[k])
+    return f"  - {named}" + (f": {row['for']}" if row["for"] else "")
+
+
+def _as_at_first() -> bool:
+    return not picks() and read() == {k: all_[0] for k, all_ in CHOICES.items()}
+
+
+def _said() -> str:
+    now, rows = read(), picks()
     most = now["maximum"]
     many = (f"Try not to have more than {most} running at the same time. The user recommends that number. You can go "
             "over it when the task needs it." if most else "Run as many at the same time as there is work for.")
+    lines = [f"- {_USE[now['use']]}", f"- {many}"]
+    if rows:
+        lines += ["- The user chose these models for some kinds of work. When a task fits one, give spawn what its line "
+                  "names. Otherwise leave them out, and the child uses yours.", *map(_line, rows)]
     return ("Subagent settings\n\n<subagent_settings>\n"
             "The user has set how you use subagents, the children that the child tool starts. If a message asks for "
-            "something else, do what the message says.\n"
-            f"- {_USE[now['use']]}\n- {many}\n</subagent_settings>")
+            "something else, do what the message says.\n" + "\n".join(lines) + "\n</subagent_settings>")
 
 
 def changed(messages: list) -> str:
     """The settings, when they are not what this chat was last told, or "". Looking in the chat
     itself is what has it told again after a compaction."""
-    now = read()
-    note = _said(now)
+    note = _said()
     for message in reversed(messages):
         if message.get("role") != "user": continue
         content = message.get("content")
         texts = [content] if isinstance(content, str) else [part.get("text") for part in content or [] if isinstance(part, dict)]
         told = [text for text in texts if isinstance(text, str) and "<subagent_settings>" in text]
         if told: return "" if note in told[-1] else note
-    return "" if now == {k: all_[0] for k, all_ in CHOICES.items()} else note
+    return "" if _as_at_first() else note
 
 
 # How many of a chat's subagents a compaction lists.
@@ -108,8 +154,7 @@ def kept(spoken: list[str], still: list[str], folder) -> tuple[str, list[str]]:
     """What a chat still knows about subagents once it is compacted, and the titles of those it has.
     The settings are in it because a turn can go on for a hundred rounds after a compaction, and
     `changed` only tells them with the next message."""
-    now, parts = read(), []
-    if now != {k: all_[0] for k, all_ in CHOICES.items()}: parts.append(_said(now))
+    parts = [] if _as_at_first() else [_said()]
     if said := mentions.carried(spoken, still, _NAMED, "subagents"): parts.append(said)
     # Each as its latest task has it, newest first. The person's own are not the agent's to write to.
     last = {}

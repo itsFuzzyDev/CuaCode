@@ -9,6 +9,8 @@ from handler.session import store
 # skill tool, so an update cannot overwrite the choice. `always: true` also works.
 DEFAULTS = {"active": "ollama", "vision": "", "providers": {}, "always_skills": [],
             "effort": "high"}
+# A line of `subagents.models` before anybody fills it in.
+NO_MODEL = {"provider": "", "model": "", "effort": "", "for": ""}
 
 # The four permission modes, in the order a picker shows them. One list: the config
 # reader validates against it, and so does the wire's permission.mode -- which had
@@ -68,8 +70,9 @@ def blank() -> dict:
         # Whether the agent may use the apps on this computer at all. Only a Mac has this one.
         "computer_use": True,
         # How much the agent uses subagents, and how many it should run at the same time at most.
-        # See `handler/subagents.py`.
-        "subagents": {"maximum": 4, "use": "balanced"},
+        # `models` is which model to give what work. A line without a model is not read, and the
+        # blank one is there to fill in. See `handler/subagents.py`.
+        "subagents": {"maximum": 4, "use": "balanced", "models": [dict(NO_MODEL)]},
         "always_skills": [],
         "providers": {name: {"model": "", "api_key": "", "params": {}, "model_params": {}}
                       for name in sorted(providers.PROVIDERS)},

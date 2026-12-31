@@ -3,7 +3,7 @@
 Kept in `~/.cuacode/models.json`, so that the list opens at once. The provider is asked again
 every time, and about a model it has already described once a week.
 """
-import threading, time
+import difflib, threading, time
 
 from handler import config
 from handler.agent import effort, providers
@@ -32,6 +32,19 @@ def _used(name: str) -> list:
     """The models of this provider that the latest chats were on."""
     return list(dict.fromkeys(s["model"] for s in store.list_sessions(include_scheduled=False)
                               if s.get("provider") == name and s.get("model") and not s.get("parent")))
+
+
+def near(name: str, model: str) -> list | None:
+    """Up to three models with a name like this one, when the provider says that it does not have
+    it. None when it has, and when nobody can say."""
+    if config.entry(name).get("base_url") or model in _kept(name)["models"]: return None
+    # The list on disk can be older than the model, so the provider is asked before it is refused.
+    p = providers.new(name)
+    p.setup(config.api_key(name))
+    found = p.models()
+    # A provider that does not answer can still give the shortlist that ships with CuaCode.
+    if not found or model in found or set(found) <= set(getattr(p, "model_scores", None) or {}): return None
+    return difflib.get_close_matches(model, found, 3, 0.5)
 
 
 def _payload(name: str, row: dict, used: list, listed: bool, error: str = "") -> dict:

@@ -801,11 +801,17 @@ def _app_look(w, env):
 
 
 def _subagents(w, env):
-    w.ipc.reply(env, "status", {"state": "subagents", **subagents.read()})
+    w.ipc.reply(env, "status", {"state": "subagents", **subagents.read(), "models": subagents.picks()})
 
 
 def _subagents_step(w, env):
     subagents.step(env.data.get("key") or "")
+    _subagents(w, env)
+
+
+def _subagents_model(w, env):
+    data = env.data
+    subagents.set_pick(data.get("line"), {k: data[k] for k in config.NO_MODEL if k in data}, data.get("remove") is True)
     _subagents(w, env)
 
 
@@ -897,6 +903,8 @@ TABLE = {
     "compact.set": Command(_compaction_set, "set one of those: first, again or keep", direct=True, fields=("key", "value")),
     "subagents.list": Command(_subagents, "how much the agent uses subagents, and how many it should run at most", direct=True),
     "subagents.step": Command(_subagents_step, "the next choice for one of those: use or maximum", direct=True, fields=("key",)),
+    "subagents.model": Command(_subagents_model, "add, change or remove one of the models listed for subagents", direct=True,
+                               fields=("line", "provider", "model", "effort", "for", "remove")),
     "app.list": Command(_apps, "apps the agent may use for longer than one chat (macOS)", direct=True),
     "app.use": Command(_app_use, "turn computer use on or off; it stays off until macOS allows it", direct=True, fields=("on",)),
     "app.look": Command(_app_look, "the next choice for how the agent looks on the screen: cursor_size, cursor_color or announce", direct=True, fields=("key",)),

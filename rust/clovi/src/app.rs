@@ -705,6 +705,11 @@ impl App {
             Some(Kind::Compaction) => menu::compaction(&self.compaction),
             Some(Kind::Computer) => menu::computer(&self.apps, self.recent.preview, self.pointing()),
             Some(Kind::Agents) => menu::agents(&self.agents),
+            // Nothing until the worker has the line that was added.
+            Some(Kind::Listed) => match menu::listed(&self.agents, self.menu.as_ref().and_then(|m| m.line).unwrap_or(0)) {
+                items if items.is_empty() => return,
+                items => items,
+            },
             Some(Kind::Voice) => menu::dictation(self.voice_said(), &self.recent.dictation, self.voice.as_ref()),
             Some(Kind::Apps) => menu::apps(&self.apps),
             Some(kind @ (Kind::Allow | Kind::Block)) if !self.installed.is_null() => menu::installed(kind, &self.installed, &self.apps),
@@ -712,7 +717,14 @@ impl App {
             Some(Kind::Notify) => menu::notify(&self.recent.notify, self.test_in()),
             _ => return,
         };
-        self.menu.iter_mut().for_each(|m| m.renew(items.clone(), &self.recent));
+        if let Some(m) = &mut self.menu {
+            // One that was just added has its model, so the effort is next.
+            let added = m.kind == Kind::Listed && !m.ready;
+            m.renew(items.clone(), &self.recent);
+            if added {
+                m.select("effort");
+            }
+        }
     }
 
     /// When something will happen on its own next, if nothing else does.
@@ -1798,10 +1810,95 @@ impl App {
         self.back = Some(Kind::Compaction);
     }
 
+    /// Open one line of the models for subagents, on this row of it.
+    fn pick_line(&mut self, line: usize, on: &str) {
+        let mut parts = Menu::new(Kind::Listed, None);
+        parts.line = Some(line);
+        self.menu = Some(parts);
+        self.back = None;
+        self.relist();
+        self.menu.iter_mut().for_each(|m| m.select(on));
+    }
+
+    /// Open a list to choose one part of that line from.
+    fn pick_for_line(&mut self, kind: Kind, line: usize, provider: &str) {
+        let mut parts = Menu::new(kind, None);
+        (parts.line, parts.provider) = (Some(line), provider.to_string());
+        match kind {
+            Kind::Level => parts.fill(menu::levels(&menu::choices(&self.commands, "effort"), &self.agents, line), &self.recent),
+            Kind::Work => {
+                let there = menu::work(&self.agents, line);
+                parts.fill(menu::works(""), &self.recent);
+                parts.select(menu::BOX);
+                parts.filter(there, &self.recent);
+            }
+            _ => {}
+        }
+        self.menu = Some(parts);
+        self.back = None;
+        self.ask_rows();
+    }
+
+    /// Take a choice about that line. The worker keeps the list and says what is so after.
+    fn choose_for_line(&mut self, line: usize, kind: Kind, provider: &str, value: &str) {
+        let new = menu::listed(&self.agents, line).is_empty();
+        let typed = self.menu.as_ref().map(|m| m.typed.clone()).unwrap_or_default();
+        let mut set = |fields: Value| {
+            let mut fields = fields;
+            if !new {
+                fields["line"] = json!(line);
+            }
+            self.act("subagents.model", fields);
+        };
+        match (kind, value) {
+            (Kind::Providers, _) => self.pick_for_line(Kind::Models, line, value),
+            (Kind::Models, _) => {
+                set(json!({ "provider": provider, "model": value }));
+                self.pick_line(line, "model");
+            }
+            (Kind::Level, _) => {
+                set(json!({ "effort": value }));
+                self.pick_line(line, "effort");
+            }
+            (Kind::Work, menu::BOX | menu::SAVE) => {
+                set(json!({ "for": typed.trim() }));
+                self.pick_line(line, "for");
+            }
+            (Kind::Work, _) => {
+                if let Some(m) = &mut self.menu {
+                    m.filter(&menu::with_work(&typed, value), &self.recent);
+                    m.select(menu::BOX);
+                }
+            }
+            (_, "model") => self.pick_for_line(Kind::Providers, line, ""),
+            (_, "effort") => self.pick_for_line(Kind::Level, line, ""),
+            (_, "for") => self.pick_for_line(Kind::Work, line, ""),
+            _ => {
+                set(json!({ "remove": true }));
+                self.pick(Kind::Agents);
+            }
+        }
+    }
+
     /// Close the open list. One that was opened from another goes back to that.
     fn close_menu(&mut self) {
         let Some(menu) = self.menu.take() else { return };
         self.dismissed = menu.anchor;
+        if let Some(line) = menu.line {
+            let there = !menu::listed(&self.agents, line).is_empty();
+            if there && menu.kind != Kind::Listed {
+                let on = match menu.kind {
+                    Kind::Level => "effort",
+                    Kind::Work => "for",
+                    _ => "model",
+                };
+                return self.pick_line(line, on);
+            }
+            self.pick(Kind::Agents);
+            let on = if there { menu::line(line) } else { menu::ADD.into() };
+            self.menu.iter_mut().for_each(|m| m.select(&on));
+            return;
+        }
         if let Some(kind) = self.back.take() {
             self.pick(kind);
             // On the row it was opened from.
@@ -1871,7 +1968,7 @@ impl App {
                 }
                 ("app.installed", json!({}))
             }
-            Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Agents | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
+            Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Agents | Kind::Listed | Kind::Level | Kind::Work | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
         };
         self.act(action, fields);
     }
@@ -1900,14 +1997,15 @@ impl App {
         if let Some(menu) = self.menu.as_mut().filter(|m| m.kind == kind) {
             let said = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("").to_string();
             // A list that was asked for before another provider was chosen.
-            if kind == Kind::Models && menu.role.is_some() && menu.provider != said("provider") {
+            if kind == Kind::Models && (menu.role.is_some() || menu.line.is_some()) && menu.provider != said("provider") {
                 return;
             }
             menu.provider = said("provider");
             menu.error = said("error");
-            let items = match menu.role {
-                Some(role) => role.choices(kind, &menu.provider, items, &self.helpers),
-                None => items,
+            let items = match (menu.role, menu.line) {
+                (Some(role), _) => role.choices(kind, &menu.provider, items, &self.helpers),
+                (_, Some(line)) => menu::for_line(kind, &menu.provider, items, &self.agents, line),
+                _ => items,
             };
             if kind == Kind::Models {
                 menu.models.renew(Models::of(data, &effort));
@@ -2000,6 +2098,13 @@ impl App {
             self.ask_rows();
             return;
         }
+        if let Some(line) = menu.line {
+            // Held down, enter is one.
+            if value == menu::REMOVE && self.took.replace(Instant::now()).is_some_and(|at| at.elapsed() < TWICE) {
+                return;
+            }
+            return self.choose_for_line(line, kind, &provider, &value);
+        }
         if let Some(role) = self.menu.as_ref().and_then(|m| m.role) {
             if kind == Kind::Providers && !value.is_empty() {
                 let mut models = Menu::new(Kind::Models, None);
@@ -2087,6 +2192,10 @@ impl App {
             return self.relist();
         }
         if kind == Kind::Agents {
+            if let Some(line) = menu::line_of(&value, &self.agents) {
+                self.took = Some(Instant::now());
+                return if value == menu::ADD { self.pick_for_line(Kind::Providers, line, "") } else { self.pick_line(line, "model") };
+            }
             // The list stays, and says what is so once the worker has done it.
             return self.act("subagents.step", json!({ "key": value }));
         }
@@ -2153,7 +2262,7 @@ impl App {
                 self.draft.finish_word(from, Fill::Chip(chip));
             }
             Kind::Dirs => self.act("session.cwd", json!({ "path": value })),
-            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Agents | Kind::Voice | Kind::Apps | Kind::Allow | Kind::Block | Kind::Clock | Kind::Notify => {}
+            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Agents | Kind::Listed | Kind::Level | Kind::Work | Kind::Voice | Kind::Apps | Kind::Allow | Kind::Block | Kind::Clock | Kind::Notify => {}
             Kind::Computer => {
                 self.took = Some(Instant::now());
                 self.pick(Kind::Apps);

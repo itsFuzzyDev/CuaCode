@@ -1,5 +1,6 @@
 """The child tool: other agents, in chats of their own. What runs them is `handler/children.py`."""
-from handler.agent import ephemeral
+from handler import models
+from handler.agent import ephemeral, providers
 from handler.usage import amount
 
 # Seconds that `wait` waits. The task goes on after it.
@@ -29,6 +30,11 @@ def _do(family, args: dict, stop) -> dict:
     action = args.get("action")
     if action == "spawn":
         about = {k: args[k] for k in ("provider", "model", "effort", "mode", "tools", "cwd") if args.get(k)}
+        if model := about.get("model"):
+            provider = about.get("provider") or family.parent()["provider"]
+            providers.get(provider)
+            if (near := models.near(provider, model)) is not None:
+                raise ValueError(f"{provider} has no model called {model}." + (f" Did you mean {', '.join(near)}?" if near else ""))
         started = family.spawn(args.get("task"), args.get("title"), **about)
         return family.wait(started["task_id"], WAIT, stop) if args.get("wait") else started
     if action == "send":
