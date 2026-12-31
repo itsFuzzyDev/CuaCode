@@ -112,6 +112,35 @@ def test_subagents_and_apps_outlast_it():
     assert "# Subagents" not in str(w.messages[0]["content"]) and "# Computer use" not in str(w.messages[0]["content"])
 
 
+def test_background_jobs_outlast_it():
+    import threading
+    from handler.agent.background import JOBS
+    w, go = a_worker(), threading.Event()
+    ran = lambda: {"result": {"exit_code": 1, "stdout": "two tests failed", "stderr": ""}}
+    try:
+        over = JOBS.start("shell", {"command": "make test"}, ran, None, w.sess.id, True)
+        JOBS.start("shell", {"command": "another chat's"}, ran, None, "other", True).call.thread.join(5)
+        over.call.thread.join(5)
+        on = JOBS.start("shell", {"command": "gh run watch 5 --exit-status"}, lambda: go.wait(20) and ran(), None, w.sess.id, True)
+        SENT.clear()
+        assert w.fold_now() == ""
+        shown = next(d["compacted"] for _, d in SENT if d.get("compacted"))
+        assert shown["jobs"] == ["gh run watch 5 --exit-status"], shown
+        first = str(w.messages[0]["content"])
+        assert f"- {on.id}, running for 0s, `gh run watch 5 --exit-status`\n" in first and f"- {over.id}, `make test`, exit code 1, 0s" in first, first[:2500]
+        assert "another chat" not in first
+        # Written down is not told: both are still news.
+        go.set()
+        on.call.thread.join(5)
+        news = JOBS.news(w.sess.id)
+        assert on.id in news and over.id in news and "two tests failed" in news, news
+    finally: go.set()
+    # A chat without any says nothing of it.
+    w = a_worker()
+    w.fold_now()
+    assert "# Background jobs" not in str(w.messages[0]["content"])
+
+
 def test_one_asked_for_by_hand():
     w = a_worker()
     before = len(w.messages)

@@ -14,6 +14,8 @@ from handler.agent.interrupt import Call
 MAX_KEPT = 50          # finished jobs held for collection; running ones are never dropped
 ARG_PREVIEW = 120      # chars of an argument kept for display
 TAIL = 2_000           # chars of each stream that a job starts a turn with
+KEPT_COMMAND = 300     # chars of a command in the note that a compacted chat goes on from
+KEPT_ENDED = 5         # finished jobs that this note still names
 
 
 def _short(args: dict) -> dict:
@@ -66,8 +68,11 @@ class Job:
     @property
     def title(self) -> str:
         """The command it runs, or the tool for a call that is no command."""
+        return self.command(80)
+
+    def command(self, most: int) -> str:
         said = " ".join(str((self.args or {}).get("command") or (self.args or {}).get("url") or self.name).split())
-        return said if len(said) <= 80 else said[:80].rstrip() + "..."
+        return said if len(said) <= most else said[:most].rstrip() + "..."
 
     def ended(self) -> str:
         """How it ended, in one line. A command that failed is a job that is done, so it says both."""
@@ -174,6 +179,23 @@ class Registry:
     def owed(self, owner: str) -> list[str]:
         """What is still running and starts a turn in this chat when it ends."""
         return [j.title for j in self.running() if j.wake and j.owner == owner]
+
+    def kept(self, owner: str) -> tuple[str, list[str]]:
+        """What a chat still knows of its jobs once it is compacted, and the titles of those that run.
+        The calls that started them, with the ids, are in the part that goes."""
+        mine = [j for j in reversed(self.list()) if j.owner == owner]
+        running = [j for j in mine if not j.call.done]
+        parts = []
+        if running:
+            lines = "\n".join(f"- {j.id}, running for {j.elapsed:.0f}s, `{j.command(KEPT_COMMAND)}`" + ("" if j.wake else ", read it with wait")
+                              for j in running)
+            parts.append("Running when this was written. Do not start one again, and do not sleep and check. One without a note starts a "
+                         "turn by itself when it ends. If background(action=\"list\") does not have it, CuaCode was closed and it was "
+                         f"stopped.\n\n{lines}")
+        if ended := [j for j in mine if j.call.done][:KEPT_ENDED]:
+            parts.append("Finished, newest first. background(action=\"output\", job=\"<id>\") has what one printed.\n\n"
+                         + "\n".join(f"- {j.ended()}" for j in ended))
+        return "\n\n".join(parts), [j.title for j in running]
 
     def news(self, owner: str) -> str:
         """What a turn starts with when a job of this chat ended, or ""."""

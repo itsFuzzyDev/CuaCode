@@ -162,7 +162,8 @@ replayed `user` token has it too, with `picture` only `true`. A typed `answer` t
      paths but not the contents. `changed_more` counts the changed files that are not listed.
      `skills` has the `name` of each skill it still has, and `whole`, which is false when it was
      given only the path of the skill's file. `subagents` has the titles of the subagents it still
-     knows of, and `apps` the names of the apps it used, both newest first.
+     knows of, and `apps` the names of the apps it used, both newest first. `jobs` has the
+     commands that were running in the background, newest first.
    - `{"state":"user"}` — only on a replay, never on a live turn: the client
      drew the user's own line when it sent it. `sender` is `agent` in the chat of a child, for
      what its parent wrote, and is absent otherwise. `voice` is set on one that was sent with it. `mid` is set on one that was sent

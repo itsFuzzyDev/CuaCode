@@ -107,6 +107,8 @@ pub struct Compacted {
     pub skills: Vec<KeptSkill>,
     /// The subagents it still knows of by title, and the apps it used.
     pub subagents: Vec<String>,
+    /// The commands that were running in the background.
+    pub jobs: Vec<String>,
     pub apps: Vec<String>,
 }
 

@@ -680,10 +680,12 @@ def entry(n: int, got: dict, archive: str, a: int, b: int, records: list) -> dic
 
 
 def record_text(state: str, sections: list, asked: str = "", plan: str = "",
-                files: list = (), skills: str = "", read: list = (), agents: str = "", apps: str = "") -> str:
+                files: list = (), skills: str = "", read: list = (), agents: str = "", apps: str = "",
+                jobs: str = "") -> str:
     """The compact record's text. Rebuilt every time, never carried forward."""
     parts = ["# Where things stand\n\n" + (state.strip() or "(No note could be written. Use the messages below, "
                                              "and read a section before you rely on what happened in it.)")]
+    if jobs: parts.append("# Background jobs\n\n" + jobs)
     if agents: parts.append("# Subagents\n\n" + agents)
     if apps: parts.append("# Computer use\n\n" + apps)
     if plan: parts.append("# The to-do list\n\n" + plan)

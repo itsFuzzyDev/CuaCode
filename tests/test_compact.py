@@ -90,6 +90,7 @@ class FakeSession:
     through replay. This is those three, so the test exercises the same fold path
     the worker does without a disk or a meta.json.
     """
+    id = "fake"
 
     def __init__(self):
         self._records = []
