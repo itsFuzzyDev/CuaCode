@@ -16,7 +16,7 @@ use ratatui::text::{Line, Span};
 use cuacode::hosts::Host;
 use cuacode::models::{Model, Models, UNKNOWN};
 use cuacode::session::Snapshot;
-use cuacode::setting::{KEYS, Setting};
+use cuacode::setting::{KEYS, Setting, mode_name};
 use cuacode::transcript::{Row, Transcript};
 
 use crate::view::{call_ink, call_lead, call_result, clip, clip_runs, columns, ink, runs_width, thought_name, Run};
@@ -325,7 +325,7 @@ pub fn modes(now: &str) -> Vec<Item> {
         ("off", "never asks"),
     ]
     .iter()
-    .map(|(mode, said)| Item::new(*mode, *said, *mode).current(*mode == now))
+    .map(|(mode, said)| Item::new(mode_name(mode), *said, *mode).current(*mode == now))
     .collect()
 }
 
@@ -448,7 +448,7 @@ fn value(item: &mut Item, now: &Now) {
         "provider" => Some(now.provider.clone()),
         "model" => Some(now.model.clone()),
         "effort" => Some(now.effort.to_lowercase()),
-        "permissions" => Some(now.mode.clone()),
+        "permissions" => Some(mode_name(&now.mode).to_string()),
         "cwd" => Some(now.cwd.clone()),
         "context" => context(now),
         "help" => Some("show the keys".to_string()),
@@ -1225,7 +1225,7 @@ mod tests {
         menu.fill(rows);
         let lines = menu.lines(40);
         let on = lines.iter().find(|l| l.to_string().contains("bypass")).unwrap();
-        let off = lines.iter().find(|l| l.to_string().contains("off")).unwrap();
+        let off = lines.iter().find(|l| l.to_string().contains("yolo")).unwrap();
         assert!(on.to_string().starts_with('\u{25cf}'), "{on:?}");
         assert!(off.to_string().starts_with("  "), "{off:?}");
     }

@@ -1606,10 +1606,10 @@ impl App {
                 match arg {
                     // On its own it is the question, and the list is the answer.
                     "" => self.pick(Kind::Permissions),
-                    mode @ ("ask" | "auto" | "bypass" | "off") => {
-                        self.set(Setting::Permissions, mode, "", here);
-                    }
-                    other => self.say(format!("There is no permission mode called {other}. Choose ask, auto, bypass or off.")),
+                    typed => match setting::mode(typed) {
+                        Some(mode) => self.set(Setting::Permissions, mode, "", here),
+                        None => self.say(format!("There is no permission mode called {typed}. Choose ask, auto, bypass or yolo.")),
+                    },
                 }
                 return;
             }
@@ -2895,7 +2895,7 @@ fn status_line(snap: &Snapshot, width: usize, ms: u128, step: Option<String>) ->
     // it is said in the mode's own words. The gate's default says nothing: it is
     // what everyone has, and it is a `/` row's value.
     if !snap.mode.is_empty() && snap.mode != "ask" {
-        facts.push((4, vec![Span::styled(snap.mode.clone(), quiet)]));
+        facts.push((4, vec![Span::styled(setting::mode_name(&snap.mode).to_string(), quiet)]));
     }
     // What the agent may not stop before, for as long as it is set.
     if let Some(goal) = snap.goal_words() {
@@ -5722,7 +5722,7 @@ mod tests {
         assert_eq!(app.menu.as_ref().expect("no modes").kind, Kind::Permissions);
         let modes = menu::modes("ask");
         let rows: Vec<&str> = modes.iter().map(|i| i.label.as_str()).collect();
-        assert_eq!(rows, ["ask", "auto", "bypass", "off"]);
+        assert_eq!(rows, ["ask", "auto", "bypass", "yolo"]);
         assert!(modes[0].now, "the mode in use is marked");
         assert!(!modes[1].now, "the others are not");
         assert!(app.log.rows.is_empty(), "the command was said to the conversation");
@@ -5752,7 +5752,7 @@ mod tests {
         seed(&mut app);
         app.commands = vec![
             Item::new("help", "the keys", "/help"),
-            Item::new("permissions", "ask, auto, bypass, or off", "/permissions"),
+            Item::new("permissions", "ask, auto, bypass, or yolo", "/permissions"),
             Item::new("provider", "which provider answers, from here on", "/provider"),
             Item::new("model", "which model that provider runs", "/model"),
             Item::new("vision", "which provider looks at pictures", "/vision"),

@@ -172,7 +172,7 @@ impl Item {
 pub fn local() -> Vec<Item> {
     vec![
         Item::new("help", "the keys", "/help"),
-        Item::new("permissions", "ask, auto, bypass, or off", "/permissions"),
+        Item::new("permissions", "ask, auto, bypass, or yolo", "/permissions"),
     ]
 }
 
@@ -202,7 +202,7 @@ pub fn hosts(list: &[Host], now: Option<&str>) -> Vec<Item> {
 pub fn modes(now: &str) -> Vec<Item> {
     ["ask", "auto", "bypass", "off"]
         .iter()
-        .map(|mode| Item::new(*mode, acting("", *mode == now), *mode))
+        .map(|mode| Item::new(cuacode::setting::mode_name(mode), acting("", *mode == now), *mode))
         .collect()
 }
 

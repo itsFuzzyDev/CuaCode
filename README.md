@@ -214,9 +214,9 @@ You choose how strict it is:
   is unsure about. It can flag, it cannot overrule you.
 - `bypass` runs everything except risky deletes. The same small model checks each
   `rm -rf`, lets ordinary cleanup run and asks you about the rest.
-- `off` asks nothing at all.
+- `yolo` asks nothing at all. Config files and scheduled jobs call it `off`.
 
-In every mode but `off`, only you can approve wiping a disk, your home folder or your keys.
+In every mode but `yolo`, only you can approve wiping a disk, your home folder or your keys.
 
 Set it with `/permissions` or in `config.json`. If the filter model errors, you
 get asked. It never fails open.
