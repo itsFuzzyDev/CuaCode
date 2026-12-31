@@ -1565,7 +1565,8 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) -> Option<Rect> {
 // ---- the message
 
 const STOP: &str = "esc to stop";
-const STOP_KID: &str = "ctrl+x to stop";
+const BACK: &str = "esc to go back";
+const STOP_OR_BACK: &str = "ctrl+x to stop, esc to go back";
 /// The least room for what is heard beside what is typed.
 const HEARD: usize = 24;
 
@@ -1595,7 +1596,15 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
         glow(buf, Rect { x: text, y: at.y + 1, width: app.draft_width as u16, height: shown as u16 }, Some(app.born.elapsed()), named);
     }
     let under = at.height as usize > shown + 3 + usize::from(chipped);
-    let stop = if app.view == View::Chat { STOP } else { STOP_KID };
+    // What the keys do here, the fullest first. The way back outlasts how to stop, which the
+    // button does too.
+    let keys: &[&str] = match (&app.view, app.running()) {
+        _ if asking => &[],
+        (View::Kid(_), true) => &[STOP_OR_BACK, BACK],
+        (View::Kid(_), false) => &[BACK],
+        (View::Chat, true) => &[STOP],
+        _ => &[],
+    };
     let last = at.y + shown as u16 + u16::from(under);
     let mut used = if under { 0 } else { columns_of(app, rows[first + shown - 1]) };
     if let Some(heard) = app.hearing().filter(|_| used == 0 || used + HEARD <= app.draft_width) {
@@ -1608,10 +1617,10 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
         let (said, short) = match &app.view {
             View::Chat => ("Ask anything. @ files, $ skills, / commands".to_string(), "Ask anything"),
             View::Board => ("Describe a task to start a subagent of your own, or choose one with ↑ ↓".into(), "Describe a task"),
-            View::Kid(id) => (format!("Message {} (esc goes back)", dots(app.kids.get(id).map_or("it", |kid| &kid.title), 32)), "Message it"),
+            View::Kid(id) => (app.kids.get(id).map_or("Send a message".into(), |kid| format!("Message {}", dots(&kid.title, 32))), "Send a message"),
         };
-        // How to stop what is running comes before what else can be typed.
-        let beside = if app.running() && !asking { columns(stop) + 3 } else { 2 };
+        // What the keys do comes before what else can be typed.
+        let beside = keys.first().map_or(2, |keys| columns(keys) + 3);
         let said = if columns(&said) + beside > app.draft_width { short } else { &said };
         // What can be typed first is a shade nearer than what it does.
         let runs: Vec<Run> = said.chars().map(|c| (c.to_string(), Style::new().fg(if "@$/".contains(c) { theme::soft() } else { theme::gray() }))).collect();
@@ -1637,8 +1646,8 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     }
     app.hits.push((Rect { x: right - wide, y: y - 1, width: wide, height: high }, Hit::Send));
     let end = right - wide - 2;
-    if app.running() && !asking && used + columns(stop) + 3 <= app.draft_width {
-        put(buf, end - columns(stop) as u16, last, stop, theme::gray());
+    if let Some(keys) = keys.iter().find(|keys| used + columns(keys) + 3 <= app.draft_width) {
+        put(buf, end - columns(keys) as u16, last, keys, theme::gray());
     }
 
     // The line under it: who answers, how hard, and how full the window is.
@@ -4077,11 +4086,17 @@ a \| b | long<br>one | 1
         let screen = rows.join("\n");
         assert!(screen.contains("‹ Fable · working / Left · working"), "{screen}");
         assert!(screen.contains("» Count them") && screen.contains("There are two so far") && !screen.contains("**two"), "{screen}");
-        assert!(screen.contains("1m 05s") && screen.contains("small") && screen.contains("ctrl+x to stop"), "{screen}");
+        assert!(screen.contains("1m 05s") && screen.contains("small") && screen.contains(STOP_OR_BACK), "{screen}");
         assert!(!screen.contains("half a thought") && !screen.contains("look at the codebase"), "{screen}");
 
         with_kids(&mut app, json!([kid("a", "A name that is much too long for a window as small as this one", "running")]));
-        assert!(seen(&mut app, 50, 20).iter().any(|row| row.ends_with("... · working")));
+        let small = seen(&mut app, 50, 20);
+        assert!(small.iter().any(|row| row.ends_with("... · working")));
+        // With room for one of the keys it is the way back, and it stays beside what is typed.
+        app.draft.set("And the rest?");
+        let small = [small, seen(&mut app, 50, 20)].map(|rows| rows.join("\n"));
+        assert!(small.iter().all(|screen| screen.contains(BACK) && !screen.contains(STOP_OR_BACK)), "{small:#?}");
+        app.draft.clear();
         with_kids(&mut app, json!([kid("a", "Left", "running")]));
 
         // The chat goes on behind it, and what it asks is not asked here.
