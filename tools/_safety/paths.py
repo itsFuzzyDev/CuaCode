@@ -7,6 +7,7 @@ walk around a rule, and matched loosely: a false positive costs one prompt, a fa
 negative costs a secret.
 """
 import re
+import tempfile
 from pathlib import Path
 
 from tools._safety import rules
@@ -40,6 +41,22 @@ def is_sensitive(path) -> bool:
     except (OSError, ValueError, RuntimeError): pass
     if any(r.search(s) for r in _RX): return True
     return any(extra and (extra in s) for extra in rules.extra("sensitive_paths"))
+
+# ---- the chat's own folder ----
+
+def is_own(path, ctx) -> bool:
+    """Whether `path` is something inside the folder the chat works in, a temporary folder or the
+    scratch space. Not the folder itself, and nothing in `.git`, which holds the history. A chat in
+    the home folder has no folder of its own, because everything is in that one."""
+    try: p, home = Path(path).expanduser().resolve(), Path.home().resolve()
+    except (OSError, ValueError, RuntimeError): return False
+    if ".git" in p.parts or is_sensitive(p): return False
+    if is_scratch(p, ctx): return True
+    try: cwd = Path((ctx or {}).get("cwd") or "/").resolve()
+    except (OSError, ValueError, RuntimeError): return False
+    own = [Path(d).resolve() for d in ("/tmp", tempfile.gettempdir())]
+    if cwd != home and cwd not in home.parents: own.append(cwd)
+    return any(d in p.parents for d in own)
 
 # ---- scratch space ----
 

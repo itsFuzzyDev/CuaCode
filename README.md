@@ -208,12 +208,15 @@ pages, moving the mouse.
 You choose how strict it is:
 
 - `ask` shows you the call and waits.
-- `auto` asks a small cheap model first, and only brings you the ones it is unsure
-  about. It can flag, it cannot overrule you.
+- `auto` runs plain work by itself: searches, reading pages, `git commit`, and changing
+  files in the chat's folder. Some things always come to you, such as `git push`,
+  `sudo` and key files. A small cheap model looks at the rest and brings you what it
+  is unsure about. It can flag, it cannot overrule you.
 - `bypass` runs everything except risky deletes. The same small model checks each
-  `rm -rf`, lets ordinary cleanup run and asks you about the rest. CuaCode always
-  asks you before it wipes a disk, your home folder or your keys.
+  `rm -rf`, lets ordinary cleanup run and asks you about the rest.
 - `off` asks nothing at all.
+
+In every mode but `off`, only you can approve wiping a disk, your home folder or your keys.
 
 Set it with `/permissions` or in `config.json`. If the filter model errors, you
 get asked. It never fails open.

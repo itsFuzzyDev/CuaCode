@@ -4,6 +4,11 @@ The ddgs import is lazy, so launching the worker never pays for it.
 """
 
 
+def rule(args: dict, ctx) -> tuple:
+    """Auto mode needs no model for a search."""
+    return True, ""
+
+
 def _search(query: str, max_results: int) -> list[dict]:
     """Run the query. Extracted so a fake backend can slot in for tests."""
     from ddgs import DDGS
