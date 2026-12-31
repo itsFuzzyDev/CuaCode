@@ -1116,7 +1116,7 @@ fn lead(margin: usize, mark: Mark) -> Run {
 }
 
 /// How wide the labels in `still_known` are.
-const LABEL: usize = 15;
+const LABEL: usize = 16;
 
 /// What the model still knows after a compaction: a line for each kind, with a label and as many names
 /// as fit in `room`.
@@ -1135,7 +1135,7 @@ fn still_known(did: &Compacted, room: usize) -> Vec<Vec<Run>> {
         ("Skills", did.skills.iter().map(skill).collect(), 0),
         ("Backgrounded", plain(&did.jobs), 0),
         ("Subagents", plain(&did.subagents), 0),
-        ("Apps used", plain(&did.apps), 0),
+        ("Computer use", plain(&did.apps), 0),
     ];
     kinds.into_iter().filter(|(_, names, _)| !names.is_empty()).map(|(label, names, more)| names_line(label, &names, more, room)).collect()
 }
@@ -1152,7 +1152,15 @@ fn names_line(label: &str, names: &[Run], more: usize, room: usize) -> Vec<Run> 
         LABEL + words + 2 * (shown - 1) + columns(&left_out(shown))
     };
     let shown = (1..=names.len()).rev().find(|&n| width(n) <= room).unwrap_or(1);
-    let mut out = vec![(format!("{label:<LABEL$}"), fg(theme::gray()))];
+    // What a message can ask for by its name looks as it does there (`draw::glow`).
+    let topic = match label {
+        "Subagents" => Some(Topic::Agents),
+        "Computer use" => Some(Topic::Computer),
+        _ => None,
+    };
+    let mut out: Vec<Run> = topic.and_then(Topic::icon).into_iter().collect();
+    out.push((label.to_string(), fg(topic.map_or(theme::gray(), Topic::colour))));
+    out.push((" ".repeat(LABEL.saturating_sub(runs_width(&out))), fg(theme::gray())));
     for (n, name) in names[..shown].iter().enumerate() {
         if n > 0 {
             out.push(("  ".into(), fg(theme::faint())));
@@ -1410,13 +1418,19 @@ mod tests {
         let said = |all, width| Chat::build(&log, &Look { all, ..Look::default() }, width).lines.iter().map(|l| text(&l.line).trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
         // Two files of one name are told apart, and no other is any longer for it.
         assert_eq!(said(false, 90)[1..], [
-            "└ Files changed  draw.rs  clovi/src/main.rs  quik/src/main.rs  +2",
-            "Files read     _mac.py",
-            "Skills         unslop  how (to read again)",
-            "Backgrounded   cargo build",
-            "Subagents      Check installer  Prices",
-            "Apps used      Safari",
+            "└ Files changed   draw.rs  clovi/src/main.rs  quik/src/main.rs  +2",
+            "Files read      _mac.py",
+            "Skills          unslop  how (to read again)",
+            "Backgrounded    cargo build",
+            "Subagents       Check installer  Prices",
+            "Computer use    Safari",
         ]);
+        // These two have the colours that they have in a message, and only the words do.
+        let chat = Chat::build(&log, &Look::default(), 90);
+        for (word, colour) in [("Subagents", theme::agents()), ("Computer use", theme::computer())] {
+            let lit: Vec<&str> = chat.lines.iter().flat_map(|l| &l.line.spans).filter(|s| s.style.fg == Some(colour)).map(|s| s.content.as_ref()).collect();
+            assert_eq!(lit, [word]);
+        }
         // One line each, however little room there is.
         let narrow = said(false, 50);
         assert!(narrow.len() == 7 && narrow[1].ends_with("draw.rs  clovi/src/main.rs  +3") || narrow[1].ends_with("draw.rs  +4"), "{narrow:?}");
