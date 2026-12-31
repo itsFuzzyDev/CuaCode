@@ -162,6 +162,9 @@ pub struct Payload {
     pub context_left: Option<i64>,
     #[serde(rename = "context_used", default)]
     pub context_used: Option<i64>,
+    /// `context_used` is what a compaction came to, which nobody has counted yet.
+    #[serde(default)]
+    pub context_guess: bool,
     #[serde(rename = "context_max", default)]
     pub context_max: Option<i64>,
     /// When the provider probably lets go of this chat's prompt, in seconds since 1970.

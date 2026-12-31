@@ -208,6 +208,14 @@ def last_measured(records: list) -> dict:
     return {}
 
 
+def how_full(records: list) -> dict:
+    """The same for a screen. Until a compacted chat has its next reply this is the size the
+    compaction came to, which is an estimate and says so with `guess`."""
+    if was := last_measured(records): return was
+    did = next((r.get("shown") or {} for r in reversed(records) if r.get("t") == "compact"), {})
+    return {"input": did["now"], "output": 0, "guess": True} if did.get("now") else {}
+
+
 def size(sess, messages: list, ctx=None) -> dict:
     """How full the context is before a compaction, for shrunk()."""
     from handler import config

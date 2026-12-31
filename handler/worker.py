@@ -320,7 +320,8 @@ class Worker:
         use = use or {}
         used = use.get("input", 0) + use.get("output", 0)
         if not used: return {}
-        out = {"context_used": used}
+        # Said both ways, because whoever keeps the last one has to hear that it is over.
+        out = {"context_used": used, "context_guess": bool(use.get("guess"))}
         if window := config.context_window(self.sess.provider, self.sess.meta.get("model", "")):
             out["context_max"] = window
             out["context_left"] = max(window - used, 0)
@@ -661,13 +662,14 @@ class Worker:
         finally:
             self.ipc.end_run()
 
-    @staticmethod
-    def fold_fields(ev: dict) -> dict:
+    def fold_fields(self, ev: dict) -> dict:
         """A `compacting` chunk as the screen is sent it."""
+        did = ev.get("stage") == "done" and ev.get("of") and ev.get("done") == ev["of"]
         return {"state": "compacting", "stage": ev.get("stage", ""), "folded": ev.get("folded", 0),
                 "freed": ev.get("freed", 0), "step": ev.get("done", 0), "steps": ev.get("of", 0),
                 # What was cached was the longer chat.
-                **({"cache_ends": 0, "replied": 0} if ev.get("stage") == "done" else {})}
+                **({"cache_ends": 0, "replied": 0} if ev.get("stage") == "done" else {}),
+                **(self.context_fields(context.how_full(self.sess.records())) if did else {})}
 
     # ---- sessions ----
 

@@ -50,7 +50,7 @@ UNHURRIED = ("Not sent: it tells a subagent that is still working to stop short.
 
 # What a status line draws, wherever in the child's events it comes from.
 ABOUT = ("session_id", "title", "provider", "model", "effort", "mode", "own", "goal", "msg_count",
-         "context_used", "context_max", "context_left", "cache_ends", "replied")
+         "context_used", "context_guess", "context_max", "context_left", "cache_ends", "replied")
 
 
 def briefing(meta: dict) -> str:

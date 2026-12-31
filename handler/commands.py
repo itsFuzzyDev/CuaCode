@@ -299,9 +299,10 @@ class _Tape:
 def _saved_chat(sid: str) -> list:
     """The chat of a child that is not running, as the events it would send."""
     tape = _Tape(Session.open(sid))
-    meta, used = tape.sess.meta, context.last_measured(tape.sess.records())
+    meta, used = tape.sess.meta, context.how_full(tape.sess.records())
     about = {k: meta.get(k) or "" for k in ("title", "provider", "model", "effort")}
     about.update(state="session", session_id=sid, context_used=used.get("input", 0) + used.get("output", 0),
+                 context_guess=bool(used.get("guess")),
                  **cachelife.fields(tape.sess))
     if window := config.context_window(about["provider"], about["model"]): about["context_max"] = window
     env = Envelope("cmd", sid, {})
@@ -660,7 +661,7 @@ def _compaction_set(w, env):
 
 def _session_fields(w) -> dict:
     return {"state": "session", "session_id": w.sess.id, **w.settings_fields(),
-            **w.context_fields(context.last_measured(w.sess.records())), "msg_count": len(w.messages)}
+            **w.context_fields(context.how_full(w.sess.records())), "msg_count": len(w.messages)}
 
 
 def _session_effort(w, env):
