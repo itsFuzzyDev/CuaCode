@@ -148,7 +148,7 @@ carries the same palette and is its own contract. Neither may drift.
 - `main.rs` - the window, the keys, the menus, and the cache.
 - `app.sh` - build it as a real macOS bundle into `~/Applications`.
 
-Tests are the crate's own (`cargo test -p cuacode-app`) and cover the parts with
+Tests are the crate's own (`CARGO_TARGET_DIR=../target cargo test`, from this folder) and cover the parts with
 logic in them: a session grouping under the right project, the tail read keeping
 whole rows, the cache stamp moving when a file does, a run folding to one row,
 and a session id that cannot climb out of the sessions directory. The palette's
@@ -179,5 +179,3 @@ Every list and every number has one owner, and none of them is duplicated here:
   window has no image pipeline, which is their own fallback too.
 - A diff is drawn from the first 400 lines and says so.
 - The composer's field is single-line.
-- Nothing is committed: this tree's branch is `lab` with no upstream, and
-  everything meant to ship goes to `CuaCode-core` by hand.
