@@ -231,9 +231,9 @@ The providers are `ollama` (default), `anthropic`, `openai`, and endpoints that 
 (`nvidia`, `groq`, `deepseek`, `together`, `openrouter`, `lmstudio`). Keys are in `config.json` or in the
 matching environment variable, which wins.
 
-Reasoning effort is `off`, `low`, `medium`, `high` or `max`, and is translated for each provider. It belongs to
-the session. If an endpoint rejects a parameter, `config.json` remembers that as a quirk, and the parameter is
-not sent to that model again.
+Reasoning effort is `off`, `low`, `medium`, `high` or `max`, and is translated for each provider. The default
+is `high`. Each session keeps its own. If an endpoint rejects a parameter, `config.json` remembers that as a
+quirk, and the parameter is not sent to that model again.
 
 ## Vision
 

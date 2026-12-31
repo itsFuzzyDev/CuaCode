@@ -251,7 +251,7 @@ class Worker:
         if reason := config.effort_block(level): raise Refused(reason)
         if here: config.check_effort(level)
         else: config.set_default_effort(level)
-        return f"Effort set to {level or 'automatic'} {self._keep(here, effort=level)}"
+        return f"Effort set to {level or config.DEFAULTS['effort']} {self._keep(here, effort=level)}"
 
     def choose_mode(self, mode: str, here: bool = False) -> str:
         if self.detached: raise Refused("Permissions stay on yolo on this computer, because nobody is there to answer.")

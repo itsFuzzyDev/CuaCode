@@ -49,6 +49,15 @@ def test_an_existing_file_keeps_its_meaning():
     assert os.path.getmtime(config.path()) == stamp
 
 
+def test_the_effort_is_high_until_somebody_chooses():
+    assert config.blank()["effort"] == "high"
+    # Older config files have a blank here.
+    for written, runs in (("", "high"), ("hgih", "high"), ("low", "low"), ("max", "max"), ("off", "off")):
+        json.dump({"effort": written}, open(config.path(), "w"))
+        config._cache.clear()
+        assert config.default_effort() == runs, written
+
+
 def test_a_side_job_is_given_and_taken_back():
     json.dump({"active": "anthropic", "permission": "auto", "steps": "ollama",
                "providers": {"anthropic": {"model": "claude", "api_key": "k"}}}, open(config.path(), "w"))

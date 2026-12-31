@@ -8,7 +8,7 @@ from handler.session import store
 # always_skills: skills forced into the system prompt at startup rather than behind the
 # skill tool, so an update cannot overwrite the choice. `always: true` also works.
 DEFAULTS = {"active": "ollama", "vision": "", "providers": {}, "always_skills": [],
-            "effort": ""}
+            "effort": "high"}
 
 # The four permission modes, in the order a picker shows them. One list: the config
 # reader validates against it, and so does the wire's permission.mode -- which had
@@ -50,7 +50,7 @@ def blank() -> dict:
     """
     return {
         "active": DEFAULTS["active"],
-        "effort": "",
+        "effort": DEFAULTS["effort"],
         "vision": {"provider": "", "model": ""},
         "steps": {"provider": "", "model": ""},
         # Who writes the sections and the state note when a conversation folds.
@@ -210,10 +210,10 @@ def settings(cfg: dict = None) -> dict:
     return out
 
 def default_effort(cfg: dict = None) -> str:
-    """The rung a new conversation starts on. Blank means the provider's own
-    default, which is what an account that never set one gets."""
+    """The effort a new chat starts on. A blank or unknown level becomes `high`, because some
+    models think at `max` when they are sent nothing."""
     level = ((cfg or current()).get("effort") or "").strip()
-    return level if level in effort.LADDER else ""
+    return level if level in effort.LADDER else DEFAULTS["effort"]
 
 def check_effort(level: str) -> str:
     """A typo silently meaning "no thinking" is worse than a rejected setting."""
