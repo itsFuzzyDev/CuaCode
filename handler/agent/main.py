@@ -358,7 +358,11 @@ def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop
         # A file that was changed in the part that stays does not count as only read.
         read = c.read_files(past, changed + c.changed_files(kept), base)[:c.READ_MOST]
         skills, loaded = c.skills_text(past, c._share(steps["target"], c.SKILL_SHARE, c.SKILL_MOST))
-        steps["text"] = c.record_text(state, sections, asked, c.plan_text(sess.dir), changed, skills, read)
+        # `spoken` can be without the request under way, and that may be the one that names them.
+        words = c.said(past), c.said(kept)
+        agents, titles = subagents.kept(*words, sess.dir) if hasattr(ctx, "get") and ctx.get("children") else ("", [])
+        by_hand, apps = computer.kept(*words, c._results(past))
+        steps["text"] = c.record_text(state, sections, asked, c.plan_text(sess.dir), changed, skills, read, agents, by_hand)
         failed = sum("error" in got for got in wrote)
         # Four characters to a token, which is the estimate the rest of this uses.
         shown = {"before": len(records), "after": len(kept) + 1,
@@ -366,7 +370,8 @@ def compacting(messages: list, used: int, limit: int, ctx=None, must=False, stop
                  "said": kept_said + bool(steps["request"]), "note": state, "stale": "error" in note, "n": n,
                  "changed": [_short_path(p, base) for p in changed[:c.FILES_MOST]],
                  "changed_more": max(len(changed) - c.FILES_MOST, 0),
-                 "read": [_short_path(p, base) for p in read], "skills": loaded}
+                 "read": [_short_path(p, base) for p in read], "skills": loaded,
+                 "subagents": titles, "apps": apps}
         steps["shown"] = shown
         # Sections first, so a crash between the two leaves sections nobody points at
         # rather than a conversation pointing at sections that are not there.

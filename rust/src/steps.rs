@@ -852,6 +852,8 @@ pub fn compacted_page(did: &Compacted) -> String {
     list("Files changed", code(&did.changed), did.changed_more);
     list("Files read", code(&did.read), 0);
     list("Skills", did.skills.iter().map(|s| if s.whole { s.name.clone() } else { format!("{}, which it has to read again", s.name) }).collect(), 0);
+    list("Subagents", did.subagents.clone(), 0);
+    list("Apps used", did.apps.clone(), 0);
     out.join("\n\n")
 }
 
