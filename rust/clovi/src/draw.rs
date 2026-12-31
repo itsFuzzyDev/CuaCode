@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use cuacode::cache::Cache;
-use cuacode::models::{Can, UNKNOWN};
+use cuacode::models::{Can, UNKNOWN, readable};
 use cuacode::setting::KEYS;
 use cuacode::steps::{self, JOIN};
 use cuacode::transcript::{Row, wrap_text};
@@ -1692,7 +1692,7 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
         icons::provider(buf, left, y, &snap.provider);
         // How many subagents there are goes before the effort and the end of a long name.
         let kept = if app.view == View::Chat && !app.kids.list.is_empty() { app.kids.summary().1 as u16 + 6 } else { 0 };
-        let model = dots(&snap.model, end.saturating_sub(text + 1 + kept) as usize);
+        let model = dots(&readable(&snap.model), end.saturating_sub(text + 1 + kept) as usize);
         buf.set_string(text, y, &model, bold(theme::bright()));
         let wide = columns(&model) as u16;
         hits.push((Rect { x: left, y, width: wide + 3, height: 1 }, Hit::Model));
@@ -2869,12 +2869,12 @@ while read -r line; do echo "$line" >> told; case "$line" in *'"mic":"b"'*) echo
         app.menu = Some(Menu::new(Kind::Models, None));
         feed(&mut app, "models", reply.clone());
         let has = |app: &mut App, said: &str| seen(app, 100, 40).iter().any(|r| r.contains(said));
-        assert!(has(&mut app, "> model-7 ✔") && has(&mut app, "1m context   Reasoning · Tools · Vision"));
+        assert!(has(&mut app, "> model 7 ✔") && has(&mut app, "1m context   Reasoning · Tools · Vision"));
         assert!(has(&mut app, "66k context   Text only") && has(&mut app, "No data found"));
         // The first comes with its heading, also after going round.
         assert!(has(&mut app, "Recent") && has(&mut app, "Other models") && has(&mut app, "Effort  high ▂▄▆█"));
         app.key(KeyCode::Up.into());
-        assert!(chosen(&app) == "model-19" && has(&mut app, "> model-19") && !has(&mut app, "Recent"));
+        assert!(chosen(&app) == "model-19" && has(&mut app, "> model 19") && !has(&mut app, "Recent"));
         app.key(KeyCode::Down.into());
         assert!(has(&mut app, "Recent"));
         app.key(KeyCode::Right.into());
