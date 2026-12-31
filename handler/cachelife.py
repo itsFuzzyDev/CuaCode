@@ -129,9 +129,13 @@ def life(provider: str, model: str, host: str = ""):
 def standing(records: list, provider: str, model: str, host: str = "") -> dict:
     """When the last reply was and when its prompt is let go of: `{replied, ends, used, learned}`, or
     nothing for a small one. `ends` is 0 when nobody can say, or when it was another model's."""
+    # The compact record is first and the replies it kept are after it, so only the time tells
+    # one of those from a reply to the shorter chat.
+    compacted = max((r.get("ts") or "" for r in records if r.get("t") == "compact"), default="")
     for r in reversed(records):
         if r.get("t") == "compact": return {}
         if not (name := _of(r)): continue
+        if (r.get("ts") or "") < compacted: return {}
         used = r["u"]["in"] + (r["u"].get("out") or 0)
         if used < HIGH or not (at := _at(r)): return {}
         secs, learned = (name == f"{provider} {model}" and life(provider, model, host)) or (0, False)

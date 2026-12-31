@@ -57,6 +57,10 @@ def test_what_is_said_of_a_chat():
     other = cache.standing([reply(0, 200_000)], "q", "n")
     assert (other["replied"], other["ends"], cache.said(other)) == (at, 0, ""), "the model was changed"
     assert cache.standing([reply(0, 200_000), {"t": "compact"}], "p", "m") == {}
+    # As a compaction writes it: its record first, then the replies it kept, which are older.
+    folded = [{"t": "compact", "ts": reply(60, 0)["ts"]}, reply(0, 200_000)]
+    assert cache.standing(folded, "p", "m") == {}, "that was the longer chat"
+    assert cache.standing([*folded, reply(90, 150_000)], "p", "m")["used"] == 150_010
     assert cache.life("p", "new") == (300, True), "as the others there"
     assert cache.life("q", "x", "api.anthropic.com") == (300, False) and cache.life("q", "x", "host") is None
 
