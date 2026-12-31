@@ -4187,6 +4187,27 @@ a \| b | long<br>one | 1
         assert!(app.prompt.is_some() && screen.contains("rm x") && screen.contains("Meanwhile"), "{screen}");
     }
 
+    /// One that is finished says it as the chat does, and a press writes the command to it.
+    #[test]
+    fn an_old_subagent_warns_of_a_cache_miss_too() {
+        let mut app = working();
+        with_kids(&mut app, json!([kid("a", "Left", "done")]));
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        app.kids.at = Pick::Kid("a".into());
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        feed(&mut app, "child", json!({ "child_id": "a", "opened": true }));
+        let now = crate::when::now();
+        from_kid(&mut app, "a", json!({ "type": "status", "id": "a", "data": { "state": "session", "session_id": "a", "title": "Left", "context_used": 250_000, "cache_ends": now - 60, "replied": now - 3600 } }));
+        from_kid(&mut app, "a", json!({ "type": "token", "id": "a", "data": { "state": "user", "token": "Count them", "sender": "agent" } }));
+        from_kid(&mut app, "a", json!({ "type": "token", "id": "a", "data": { "state": "content", "token": "There are two" } }));
+        from_kid(&mut app, "a", json!({ "type": "token", "id": "a", "data": { "state": "turn_end", "how": "done" } }));
+        feed(&mut app, "child", json!({ "child_id": "a", "ready": true }));
+        let rows = seen(&mut app, 120, 40);
+        let y = row_of(&rows, "250k context · Probable cache miss") as u16;
+        click(&mut app, 14, y);
+        assert_eq!(app.draft.plain().as_deref(), Some("/compact"));
+    }
+
     #[test]
     fn a_worker_asks_in_its_own_chat_until_somebody_answers() {
         let mut app = working();

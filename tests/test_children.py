@@ -5,6 +5,7 @@ the message says (`fake_model.py`).
     python3 tests/test_children.py [part of a test's name]
 """
 import json, os, signal, subprocess, sys, tempfile, threading, time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -317,6 +318,79 @@ def test_what_hurries_a_child():
                  "Return the full list with sources when you are actually done.", "Reply in Hebrew now that the user asked for it.",
                  "The file is now in ~/out. Return its path too."):
         assert not hurries(text), text
+
+
+def grown_old(child_id, days=2):
+    """Make a finished child one with a long chat whose last reply was days ago."""
+    path = store.path(child_id) / "messages.jsonl"
+    then = lambda ts: (datetime.fromisoformat(ts) - timedelta(days=days)).isoformat()
+    kept, talk = store.read_jsonl(path), []
+    for n in range(12):
+        talk += [{**kept[0], "text": f"Question {n}. " + "Some more about it. " * 400},
+                 {"t": "assistant", "ts": kept[0]["ts"], "content": f"Answer {n}. " + "And what was found. " * 400, "u": {"provider": "openai", "model": "fake-1", "in": 200_000, "out": 10}}]
+    kept = [{**r, "ts": then(r["ts"]), **({"u": {**r["u"], "in": 200_000}} if r.get("u") else {})} for r in [*talk, *kept]]
+    store.write_jsonl(path, kept)
+
+
+def compactions(child_id): return len(store.read_json(store.path(child_id) / "meta.json").get("compactions") or [])
+
+
+def test_the_agent_is_asked_before_an_old_child_works_on():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Its own => SAY first ; SAY ok")
+    id_ = s.states("done")[0]["child_id"]
+    s.until(lambda e: e["data"].get("state") == "done" and "heard Its own" in str(e["data"].get("result")))
+    send = lambda text, **more: "CHILD " + json.dumps({"action": "send", "child_id": id_, "text": f"DO: SAY {text}", **more})
+    ends = lambda with_, at: s.rows(lambda r: r[0]["state"] == "done" and r[0]["said"].strip() == with_, since=at)
+    # A short one just goes on.
+    at = len(s.heard)
+    s.ask(f"DO: {send('second')} ; SAY ok")
+    ends("second", at)
+    assert not s.refusals() and len(tasks(s.id)) == 2, s.refusals()
+
+    grown_old(id_)
+    s.ask(f"DO: {send('third')} ; SAY ok")
+    assert len(s.refusals()) == 1 and "compact: true" in s.refusals()[0] and "200k tokens" in s.refusals()[0], s.refusals()
+    assert len(tasks(s.id)) == 2, "nothing was started"
+    at = len(s.heard)
+    s.ask(f"DO: {send('third', compact=True)} ; SAY ok")
+    ends("third", at)
+    task = tasks(s.id)[-1]
+    assert (task["result"].strip(), task["text"], len(tasks(s.id))) == ("third", "DO: SAY third", 3), task
+    assert compactions(id_) == 1 and len(s.refusals()) == 1
+    # What it was asked with is the shorter chat, and the message is not a part of the command.
+    asked = next(r for r in reversed(fake_model.REQUESTS) if "DO: SAY third" in json.dumps(r["messages"]) and "<compacted>" in json.dumps(r["messages"]))
+    assert "Answer 0. And what" not in json.dumps(asked["messages"]), "that is in the summary"
+
+    # And without, when the details matter.
+    grown_old(id_)
+    at = len(s.heard)
+    s.ask(f"DO: {send('fourth', compact=False)} ; SAY ok")
+    ends("fourth", at)
+    assert tasks(s.id)[-1]["result"].strip() == "fourth" and compactions(id_) == 1 and len(s.refusals()) == 1
+    s.close()
+
+
+def test_the_user_compacts_an_old_child_and_that_is_no_task():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Its own => SAY first ; SAY ok")
+    id_ = s.states("done")[0]["child_id"]
+    s.until(lambda e: e["data"].get("state") == "done" and "heard Its own" in str(e["data"].get("result")))
+    assert s.watch(id_)[0]["data"]["replied"] == 0, "nothing to say of a short one"
+    grown_old(id_)
+    about = s.watch(id_)[0]["data"]
+    assert time.time() - about["replied"] > 24 * 3600 and 0 < about["cache_ends"] < time.time() and about["context_used"] > 100_000, about
+    at, heard = len(s.heard), len(s.notices())
+    s.cmd("child.input", child_id=id_, text="/compact")
+    s.states("running", since=at)
+    s.child(lambda e: e["data"].get("compacted"), since=at)
+    row = s.states("done", since=at)[0]
+    assert row["said"].strip() == "first" and compactions(id_) == 1, row
+    assert [t["text"] for t in tasks(s.id)] == ["DO: SAY first"], tasks(s.id)
+    assert s.watch(id_)[0]["data"]["replied"] == 0, "it is a short one now"
+    s.ask("DO: SAY go on")
+    assert not any("child_update" in n for n in s.notices()[heard:]), s.notices()[heard:]
+    s.close()
 
 
 def test_what_is_only_a_sleep():

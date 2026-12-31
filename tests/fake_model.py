@@ -57,6 +57,14 @@ def call(verb: str, rest: str, messages: list):
         return "child", {"action": "answer", "answer": "Blue", **ids}
 
 
+def filled(form: dict):
+    """Something that fits in this field."""
+    kind = form.get("type")
+    if kind == "array": return [filled(form.get("items") or {})]
+    if kind == "object": return {k: filled(v) for k, v in (form.get("properties") or {}).items()}
+    return {"boolean": True, "integer": 1, "number": 1}.get(kind) or (form.get("enum") or ["what was done"])[0]
+
+
 class Model(BaseHTTPRequestHandler):
     def do_GET(self):
         raw = json.dumps({"object": "list", "data": [{"id": "fake-1", "object": "model", "created": 0, "owned_by": "test"}]}).encode()
@@ -70,6 +78,9 @@ class Model(BaseHTTPRequestHandler):
         asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
         REQUESTS.append({**asked, "at": time.time()})
         verb, rest = step(asked["messages"])
+        # An agent with a form to fill in, as the one is that writes the summary of a chat.
+        form = next((t["function"] for t in asked.get("tools") or [] if t["function"]["name"] == "submit_result"), None)
+        if form: verb, rest = "FILL", form["parameters"]
         if verb == "FAIL":
             self.send_response(400)
             self.end_headers()
@@ -78,7 +89,8 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         try:
-            if made := call(verb, rest, asked["messages"]):
+            if verb == "FILL": self.call("submit_result", {k: filled(v) for k, v in rest["properties"].items()})
+            elif made := call(verb, rest, asked["messages"]):
                 name, args = made
                 self.part({"reasoning_content": f"I will use {name}."})
                 self.call(name, args)

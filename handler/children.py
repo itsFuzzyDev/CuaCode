@@ -16,7 +16,7 @@ reader per child. `_lock` is around all of it.
 import collections, functools, json, os, re, subprocess, sys, threading, time, uuid
 from pathlib import Path
 
-from handler import config
+from handler import cachelife, config, faults
 from handler.agent import providers
 from handler.session import store
 from handler.session.main import Session
@@ -112,6 +112,7 @@ class Child:
         self.events = []            # its chat so far, as `token` envelopes
         self.screen = None          # the window it works in, the last it said about that
         self.stopped_by = ""
+        self.did = ""               # "work" once a turn went to the model, "command" when one only ran a command
         self.over = threading.Event()
         self.stderr = collections.deque(maxlen=20)
         self.thought = 0.0          # when the thought that goes on began
@@ -266,7 +267,7 @@ class Children:
                 "effort": effort, "mode": mode, "tools": tools, "cwd": where}
         return self._begin(task, {"text": text, "sender": "user" if priority else "agent", **(message or {})})
 
-    def _begin(self, about: dict, message: dict) -> dict:
+    def _begin(self, about: dict, message: dict, compact: bool = False) -> dict:
         by_user = message.get("sender") != "agent"
         task = {**about, "task_id": "t_" + uuid.uuid4().hex[:8], "state": "queued", "paused": False,
                 "text": message["text"], "asked_by": "user" if by_user else "agent",
@@ -276,6 +277,8 @@ class Children:
                 "delivered": bool(about.get("priority")), "wake": not by_user}
         self.tasks.append(task)
         child = Child(task)
+        # A message of its own, and the first: a command is the whole of the message it is in.
+        if compact: child.messages[uuid.uuid4().hex] = {"text": "/compact", "sender": message.get("sender")}
         child.messages[message.pop("id", "") or uuid.uuid4().hex] = message
         self._queue.append(child)
         self._save()
@@ -286,22 +289,35 @@ class Children:
     @_locked
     def message(self, child_id: str, message: dict) -> dict:
         """Say something to a child: `text`, `sender`, and what else a `chat` can have. It joins
-        the task that is going on, or is the next one."""
+        the task that is going on, or is the next one. `compact` has a finished one compacted first."""
         if not self._own(): raise ValueError("this chat is open in another window, and the subagents are run from there")
         if not (message.get("text") or "").strip() and not message.get("images"): raise ValueError("there is nothing to send")
         task, by_user = self._last(child_id), message.get("sender") != "agent"
         if task.get("priority") and not by_user: raise ValueError("the user started that worker, and only they write to it")
         if by_user and child_id == self._watched and message.get("id"): self._has.add(message["id"])
-        child, asked = self._open(child_id), message.pop("user_asked", False)
+        child, asked, compact = self._open(child_id), message.pop("user_asked", False), message.pop("compact", False)
         if child is None or child.stopped_by:
             keep = ("child_id", "title", "priority", "provider", "model", "effort", "mode", "tools", "cwd")
-            return self._begin({k: task.get(k) for k in keep}, dict(message))
+            return self._begin({k: task.get(k) for k in keep}, dict(message), compact)
         if not by_user and not asked and hurries(message["text"]): raise ValueError(UNHURRIED)
         id_ = message.pop("id", "") or uuid.uuid4().hex
         # Counted before it is written, so that an ending which is on its way does not end the task.
         child.messages[id_] = message
         if child.ready: self._say(child, id_)
         return {"task_id": child.task["task_id"], "child_id": child_id, "state": self._state(child.task)}
+
+    def outlived(self, child_id: str) -> int:
+        """How many tokens a finished child would be sent again in full, because its chat is long
+        and the provider has probably let go of it. 0 when it costs little to go on."""
+        with self._lock:
+            # Raises on unknown. One that the person started is not written to in any case.
+            if self._last(child_id).get("priority") or self._open(child_id): return 0
+        # Reading a long chat takes a while, and nobody waits for the lock meanwhile.
+        try: now = cachelife.of(Session.open(child_id))
+        except Exception as e:
+            faults.note("working out whether a subagent is worth compacting", e, "it is not asked about")
+            return 0
+        return now["used"] if cachelife.gone(now) else 0
 
     def _say(self, child: Child, id_: str):
         child.cmd("chat", id_, **child.messages[id_], policy={"tools": child.task.get("tools")})
@@ -473,13 +489,15 @@ class Children:
         how = {"cancelled": "cancelled", "error": "failed"}.get(state, "done")
         text = result.get("text") or ""
         if how == "failed": text = "\n".join(filter(None, (data.get("token") or data.get("error"), text)))
-        child.last = (how, text)
+        # A command says nothing, and what the turn before it said still holds.
+        if data.get("status") == "idle": child.did = child.did or "command"
+        else: child.last, child.did = (how, text), "work"
         child.events.append({"type": "token", "id": child.turn, "data": {
             "state": "turn_end", "how": {"failed": "error"}.get(how, how), "secs": round(time.time() - child.began, 1),
             "at": int(time.time()), **({"tokens": child.tokens} if child.tokens else {})}})
         child.turn, child.calls, child.asks, child.screen = "", [], {}, None
         # What it was sent and has not read is the next turn of the same task.
-        if child.stopped_by or not child.messages: self._finish(child, "cancelled" if child.stopped_by else how, text)
+        if child.stopped_by or not child.messages: self._finish(child, "cancelled" if child.stopped_by else how, child.last[1])
 
     def _finish(self, child: Child, state: str, result: str):
         """The end of a task, whichever way it came. The first one counts."""
@@ -490,6 +508,10 @@ class Children:
         child.asks = {}
         child.over.set()
         if child in self._queue: self._queue.remove(child)
+        # Only a command, such as /compact, is no task: the list goes on showing the one before
+        # it, and the parent has nothing to hear.
+        if child.did == "command" and child.task["asked_by"] == "user" and sum(t["child_id"] == child.id for t in self.tasks) > 1:
+            self.tasks.remove(child.task)
         child.end()
         self._save()
         self._fill()
