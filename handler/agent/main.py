@@ -1,4 +1,4 @@
-import os, re, socket, ssl, time
+import os, re, socket, ssl, time, uuid
 from itertools import groupby
 from pathlib import Path
 from tools.loader import dispatch, registry, visible, wire_result
@@ -254,22 +254,24 @@ def _call_fn(reg: dict, name: str, args: dict, ctx, token: interrupt.Token, visi
 # as live, rarely enough that the readout is not itself a stream.
 RATE_EVERY = 0.35
 
-_BG_NOTE = ("This call is running in the background and has no result yet. When it finishes, read it "
-            "with background(action=\"output\", job=\"{job}\"). background(action=\"list\") shows "
-            "whether it has.")
+_BG_NOTE = "This call is running in the background and has no result yet. Do not sleep or run commands to check on it. "
+# For a chat where a finished job starts a turn, and for a run that is over when its turn is.
+_BG_WAKES = ("Its result comes to you by itself when it finishes. Go on with other work. If there is none, tell the user what is "
+             "running and end your turn, and the result starts a new one.")
+_BG_WAITS = ("If you have no other work, wait for it with background(action=\"wait\", job=\"{job}\"). Do not end your turn "
+             "before you have the result, if you need it.")
 
 def _bg_result(job) -> dict:
-    b = job.brief()
-    return {"result": {**b, "note": _BG_NOTE.format(job=job.id)}}
+    return {"result": {**job.brief(), "note": _BG_NOTE + (_BG_WAKES if job.wake else _BG_WAITS.format(job=job.id))}}
 
-def _finished_note() -> str:
+def _finished_note(owner: str = None) -> str:
     """One line per job that ended since anyone last looked, or ""; injected as a
     user message so the model finds out at all. The result is not inlined: a
     finished build dropped into a round is the interruption backgrounding avoids.
     """
-    done = JOBS.newly_finished()
+    done = JOBS.newly_finished(owner)
     if not done: return ""
-    lines = [f"- {j.id} ({j.name}) {j.state} after {j.elapsed}s" for j in done]
+    lines = [f"- {j.ended()}" for j in done]
     return (f"{len(done)} background job{'s' if len(done) > 1 else ''} finished\n\n"
             "<background_jobs>\n"
             "These finished while you were working. If you need a result, read it with\n"
@@ -597,6 +599,9 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
     # Rounds since the plan was last spoken to. Counted here, not in the tool: the
     # interesting number is how many rounds went by without a todo call.
     since_todo = 0
+    # Whose jobs these are. A run without a chat hears of its own and starts no turn with them.
+    owner = peer_sid or uuid.uuid4().hex
+    wakes = bool(peer_sid and hasattr(ctx, "get") and ctx.get("jobs_wake"))
     unused = mentions.Unused(messages[-1].get("content") if messages else "")
     # Rounds lost to a connection that dropped before producing anything: the one
     # failure that retries invisibly, so a per-round counter would retry forever.
@@ -938,7 +943,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
             elif wants_bg:
                 # Never waited on: the job starts and the round moves on. Permission
                 # was still asked above, since out of sight is not out of scope.
-                job = JOBS.start(call.name, args, fn)
+                job = JOBS.start(call.name, args, fn, token, owner, wakes)
                 yield {"type": "background", "job": job.brief()}
                 result = _bg_result(job)
             else:
@@ -954,7 +959,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
                 else:
                     # Detached: the same thread keeps running under a job id, and the
                     # model is told what it got instead of the answer.
-                    job = JOBS.adopt(call.name, args, value)
+                    job = JOBS.adopt(call.name, args, value, owner, wakes)
                     yield {"type": "background", "job": job.brief()}
                     result = _bg_result(job)
             yield {"type": "tool_output", "name": call.name, "result": result,
@@ -1004,7 +1009,7 @@ def generate(API_KEY: str = None, ctx=None, messages: list[dict] = None, setting
         if mail: peers.ack([r.get("id") for r in mail])
         told = _peer_note(mail) if mail else ""
         heard = news() if news else ""
-        runtime = "\n\n".join(n for n in (missing, _finished_note(), stale, put_off) if n)
+        runtime = "\n\n".join(n for n in (missing, _finished_note(owner), stale, put_off) if n)
         note = "\n\n".join(n for n in (said, skill_blocks, told, heard, runtime) if n)
         # Steered attachments ride the same message through the adapter, and are
         # dropped for a blind model: the names stay in the note, beating a 400.

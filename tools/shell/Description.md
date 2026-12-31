@@ -16,12 +16,12 @@ directory carries over between calls, so a `cd` still holds in the next one. Pas
 result says which directory it ran in.
 
 timeout is in seconds (default 30, max 600). When it runs out, the command and everything it started are
-killed, and the result has timeout: true. It applies to a background command too, so set it higher for a
-long one.
+killed, and the result has timeout: true. A background command has an hour, or up to 6 if you set it.
 
-Pass background: true for a slow command, such as a build, a test suite or an install, when you have
-other work to do meanwhile. You get a job id and read the result later with the background tool. If your
-next step needs the result, wait for the command instead. Cancelling the turn kills a normal command but
+Pass background: true for a command that takes longer than that, such as a CI run, or when you have
+other work to do meanwhile. You get a job id, and the result comes to you when it is done. Never sleep
+and then check. Run one command that ends when the thing is done, in the background:
+`gh run watch <run id> --exit-status` for GitHub Actions, or `until <check>; do sleep 15; done`. Cancelling the turn kills a normal command but
 not a background one.
 
 stdin is closed, so a command that asks something fails. Use flags such as -y. Do not run interactive

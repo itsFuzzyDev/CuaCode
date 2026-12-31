@@ -1,8 +1,9 @@
 """Tool calls that outlive the round that started them. Two doors onto one Job holding one
 interrupt.Call: the model backgrounds a slow call and carries on, or the user pushes one that is
 already running, which is why this cannot be an input-schema flag, since by then the call has
-started. Nothing is pushed at the model: a finished job waits for the background tool or the
-loop's one-line notice between rounds, a mid-round result landing mid-task.
+started. A finished job is a one-line notice between rounds, since a whole result would land
+in the middle of a task. When the agent has ended its turn, the job starts a new one with the end of
+its output (`Registry.wakes`).
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from handler.agent.interrupt import Call
 
 MAX_KEPT = 50          # finished jobs held for collection; running ones are never dropped
 ARG_PREVIEW = 120      # chars of an argument kept for display
+TAIL = 2_000           # chars of each stream that a job starts a turn with
 
 
 def _short(args: dict) -> dict:
@@ -30,8 +32,11 @@ class Job:
     exactly one place a result exists.
     """
 
-    def __init__(self, jid: str, name: str, args: dict, call: Call, started: float):
+    def __init__(self, jid: str, name: str, args: dict, call: Call, started: float, owner: str = "", wake: bool = False):
         self.id, self.name, self.args, self.call = jid, name, args, call
+        # The chat whose agent started it, which is the only one told of it, and whether it
+        # starts a turn there. One that somebody stopped does not.
+        self.owner, self.wake = owner, wake
         self.started, self.finished = started, None
         # Whether the model has been handed this result. Only decides what the
         # between-rounds notice mentions; output can be read again.
@@ -58,6 +63,31 @@ class Job:
         if self.args: d["args"] = _short(self.args)
         return d
 
+    @property
+    def title(self) -> str:
+        """The command it runs, or the tool for a call that is no command."""
+        said = " ".join(str((self.args or {}).get("command") or (self.args or {}).get("url") or self.name).split())
+        return said if len(said) <= 80 else said[:80].rstrip() + "..."
+
+    def ended(self) -> str:
+        """How it ended, in one line. A command that failed is a job that is done, so it says both."""
+        got = self._output()
+        how = ("ran out of time" if got.get("timeout") else "was stopped" if got.get("cancelled") else
+               f"exit code {got['exit_code']}" if "exit_code" in got else self.state)
+        return f"{self.id}, `{self.title}`, {how}, {self.elapsed:.0f}s"
+
+    def _output(self) -> dict:
+        got = self.call.result if isinstance(self.call.result, dict) else {}
+        return got["result"] if isinstance(got.get("result"), dict) else got
+
+    def tail(self) -> str:
+        """The end of what it printed, or why it failed."""
+        got, out = self._output(), []
+        for name in ("stdout", "stderr", "error"):
+            text = str(got.get(name) or "").strip()
+            if text: out.append(f"{name}:\n" + (text if len(text) <= TAIL else f"[{len(text) - TAIL:,} characters before this]\n{text[-TAIL:]}"))
+        return "\n".join(out)
+
     def full(self) -> dict:
         """brief plus the result, once there is one. A running job returns no
         result key at all rather than a null: absent and empty are different
@@ -75,17 +105,20 @@ class Registry:
         self._jobs: dict[str, Job] = {}
         self._seq = itertools.count(1)
 
-    def start(self, name: str, args: dict, fn) -> Job:
+    def start(self, name: str, args: dict, fn, token=None, owner: str = "", wake: bool = False) -> Job:
         """Launch fn on its own thread and hand the job back at once. The
-        model-initiated door."""
-        return self.adopt(name, args, Call(fn).start())
+        model-initiated door. `token` is the one fn watches, or `kill` stops nothing."""
+        call = Call(fn, token)
+        call.token.background = True
+        return self.adopt(name, args, call.start(), owner, wake)
 
-    def adopt(self, name: str, args: dict, call: Call) -> Job:
+    def adopt(self, name: str, args: dict, call: Call, owner: str = "", wake: bool = False) -> Job:
         """Take over a call that is already running. The user-initiated door,
         and the reason Call carries its own box: the thread was started by the
         agent loop and keeps going without it."""
+        call.token.background = True
         with self._lock:
-            job = Job(f"bg_{next(self._seq)}", name, args or {}, call, time.monotonic())
+            job = Job(f"bg_{next(self._seq)}", name, args or {}, call, time.monotonic(), owner, wake)
             self._jobs[job.id] = job
             self._trim()
         return job
@@ -114,20 +147,44 @@ class Registry:
         """
         job = self.get(jid)
         if not job or job.call.done: return False
+        job.wake = False
         job.call.token.cancel()
         return True
 
     def kill_all(self):
         for j in self.running(): j.call.token.cancel()
 
-    def newly_finished(self) -> list[Job]:
-        """Jobs that ended since the last time anyone asked. Marking them here
-        rather than on read keeps the between-rounds notice to one mention per
+    def _unheard(self, owner: str = None) -> list[Job]:
+        """Caller holds the lock."""
+        return [j for j in self._jobs.values() if j.call.done and not j.reported and owner in (None, j.owner)]
+
+    def newly_finished(self, owner: str = None) -> list[Job]:
+        """Jobs that ended since the last time anyone asked, of one chat or of all. Marking
+        them here rather than on read keeps the between-rounds notice to one mention per
         job."""
         with self._lock:
-            out = [j for j in self._jobs.values() if j.call.done and not j.reported]
+            out = self._unheard(owner)
             for j in out: j.reported = True
         return out
+
+    def wakes(self, owner: str) -> bool:
+        """Whether a job of this chat ended that is worth a turn of its own."""
+        with self._lock: return any(j.wake for j in self._unheard(owner))
+
+    def owed(self, owner: str) -> list[str]:
+        """What is still running and starts a turn in this chat when it ends."""
+        return [j.title for j in self.running() if j.wake and j.owner == owner]
+
+    def news(self, owner: str) -> str:
+        """What a turn starts with when a job of this chat ended, or ""."""
+        done = self.newly_finished(owner)
+        if not done: return ""
+        # Frontends know such a turn by the first words.
+        head = "Finished in the background: " + (done[0].title if len(done) == 1 else f"{len(done)} jobs")
+        blocks = "\n\n".join(j.ended() + (f"\n{said}" if (said := j.tail()) else "") for j in done)
+        return (f"{head}\n\n<background_jobs>\nThis started a turn by itself, and it is not a message from the user. Go on with "
+                "the work it was for. background(action=\"output\", job=\"<id>\") has the whole output.\n\n"
+                f"{blocks}\n</background_jobs>")
 
 
 JOBS = Registry()

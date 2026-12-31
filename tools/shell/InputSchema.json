@@ -10,7 +10,7 @@
         },
         "timeout": {
             "type": "number",
-            "description": "Seconds before the command is killed (default 30, max 600)"
+            "description": "Seconds before the command is killed (default 30, max 600). With background: true the default is 3600 and the max 21600"
         }
     },
     "required": ["command"]

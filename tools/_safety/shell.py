@@ -107,6 +107,7 @@ def _gh(argv: list[str]) -> bool:
     noun alone does not decide it."""
     args = [a for a in argv[1:] if not a.startswith("-")]
     if len(args) < 2: return False
+    if args[:2] == ["run", "watch"]: return True
     return args[0] in {"pr", "issue", "repo", "run", "release", "workflow", "cache"} \
         and args[1] in {"list", "view", "status", "diff", "checks"}
 
@@ -334,7 +335,7 @@ def _for_the_user(argv: list[str]) -> str:
 
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
 
-def _spoken(command: str) -> list[str]:
+def spoken(command: str) -> list[str]:
     """The lines of a command without what a heredoc feeds to one, which is text and not commands."""
     out, end = [], ""
     for line in command.splitlines():
@@ -348,7 +349,7 @@ def _spoken(command: str) -> list[str]:
 def rule(command: str) -> tuple:
     """(True, "") for a command that needs nobody, (False, why) for one that is up to the user, and
     (None, "") for all others, which are for the model."""
-    for line in _spoken(command):
+    for line in spoken(command):
         for argv in _commands(line):
             if why := _for_the_user(argv): return False, why
         if re.search(r"\b(curl|wget)\b[^;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b", line): return False, "runs a script straight from the internet"

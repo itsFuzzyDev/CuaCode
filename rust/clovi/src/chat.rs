@@ -814,6 +814,18 @@ impl Chat {
                     }
                 }
             }
+            // Why a turn began that nobody asked for. Opened, it is what the command printed.
+            Row::Notice { .. } if let Some((title, said)) = job(log.told(row)) => {
+                let at = self.lines.len();
+                let runs = vec![("Finished in the background  ".into(), fg(theme::blue())), (title.to_string(), fg(theme::text()))];
+                self.one(row, Some(Press::Toggle(row)), runs, width);
+                self.lines[at].line.spans[0] = Span::styled(lead(self.margin, Some(("•", theme::blue()))).0, fg(theme::blue()));
+                if look.is_open(row) {
+                    for line in said.lines() {
+                        self.wrapped(row, self.margin + 2, None, &[(line.to_string(), fg(theme::soft()))], width);
+                    }
+                }
+            }
             // The answer to a command is read, not glanced at. Anything the runtime says
             // while a turn is running is one line of it until it is opened.
             Row::Notice { head, mood, .. } => {
@@ -974,7 +986,16 @@ fn beside(with: &Context) -> Option<String> {
 /// The row of a notice the model reads and a person is only told of.
 fn for_the_model(log: &Transcript, block: &Block) -> Option<usize> {
     let Block::Other(row) = block else { return None };
-    matches!(log.rows[*row], Row::Notice { hidden, .. } if hidden > 0 && updates(log.told(*row)).is_empty()).then_some(*row)
+    matches!(log.rows[*row], Row::Notice { hidden, .. } if hidden > 0 && updates(log.told(*row)).is_empty() && job(log.told(*row)).is_none()).then_some(*row)
+}
+
+/// What started a turn when a job in the background ended: its command, and how it ended with the
+/// end of what it printed.
+fn job(told: &str) -> Option<(&str, &str)> {
+    let (head, rest) = told.strip_prefix("Finished in the background: ")?.split_once('\n')?;
+    // The first paragraph is for the model.
+    let said = rest.split_once("<background_jobs>")?.1.split_once("\n\n")?.1;
+    Some((head, said.trim_end().trim_end_matches("</background_jobs>").trim_end()))
 }
 
 /// What a notice says of the workers: the name of each, how it is, and what it said. One that
@@ -1330,6 +1351,18 @@ mod tests {
         let line = "+ Also sent: 1 related memory, 2 related chats, 1 unread project doc";
         assert_eq!(said(false), ["> hi", line, "● Hello."]);
         assert_eq!(said(true), ["> hi", line, "a note", "one", "two", "README.md", "● Hello."]);
+    }
+
+    #[test]
+    fn a_job_that_started_a_turn_says_so() {
+        let log = log(&[
+            r#"{"type":"token","id":"a","data":{"state":"notice","token":"Finished in the background: gh run watch 5\n\n<background_jobs>\nfor the model\n\nbg_1, `gh run watch 5`, exit code 1, 312s\nstdout:\ntests failed\n</background_jobs>"}}"#,
+            r#"{"type":"token","id":"a","data":{"state":"content","token":"CI failed."}}"#,
+        ]);
+        let said = |all| Chat::build(&log, &Look { all, ..Look::default() }, 90).lines.iter().map(|l| text(&l.line).trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+        let line = "• Finished in the background  gh run watch 5";
+        assert_eq!(said(false), [line, "● CI failed."]);
+        assert_eq!(said(true), [line, "bg_1, `gh run watch 5`, exit code 1, 312s", "stdout:", "tests failed", "● CI failed."]);
     }
 
     #[test]

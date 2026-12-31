@@ -62,6 +62,8 @@ DEFAULT_TIMEOUT = 30
 # The loop watches this call from another thread, so this is only how long a
 # command may be wrong before it is cut off, not how long the app is deaf.
 MAX_TIMEOUT = 600
+# Nobody waits for a command in the background, so it has the time that a build or a CI run takes.
+BACKGROUND_TIMEOUT, BACKGROUND_MOST = 3600, 6 * 3600
 MARK = "<<cuacode-cwd>>"
 
 WINDOWS = platform.system() == "Windows"
@@ -161,7 +163,16 @@ def _kill(proc):
     except (ProcessLookupError, PermissionError, OSError, subprocess.TimeoutExpired):
         proc.kill()
 
-def _collect(proc, timeout: float, cancel) -> tuple[str, str, str]:
+def _limit(asked, cancel):
+    """How many seconds the command has, asked again while it runs: the person can move it to the
+    background at any time, and then what it had to finish in while somebody waited is too little."""
+    began = getattr(cancel, "background", False)
+    def now() -> float:
+        if not getattr(cancel, "background", False): return max(1.0, min(asked or DEFAULT_TIMEOUT, MAX_TIMEOUT))
+        return max(1.0, min((asked if began else 0) or BACKGROUND_TIMEOUT, BACKGROUND_MOST))
+    return now
+
+def _collect(proc, limit, cancel) -> tuple[str, str, str]:
     """Read the command to the end, while staying interruptible.
 
     It has to be communicate(), and communicate() blocks, but the pipes are why
@@ -189,13 +200,13 @@ def _collect(proc, timeout: float, cancel) -> tuple[str, str, str]:
 
     t = threading.Thread(target=drain, daemon=True)
     t.start()
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
     why = "ok"
     while True:
         t.join(0.05)
         if box.get("done"): break
         if cancel is not None and cancel.cancelled(): why = "cancelled"; break
-        if time.monotonic() >= deadline: why = "timeout"; break
+        if time.monotonic() - started >= limit(): why = "timeout"; break
     if why != "ok":
         _kill(proc)
         # Killing the group closes the pipes, so the drain returns on its own;
@@ -223,6 +234,13 @@ _IDLE = re.compile(r"(?:echo|printf|date|true|:)(?:\s[^|<>`$]*)?", re.I)
 _UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 # Seconds that are still a pause for something on the screen, and not a wait for a subagent.
 PAUSE = 5
+# From this many on, a sleep in front of a command is a wait for something that takes a while.
+LONG = 10
+_SLEEPS = re.compile(r"(?:^|[;&|\n({]|\bdo\b|\bthen\b)\s*" + _SLEEP.pattern + r"(?=\s|$|[;&|)}])", re.I)
+_LOOP = re.compile(r"\b(?:while|until|for)\b.*?\bdo\b(.*?)\bdone\b", re.S)
+# What GitHub says of a run that is still going, and the commands that say it.
+_CI = re.compile(r"\bgh\s+(?:run\s+(?:view|list)|pr\s+(?:checks|view|status))\b")
+_GOING = re.compile(r"\b(?:in_progress|queued|pending)\b", re.I)
 
 
 def _idles(command: str) -> float:
@@ -241,6 +259,30 @@ def _waits_for(command: str, ctx) -> list:
     return owed() if owed and ephemeral.depth() == 0 and _idles(command) > PAUSE else []
 
 
+def _slept(text: str) -> float: return sum(float(n) * _UNITS[unit.lower()] for n, unit in _SLEEPS.findall(text))
+
+
+def _polls(command: str) -> bool:
+    """Whether this sleeps and then looks, to find out if something is done. Each look costs a round,
+    and the chat is busy for all of it. A short loop, for a server that starts, is none."""
+    command = "\n".join(safety.spoken(command))
+    return any(_slept(inside) >= PAUSE for inside in _LOOP.findall(command)) or _slept(_LOOP.sub(" ", command)) >= LONG
+
+
+def _can_wait(ctx) -> bool:
+    """Whether this is a call that somebody waits for, of an agent that has the background tool."""
+    if not hasattr(ctx, "get") or not ctx.get("session") or ephemeral.depth() > 0: return False
+    only = ctx.get("only_tools")
+    return not getattr(ctx.get("cancel"), "background", False) and (only is None or "background" in only)
+
+
+def _instead(ctx) -> str:
+    then = ("Its result starts a new turn by itself, so go on with other work, or tell the user what is running and end your turn."
+            if ctx.get("jobs_wake") else 'Then wait for it with background(action="wait").')
+    return ("run one command that ends when the thing is done, with background: true. For GitHub Actions that is "
+            "`gh run watch <run id> --exit-status`, and for anything else `until <check>; do sleep 15; done`. " + then)
+
+
 def run(args: dict, ctx) -> dict:
     global _cwd
     command = (args.get("command") or "").strip()
@@ -248,6 +290,9 @@ def run(args: dict, ctx) -> dict:
     if names := _waits_for(command, ctx):
         return {"error": f"Not run: do not sleep while subagents work ({', '.join(names)}). If you have no other work, "
                          "tell the user what is running and end your turn now. Each result starts a new turn by itself."}
+
+    if _can_wait(ctx) and _polls(command):
+        return {"error": f"Not run: do not sleep and then check. Instead, {_instead(ctx)}"}
 
     if platform.system() == "Darwin" and (name := apps.in_command(command)):
         return {"error": f"Not run: the person has blocked {name}, and this command would use it. Go on without it, or say that this is left."}
@@ -258,7 +303,8 @@ def run(args: dict, ctx) -> dict:
         if not d.is_dir(): return {"error": f"not a directory: {d}"}
         _cwd = str(d.resolve())
 
-    timeout = max(1.0, min(float(args.get("timeout") or DEFAULT_TIMEOUT), MAX_TIMEOUT))
+    cancel = ctx.get("cancel") if hasattr(ctx, "get") else None
+    limit = _limit(float(args.get("timeout") or 0), cancel)
     started = time.monotonic()
     # What was on screen before the command ran. A shell command is an ordinary
     # way to start a GUI app -- for an MCP-driven browser, the only way -- so
@@ -271,7 +317,7 @@ def run(args: dict, ctx) -> dict:
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, errors="replace",
                             **({} if WINDOWS else {"start_new_session": True}), **QUIET)
-    out, err, why = _collect(proc, timeout, ctx.get("cancel") if hasattr(ctx, "get") else None)
+    out, err, why = _collect(proc, limit, cancel)
 
     out, ended_in = _split_cwd(out)
     if ended_in and Path(ended_in).is_dir(): _cwd = ended_in
@@ -289,7 +335,11 @@ def run(args: dict, ctx) -> dict:
               "duration": round(time.monotonic() - started, 2)}
     if opened: result["opened_apps"] = opened
     if cut_out or cut_err: result["truncated"] = True
-    if why == "timeout": result["timeout"] = True
+    if why == "timeout":
+        result["timeout"] = True
+        if _can_wait(ctx): result["note"] = f"Killed after {limit():.0f}s. If it needs longer, run it with background: true."
+    elif _can_wait(ctx) and _CI.search(command) and _GOING.search(out):
+        result["note"] = f"This is still going. Do not check again and again. To wait for it, {_instead(ctx)}"
     # Reported rather than raised, because a cancelled call still has whatever
     # the command printed before it was cut off, and a backgrounded one that is
     # later killed is read back through exactly this dict.

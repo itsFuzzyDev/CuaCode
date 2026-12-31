@@ -16,7 +16,7 @@
         },
         "timeout": {
             "type": "number",
-            "description": "Seconds to wait before giving up (default 30, max 300). wait only"
+            "description": "Seconds to wait before giving up (default 600, max 3600). wait only"
         }
     },
     "required": ["action"]
