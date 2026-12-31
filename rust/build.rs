@@ -4,7 +4,7 @@
 //! the tree the build ran in, so two builds of the same source agree and any
 //! other build does not. `src/version.rs` reads these with `env!`, and both
 //! frontends get them from that one const rather than from their own manifests,
-//! which is why `fastrs` and `cuacode` say the same thing about the same build.
+//! which is why `clovi` and `cuacode` say the same thing about the same build.
 //!
 //! No `cargo:rerun-if-changed` on purpose: the default is "any file in this
 //! package changed", which is a build that is happening anyway, and pinning it

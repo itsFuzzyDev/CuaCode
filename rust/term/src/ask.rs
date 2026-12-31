@@ -10,31 +10,6 @@ use serde_json::{Value, json};
 use crate::call::ask_body;
 use crate::input::altgr;
 
-/// An agent has stopped to ask. `fleet` runs this frontend in a pty and draws its
-/// screen, but a permission question is raised and answered *inside* here, so
-/// without this the control plane never learns the one thing it exists to show:
-/// that a pane is blocked on a person.
-///
-/// OSC 9 is "set the window title" to a terminal that has never heard of us, so a
-/// terminal that does not know the sequence does nothing with it, rather than
-/// printing a stray string over the screen. It is written to the tty between
-/// frames and never through ratatui, so it cannot land in a cell.
-///
-/// The bytes are a contract with `fleet/src/term.rs`, which reads them back off
-/// the emulator's stream: they are written here once, and
-/// `the_permission_mark_is_the_bytes_fleet_reads` is what holds both sides to
-/// them.
-pub fn needs_you() -> &'static str {
-    "\u{1b}]9;cua-code-needs-you\u{7}"
-}
-
-/// The question has been answered, whichever way: allowed or refused. It goes
-/// out on every exit from the prompt, so a pane that is asked twice ends its mark
-/// the same way both times.
-pub fn answered() -> &'static str {
-    "\u{1b}]9;cua-code-needs-you-answer\u{7}"
-}
-
 /// A question the worker is blocked on.
 ///
 /// One shape for both kinds: a permission, and a question the model asked with

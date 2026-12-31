@@ -1,10 +1,9 @@
 # Clovi
 
-One chat in a terminal, over the same worker as quik. `rust/AGENTS.md` governs the
+One chat in a terminal. `rust/AGENTS.md` governs the
 tree; this file governs `rust/clovi/` and wins where the two disagree.
 
-It exists because the design breaks quik's rules on purpose: round corners, a bordered
-pill, amber, real icons. Do not "fix" them back, and do not carry them into quik.
+Round corners, a bordered pill, amber and real icons are on purpose. Do not "fix" them.
 The mockups are written out in `docs/clovi-plan.md`.
 
 ## The screen
@@ -102,10 +101,9 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
 - **Computer use is off until macOS allows it**, and the worker says so (`use` in `app.list`). The
   first row under "Computer use" has that, and enter on it (`app.use`) opens the page in System
   Settings. It is asked for again when the terminal gets the focus back, since that is where they were.
-- **The keys file is `~/.cuacode/clovi-keys.json`**, not quik's.
-
-- **The marks of `needs_you()` and `answered()` are not written here.** Some terminals show them
-  as text. quik and fastrs still write them.
+- **The keys file is `~/.cuacode/clovi-keys.json`.** `keys.json` was quik's, which is gone, and is not read.
+- **quik and fastrs lead here.** `run.sh` and `run.cmd` start Clovi for either name and set
+  `CUACODE_MOVED_FROM`, and the chat says so.
 - **The settings are in three groups**: what the agent does, how the app behaves, and this chat. The
   version is under them on a small line (`Item::small`), which enter still updates or checks.
 - **A setting with several parts is one row and one list.** "Model & permissions", "Compaction", "Computer use",
@@ -163,7 +161,7 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
 - **A selection stays marked** until a key or a press, and the chat goes on under it. The "Reply"
   button by it puts it in the message as a chip (`Chip::Quote`), which goes out as `> ` lines.
 - **How the agent looks on the screen is the worker's to keep** (`app.look`, `looks.json`), since
-  the Mac helper draws it, for quik too. The rows say what the worker last said. The size of the
+  the Mac helper draws it. The rows say what the worker last said. The size of the
   preview is this screen's own, `preview` in `clovi.json`: what a chat starts with, and ctrl+o
   changes it only for now.
 

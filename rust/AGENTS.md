@@ -4,11 +4,9 @@ The rules for `rust/`. [The guide at the root](../AGENTS.md) comes first, with t
 
 | Crate | What it is | State |
 | --- | --- | --- |
-| `src/` | what every screen shares: the wire, the worker process, the chat as rows | shared |
-| `term/` | what the terminal screens share: wrapping, markdown, colours, keys, pictures | shared |
-| `clovi/` | the default screen, with rules in `clovi/AGENTS.md` that win over these | active |
-| `quik/` | the compact terminal screen, with rules in `quik/AGENTS.md` | older |
-| `fastrs/` | the terminal screen before quik | older |
+| `src/` | what both screens share: the wire, the worker process, the chat as rows | shared |
+| `term/` | drawing in a terminal: wrapping, markdown, colours, keys, pictures | shared |
+| `clovi/` | the screen in the terminal, with rules in `clovi/AGENTS.md` that win over these | active |
 | `app/` | the window, which builds a program called `cuacode` | parked |
 
 ## Commands
@@ -33,7 +31,6 @@ cd app && CARGO_TARGET_DIR=../target cargo test
 
 - The shared half draws nothing, and a screen owns no logic about the chat.
 - A terminal screen does not link a UI framework, and the window does not link a terminal library.
-- A fix that every terminal screen needs goes in `term/`.
 - A new screen is a crate here with a `[[bin]]`. `build.sh`, `run.sh` and `install.ps1` find it.
 
 ## Rules
@@ -58,7 +55,6 @@ These have tests, and must keep them:
 - `state` and `status` are different keys on the same envelope.
 - `tool_calls` arrives in the provider's own dialect, and there are three.
 - A row keeps the spaces it was given. Wrapping takes only the one space a break falls on.
-- In fastrs, a new line lands at the caret, and the second fill of the `/` menu keeps the first.
 
 ## The fixture
 
@@ -149,13 +145,5 @@ In `app`, with GPUI:
   message, and the large one. It is off unless the terminal is one known to draw them.
   `term/live.rs` is a picture that goes on changing, for the window the agent works in. A
   thread reads it, and only while it is on the screen.
-- `quik/view.rs` - what a row looks like in cells.
-- `quik/keys.rs` - every global key as a named action, and `~/.cuacode/keys.json`.
-- `quik/main.rs`, `quik/menu.rs` - the window, the keys, and the `/`, `$`, `@` menus.
-- `fastrs/view.rs` - what a row looks like on the page, in cells.
-- `fastrs/menu.rs` - the `/`, `$` and `@` menus: the rows, the filter, and
-  what choosing one writes onto the message. The calls list behind ctrl-o is the
-  same menu with the conversation's own calls in it, so it is a picker: it opens
-  apart from the line and chooses by opening a row rather than writing one.
-- `fastrs/main.rs`, `app/main.rs` - keys, layout, wiring, the message being
-  typed and its caret, and nothing else.
+- `app/main.rs` also has the message being typed and its caret.
+- `clovi/` is listed in `clovi/AGENTS.md`.

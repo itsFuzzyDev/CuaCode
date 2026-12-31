@@ -211,16 +211,6 @@ fn rebuild_windows(root: &Path) -> Result<(), i32> {
         println!("the new doctor is ready at {}", next.display());
     }
 
-    // One package and one binary per call, which is the pairing every cargo
-    // version agrees on: a `-p` list beside a `--bin` list can be read as "the
-    // bins of the default package" and fail with "no bin target named `quik`".
-    cargo_build(
-        &cargo,
-        dev_cmd.as_deref(),
-        &rust,
-        &["--release", "-p", "cuacode-quik", "--bin", "quik"],
-        None,
-    )?;
     cargo_build(
         &cargo,
         dev_cmd.as_deref(),
@@ -228,13 +218,11 @@ fn rebuild_windows(root: &Path) -> Result<(), i32> {
         &["--release", "-p", "cuacode-clovi", "--bin", "clovi"],
         None,
     )?;
-    cargo_build(
-        &cargo,
-        dev_cmd.as_deref(),
-        &rust,
-        &["--release", "-p", "cuacode-fastrs", "--bin", "fastrs"],
-        None,
-    )?;
+    // The screens that Clovi replaced. One that is open cannot be removed, and
+    // `run.cmd` sees to it the next time.
+    for old in ["quik.exe", "fastrs.exe"] {
+        let _ = std::fs::remove_file(rust.join("target").join("release").join(old));
+    }
     Ok(())
 }
 

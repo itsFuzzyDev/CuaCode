@@ -163,49 +163,6 @@ pub fn inside(path: &str, root: &str) -> Option<String> {
     (!rest.is_empty()).then(|| rest.to_string())
 }
 
-/// A call's argument as the two things it is when it names a path: the way there
-/// and the file at the end of it. The file is what a reader is looking for, so it
-/// is drawn in the row's own colour and the directories behind it are drawn in
-/// `faint`, which is one rung quieter rather than a second colour.
-///
-/// One run for everything that is not one word with a slash in it: a command, a
-/// flag, a number. A command is text with a meaning of its own, and splitting it
-/// at its last slash would say `ls -la /var/` and `log` were two things.
-pub fn arg_runs(hint: &str, colour: Color) -> Vec<Run> {
-    let one_word = !hint.contains(char::is_whitespace) && !hint.ends_with('/');
-    match one_word.then(|| hint.rfind('/')).flatten() {
-        Some(at) if at + 1 < hint.len() => vec![
-            (hint[..=at].to_string(), Style::new().fg(ink::faint())),
-            (hint[at + 1..].to_string(), Style::new().fg(colour)),
-        ],
-        _ => vec![(hint.to_string(), Style::new().fg(colour))],
-    }
-}
-
-/// The summary without the pair the head above it already carries.
-///
-/// A row's head names what a call was on -- `write(~/.cuacode/x.md)` -- and the
-/// summary the worker sent repeats it, because the summary does not know what the
-/// head had room for. Reading `created \u{b7} path ~/.cuacode/x.md \u{b7} written
-/// 7977` under a head that says the path is reading it twice. The list behind
-/// ctrl-o puts the same summary beside the same head, so it is left out there too.
-pub fn call_result(args: &str, summary: &str) -> String {
-    let key = summary_key(args);
-    if key.is_empty() {
-        return summary.to_string();
-    }
-    let said = format!("{key} ");
-    summary
-        .split(" \u{b7} ")
-        // The directory a call ran in is the header's business, and the panel has
-        // the whole result object: on a row it is the longest part of the line and
-        // the least worth a column of it, and a path long enough to wrap turns one
-        // row into two that read like separate results.
-        .filter(|part| !part.starts_with(&said) && !part.trim_start().starts_with("cwd "))
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ")
-}
-
 /// One side of a call -- what it was run with, or what came back -- as the lines
 /// a detail shows them in.
 ///

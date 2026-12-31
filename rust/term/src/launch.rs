@@ -41,8 +41,8 @@ pub const WITH_VALUE: &[&str] = &["--fixture", "--home", "--resume", "-r", "--co
 /// The first argument that is not a flag starts it, and the words after it are
 /// part of it: the message is a sentence, not a word. When it is one word and
 /// that word names a file, it is the file's contents -- which is what makes
-/// `quik prompt.txt` mean what it reads like. A word that names no file is a
-/// word, and nothing says so: `quik why is this failing` is a sentence.
+/// `clovi prompt.txt` mean what it reads like. A word that names no file is a
+/// word, and nothing says so: `clovi why is this failing` is a sentence.
 pub fn opening_message(args: &[String]) -> Option<String> {
     let mut i = 0;
     while i < args.len() {

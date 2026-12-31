@@ -69,6 +69,8 @@ cuacode doctor --upgrade
 
 Both only move forward along `main`. If your copy has commits of its own, they refuse and change nothing.
 
+`quik` and `fastrs` are gone, and Clovi replaced both. After an update, `cuacode quik` starts Clovi with the same chats.
+
 ## If a step fails
 
 - **`cuacode` is not found.** The installer put it in `~/.local/bin`, which is not on your `PATH`. Add it, or set `CUACODE_BIN` to a folder that is and run `./install.sh` again.

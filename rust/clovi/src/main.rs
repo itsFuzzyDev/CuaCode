@@ -109,7 +109,15 @@ fn begin() -> io::Result<()> {
     let started = match (fixture, file) {
         (Some(raw), _) => Ok(App::replay(&raw)),
         (None, Some(file)) => App::resumed(file, home.as_deref()),
-        (None, None) => App::live(None, home.as_deref(), start, opening),
+        (None, None) => App::live(None, home.as_deref(), start, opening).map(|mut app| {
+            // Set by `run.sh` and `run.cmd` for whoever asked for a screen that is gone.
+            if let Some(from) = std::env::var("CUACODE_MOVED_FROM").ok().filter(|from| !from.is_empty()) {
+                let keys = cuacode::state_root().join("keys.json").is_file();
+                let keys = if keys { " It does not read keys.json, so put the keys you changed in clovi-keys.json." } else { "" };
+                app.say(format!("Clovi has replaced {from}. Your chats are all here, under /resume.{keys}"));
+            }
+            app
+        }),
     };
     let mut app = match (started, &back) {
         (Ok(app), _) => app,

@@ -118,43 +118,6 @@ pub fn is_link(style: &Style) -> bool {
     style.fg == Some(ink::link()) && style.add_modifier.contains(Modifier::UNDERLINED)
 }
 
-/// Where every run of one line goes, for the runs that are links.
-///
-/// A link is drawn as its label and then its address in brackets, so the run after
-/// the label is the address. An autolink has no second half: it is its own.
-pub fn link_urls(runs: &[Run]) -> Vec<Option<&str>> {
-    let mut out = vec![None; runs.len()];
-    let mut i = 0;
-    while i < runs.len() {
-        if !is_link(&runs[i].1) {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < runs.len() && is_link(&runs[i].1) {
-            i += 1;
-        }
-        let written = runs
-            .get(i)
-            .and_then(|(text, _)| text.strip_prefix(" ("))
-            .and_then(|text| text.strip_suffix(')'));
-        let itself = i == start + 1 && is_url(&runs[start].0);
-        let url = if itself { Some(runs[start].0.as_str()) } else { written };
-        if let Some(url) = url {
-            for slot in &mut out[start..i] {
-                *slot = Some(url);
-            }
-            // The address is where it goes and is worth a press as much as the
-            // label is, so it carries the link too.
-            // What only comes after an address is not.
-            if let Some(slot) = out.get_mut(i).filter(|_| written == Some(url)) {
-                *slot = Some(url);
-            }
-        }
-    }
-    out
-}
-
 /// Wrap runs onto lines of at most `width` columns, on words.
 ///
 /// A word belongs to whichever run it was written in, so its style comes with it,

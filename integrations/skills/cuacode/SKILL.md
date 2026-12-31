@@ -33,8 +33,7 @@ integrations/           subagents, workflows, skills, mcp
 rust/src/wire.rs        the wire format
 rust/src/session.rs     spawns the worker, tracks state, emits events
 rust/src/transcript.rs  events folded into the rows a UI draws
-rust/clovi/             the terminal frontend that runs by default
-rust/quik/, rust/fastrs/  other terminal frontends
+rust/clovi/             the terminal frontend
 rust/app/               the GUI frontend (GPUI)
 rust/target/release/    built binaries, one per frontend
 ```
