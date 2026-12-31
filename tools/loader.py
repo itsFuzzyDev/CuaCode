@@ -58,6 +58,10 @@ class Tool:
     # because it is the tool that decides what "deleted" means (the file tool puts
     # what it removes in the Trash; shell can wipe a disk).
     irreversible: Callable = None
+    # For such a call: why no model may approve it for the user, or "", and the
+    # directory it runs in, for the model that may.
+    person_only: Callable = None
+    runs_in: Callable = None
 
 def brief_body(*keys: str):
     """A `brief` for a tool whose result carries a document under one key.
@@ -137,6 +141,8 @@ def load_tools(tools_dir="tools") -> dict[str, Tool]:
             safe=getattr(mod, "safe", None),
             brief=getattr(mod, "brief", None),
             irreversible=getattr(mod, "irreversible", None),
+            person_only=getattr(mod, "person_only", None),
+            runs_in=getattr(mod, "runs_in", None),
             module=mod if (hasattr(mod, "describe") or hasattr(mod, "schema")) else None,
             body=body,
         )

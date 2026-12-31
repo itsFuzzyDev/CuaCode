@@ -247,8 +247,8 @@ def set_compact(value, key: str = "compact") -> dict:
 
 def permission_mode(cfg: dict = None) -> str:
     """Which of ask | auto | bypass | off governs tool permission prompts. ask (the default) puts each
-    call to the user; auto hands them to a small model; bypass asks nothing either but keeps the
-    irreversible calls and puts those to the user; off never asks. Unknown values land on ask.
+    call to the user; auto hands them to a small model; bypass lets all through but the
+    irreversible calls, and those that the same model does not take for cleanup go to the user; off never asks. Unknown values land on ask.
     """
     p = (cfg or current()).get("permission")
     if isinstance(p, dict):
@@ -275,7 +275,7 @@ def set_computer_use(on: bool) -> dict:
     return save(cfg)
 
 def permission_decider(cfg: dict = None) -> tuple:
-    """(provider, model) named to decide tool calls in auto mode. ("", "") inherits the active
+    """(provider, model) named to decide tool calls in auto mode, and deletes in bypass mode. ("", "") inherits the active
     provider's own model.
         "permission": {"mode": "auto", "provider": "ollama", "model": "gemma4:31b"}
     """

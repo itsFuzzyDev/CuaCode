@@ -321,7 +321,7 @@ pub fn modes(now: &str) -> Vec<Item> {
     [
         ("ask", "asks before it changes anything"),
         ("auto", "a model approves what is safe and asks about the rest"),
-        ("bypass", "asks only before what cannot be undone"),
+        ("bypass", "asks only before a delete that looks wrong"),
         ("off", "never asks"),
     ]
     .iter()

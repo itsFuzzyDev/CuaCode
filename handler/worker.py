@@ -102,9 +102,8 @@ class Worker:
         # `main.py --detached` is a worker **hosted** on a machine by something that
         # outlives any frontend (tmux, through `Host::hosted`). Nothing is attached to
         # it by definition - that is what detach means - so it may never stop to ask a
-        # person. `bypass` is not enough: its whole rule is to stop for the
-        # irreversible calls and put those to a person, and that person is exactly who
-        # is not there.
+        # person. `bypass` is not enough: it still puts some of the irreversible calls
+        # to a person, and that person is exactly who is not there.
         self.detached = detached
         self.ctx = terminal_ctx(ipc.terminal_info)
         # Set by `permission.mode` without a scope, for every chat this process opens.
@@ -418,48 +417,46 @@ class Worker:
         """The auto gate: a configured small model decides. Returns (allow, reason)."""
         return decider.decide(ctx, tool, name, args, preview, tail)
 
-    def bypass_gate(self, tool, name: str, args: dict, preview: dict = None,
-                    note: str = None) -> bool:
-        """Bypass mode's gate: ordinary calls answer themselves, the irreversible
-        ones still go to the user.
+    def bypass_decide(self, tool, name: str, args: dict, preview: dict, tail: str, ctx) -> tuple:
+        """The same for bypass mode, where ordinary calls answer themselves. One that cannot be undone
+        goes to the model, which says yes to ordinary cleanup, and to the user when it says no.
 
         Which calls those are is the tool's own answer (`Tool.irreversible`), not a
         list of tool names kept here: this said `if name == "shell"`, so a second
         tool that could wipe something would have been waved through by a gate
-        written to catch exactly that.
+        written to catch exactly that. The few that no model may approve are its
+        answer too (`Tool.person_only`).
         """
-        why = self.no_undo(tool, args)
-        return not why or self.ask_permission(tool, name, args, preview, note or why)
-
-    @staticmethod
-    def no_undo(tool, args: dict) -> str:
-        """Why bypass mode asks about this call, or "" when it does not."""
+        if tool is None: return True, ""
         try:
-            why = tool.irreversible(args) if tool is not None and tool.irreversible else ""
+            if not tool.irreversible or not tool.irreversible(args): return True, ""
+            only = tool.person_only(args, ctx) if tool.person_only else ""
+            cwd = tool.runs_in(args, ctx) if tool.runs_in else ""
         except Exception as e:
             # A tool that cannot answer the question is asked about. The other
             # direction is a gate that fails open exactly when the tool is confused
             # about what it is about to do.
-            why = f"this one could not be checked ({e})"
-        return f"Bypass mode still asks before anything that cannot be undone: {why}." if why else ""
+            return False, f"Bypass mode asks about this one because it could not be checked: {e}"
+        if only: return False, f"Bypass mode always asks about this: {only}."
+        return decider.decide(ctx, tool, name, args, preview, tail, system=decider.DELETES, cwd=cwd)
 
     def screen(self, tool, name: str, args: dict, preview: dict, tail: str, ctx) -> tuple:
-        """Whether a child's call may run without asking, and why it may not. Read at each call and
-        not once a turn, because its parent's mode can become a stricter one while it works."""
+        """Whether a call may run without asking, and why it may not. Read at each call and not once a
+        turn, because the mode, or that of a child's parent, can become a stricter one meanwhile."""
         if self.mode == "off": return True, ""
         if self.mode == "auto": return self.auto_decide(tool, name, args, preview, tail, ctx)
-        if self.mode == "bypass": return not (why := self.no_undo(tool, args)), why
+        if self.mode == "bypass": return self.bypass_decide(tool, name, args, preview, tail, ctx)
         return False, None
 
-    def gate(self):
-        """Who a call that needs asking goes to, for the mode in force.
+    def gate(self) -> tuple:
+        """Who a call that needs asking goes to, for the mode in force: the user, and what looks at it
+        before them.
 
         Returned rather than applied, so a mode with nobody to ask answers None and
         the run proceeds instead of hanging on a question nothing will ever answer.
         """
-        if self.mode in ("ask", "auto"): return self.ask_permission
-        if self.mode == "bypass": return self.bypass_gate
-        return None
+        if self.parent or self.mode in ("auto", "bypass"): return self.ask_permission, self.screen
+        return (self.ask_permission if self.mode == "ask" else None), None
 
     # ---- the conversation's place on disk ----
 
@@ -968,6 +965,7 @@ class Worker:
         # argument evaluation would leave the run open for the rest of the process.
         gen = None
         try:
+            ask, screen = self.gate()
             gen = generate(API_KEY=config.api_key(self.settings["provider"]),
                            messages=self.messages, ctx=self.ctx,
                            settings={**self.settings, "effort": self.sess.effort},
@@ -992,8 +990,7 @@ class Worker:
                            allow=allow,
                            hold=self.hold if self.parent else None, news=take_news,
                            # Who the calls that need asking go to, per mode.
-                           ask=self.ask_permission if self.parent else self.gate(),
-                           auto=self.screen if self.parent else self.auto_decide if self.mode == "auto" else None)
+                           ask=ask, auto=screen)
             def named(type_, data, *rest):
                 # The same few words that name a thought in the chat are on the pill, for
                 # somebody who is in another app.

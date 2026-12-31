@@ -142,7 +142,7 @@ shell scripts pick it up from the manifest with no other change.
   parent, so `ctrl-d`, a quit, or this machine going down ends the view and never
   the work - a turn in flight keeps generating. The worker is started as
   `main.py --detached`, which forces the permission mode to `off`: `bypass` still
-  stops for an irreversible call and puts it to a person, and that person may be on
+  puts some irreversible calls to a person, and that person may be on
   a plane.
 
 - **The render path does not touch the disk.** `render` runs thirty times a second

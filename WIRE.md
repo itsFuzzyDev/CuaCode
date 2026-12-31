@@ -333,8 +333,8 @@ false). `ask_user` is the same envelope with `kind: "question"`, plus
 A program with nobody to ask has three answers, in order of preference:
 
 1. `permission.mode` → `off` before the turn: the gate asks nothing at all.
-2. `permission.mode` → `bypass`: ordinary calls proceed; the irreversible ones
-   still block, which a program must then answer or cancel.
+2. `permission.mode` → `bypass`: ordinary calls proceed; an irreversible one goes to
+   the model that checks tool calls, and still blocks if that says no, which a program must then answer or cancel.
 3. Answer every `permission` envelope as it arrives, with a policy of its own.
 
 `--detached` forces `off` and cannot be talked out of it: a worker hosted on a

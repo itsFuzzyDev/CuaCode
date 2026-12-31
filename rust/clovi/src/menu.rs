@@ -767,7 +767,7 @@ pub fn permissions(now: &str) -> Vec<Item> {
     [
         ("ask", "Asks before it changes anything"),
         ("auto", "A model approves what is safe and asks about the rest"),
-        ("bypass", "Asks only before what cannot be undone"),
+        ("bypass", "Asks only before a delete that looks wrong"),
         ("off", "Never asks"),
     ]
     .iter()

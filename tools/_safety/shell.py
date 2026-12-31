@@ -2,8 +2,9 @@
 
 A yes here skips the permission prompt, so anything not understood (an unknown command, a construct the tokenizer cannot take apart, a flag not on the list) comes back unsafe and the user is asked as before, and the list grows only by deliberate addition.
 Three checks, in order: the raw text for redirects and command substitutions, which make the tokens meaningless; each segment split on its separators, since `date && rm -rf /` is not the `date` its first token says; each command's name against the read-only set, then its flags, since half of them have a mode that writes.
-`destructive` asks the opposite question with the same tokenizer, because bypass mode asks nothing and this is then the only thing between the user and the machine, so it names the few calls there is nothing to undo after.
+`destructive` asks the opposite question with the same tokenizer, because bypass mode asks nothing and this is then the only thing between the user and the machine, so it names the few calls there is nothing to undo after. A model looks at those first. `person_only` names the ones it may not approve.
 """
+import os
 import re
 import shlex
 
@@ -235,6 +236,52 @@ def destructive(command: str) -> str:
                 return "diskutil erases a disk"
     return ""
 
+# The folders in a home that hold what a person made. Deleting a whole one is never cleanup.
+_OWN = {"desktop", "documents", "downloads", "library", "movies", "music", "pictures", "videos"}
+
+def _commands(line: str) -> list[list[str]]:
+    """The commands in a line, also in one that `_segments` cannot take apart. Then it is only split
+    where a command can end, which is enough to see what one is given."""
+    if (segs := _segments(line)) is not None: return segs
+    out = []
+    for part in re.split(r"[|&;<>()`]+", line):
+        try: words = shlex.split(part)
+        except ValueError: words = part.split()
+        if words: out.append(words)
+    return out
+
+def _whole(target: str, cwd: str) -> str:
+    """What a delete of this would take that nobody means to delete, or ""."""
+    home = os.path.expanduser("~")
+    path = re.sub(r"^(\$HOME|\$\{HOME\})(?=/|$)", lambda _: home, target)
+    path = os.path.normpath(os.path.join(cwd or home, os.path.expanduser(path)))
+    # Everything in a folder is the folder.
+    while os.path.basename(path) in ("*", ".*", "{*,.*}"): path = os.path.dirname(path)
+    path = "/" + path.strip("/")
+    low, mine = path.lower(), home.lower()
+    if low == "/": return "the whole disk"
+    if low == mine or mine.startswith(low + "/"): return "the home folder"
+    if os.path.dirname(low) == "/": return path
+    if os.path.dirname(low) == mine and os.path.basename(low) in _OWN: return path
+    return f"{path}, which can hold passwords or keys" if paths.is_sensitive(path) else ""
+
+def person_only(command: str, cwd: str = "") -> str:
+    """Why no model may approve this delete, or "". For what is too much to lose to one wrong yes: a
+    disk, the home folder, a folder that holds everything of one kind, and keys. Asked only about
+    what `destructive` stops, and a path it cannot know, such as `$DIR`, is left to the model."""
+    for line in (command or "").splitlines():
+        for argv in _commands(line):
+            names = [a.rsplit("/", 1)[-1] for a in argv]
+            for i, name in enumerate(names):
+                rest = argv[i + 1:]
+                if name.startswith("mkfs") or name == "dd" and any(a.startswith("of=/dev/") for a in rest) \
+                        or name == "diskutil" and any(a in _DISKUTIL_WIPES for a in rest):
+                    return "it erases a disk"
+                if name != "rm": continue
+                for a in rest:
+                    if not a.startswith("-") and (what := _whole(a, cwd)): return f"it deletes {what}"
+    return ""
+
 def _self_check():
     """Run: PYTHONPATH=. python3 tools/_safety/shell.py"""
     wipes = ["rm -rf /", "rm -rf build", "rm -fr x", "rm -Rf x", "sudo rm -rf /tmp/x",
@@ -245,6 +292,15 @@ def _self_check():
     for c in wipes: assert destructive(c), c
     for c in keeps[:-1]: assert not destructive(c), c
     assert destructive(keeps[-1]) == "rm -rf", keeps[-1]
+    home = os.path.expanduser("~")
+    for c in ["rm -rf /", "rm -rf /*", "rm -rf ~", "rm -rf ~/", "rm -rf $HOME/*", 'rm -rf "${HOME}"', f"rm -rf {home}/../", "rm -rf ~/Documents",
+              "rm -rf ~/documents/*", "rm -rf /usr", "sudo rm -rf /etc 2>/dev/null", "cd x && rm -rf build ~", "rm -rf ~/.ssh", "rm -rf a/../../..",
+              "dd if=/dev/zero of=/dev/disk2", "mkfs.ext4 /dev/sda1", "diskutil eraseDisk JHFS+ Free /dev/disk2"]:
+        assert person_only(c, home + "/one"), c
+    for c in ["rm -rf build", "rm -rf ./node_modules dist", "rm -rf /tmp/x", "rm -rf ~/Documents/old", "rm -rf build 2>/dev/null", "rm -rf ~/.cache/pip",
+              "rm -rf *", "rm -rf $DIR"]:
+        assert not person_only(c, home + "/one/two"), c
+    assert person_only("rm -rf *", home) and person_only("rm -rf .", home)
     assert is_read_only("ls -la")[0] and not is_read_only("rm -rf /")[0]
 
 if __name__ == "__main__":
