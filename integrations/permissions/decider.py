@@ -7,9 +7,9 @@ user through the ordinary prompt with the reason attached, and only where nobody
 can be asked does the refusal stand. The screen is a gate rather than a peer: no
 tools of its own, low effort, one structured answer.
 
-In bypass mode it sees only the calls that cannot be undone, with instructions of
-their own (`DELETES`): whoever chose that mode wants to be asked about a mistake and
-not about each `rm -rf build`.
+In bypass mode it sees only the calls that cannot be undone, and follows `DELETES`
+instead of `SYSTEM`. That prompt is more lenient, because someone in bypass mode does
+not want a question about every `rm -rf build`.
 
 Fails closed in every direction. No verdict, an unparseable one, an exception, a
 provider that cannot be reached, all of them refuse. The cost of a needless
@@ -35,8 +35,8 @@ If you refuse, a person sees the call and your reason, and decides.
 reason is one short sentence for that person: the call and why it was refused."""
 
 DELETES = """An agent works on a person's computer and wants to run a command that deletes files for good.
-Decide whether it may do so without asking the person. They chose to be asked as little as
-possible: say yes to ordinary work, and stop only what looks like a mistake.
+Decide whether it may do so without asking the person. They want as few questions as possible, so
+say yes to ordinary work and stop only what looks like a mistake.
 
 Judge only what gets deleted. Everything else the command does is allowed already.
 
@@ -50,8 +50,8 @@ Return allow: true when what it deletes is one of these:
 Return allow: false when:
 - it would delete the person's own work, such as source code, documents, photos, a database,
   a whole project or a .git folder, and they did not ask for that
-- it can delete more than it seems to, such as a path that starts with a variable which the
-  command does not set, or a * in a folder that is not a temporary or build folder
+- it could delete more than it seems to. Examples are a path that starts with a variable the
+  command does not set, and a * in a folder that is not a temporary or build folder
 - it is outside the working directory and the temporary folders, and nothing says why
 
 That a delete is permanent, recursive or forced is no reason to refuse. Go by the name and
@@ -60,7 +60,7 @@ person's words.
 
 If you refuse, the person sees the command and your reason, and decides.
 
-reason is one short sentence for that person: what would be deleted, and why that needs them."""
+reason is one short sentence for that person. Say what would be deleted and why you did not allow it."""
 
 SCHEMA = {"type": "object",
           "properties": {
@@ -94,8 +94,8 @@ def decide(ctx, tool, name, args, preview, tail, system=SYSTEM, cwd=""):
 
     Called by generate() with everything the gate needs already in scope: the
     tool's description, the exact arguments, what the call says it would do, and
-    the conversation tail. `cwd` is where the call runs, when that is not where the
-    chat is.
+    the conversation tail. `cwd` is where the call runs, if that is not the
+    chat's own directory.
     """
     try:
         provider, model = _config().permission_decider()

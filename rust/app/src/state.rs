@@ -1274,8 +1274,8 @@ pub fn model_history(home: &Path) -> std::collections::HashMap<String, Vec<(Stri
 ///
 ///   ask     puts each call to the user
 ///   auto    hands them to a small model
-///   bypass  lets all through but the irreversible calls, which the same model
-///           checks first
+///   bypass  runs all but the irreversible calls, which go to the same model
+///           and then to the user if it says no
 ///   off     never asks
 ///
 /// An unknown value lands on `ask` there, so this is the whole vocabulary.

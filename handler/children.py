@@ -112,7 +112,7 @@ class Child:
         self.events = []            # its chat so far, as `token` envelopes
         self.screen = None          # the window it works in, the last it said about that
         self.stopped_by = ""
-        self.did = ""               # "work" once a turn went to the model, "command" when one only ran a command
+        self.did = ""               # "work" once the model ran a turn, "command" if it has only run a command
         self.over = threading.Event()
         self.stderr = collections.deque(maxlen=20)
         self.thought = 0.0          # when the thought that goes on began
@@ -272,14 +272,14 @@ class Children:
         task = {**about, "task_id": "t_" + uuid.uuid4().hex[:8], "state": "queued", "paused": False,
                 "text": message["text"], "asked_by": "user" if by_user else "agent",
                 "started": store.now_iso(), "ended": "", "secs": 0, "result": "",
-                # The parent hears how it ended. What the person asked for themselves is no reason
-                # to start a turn, and goes along with their next message.
+                # The parent hears how it ended. If the person asked for it, that waits for their
+                # next message and does not start a turn.
                 "delivered": False, "wake": not by_user}
-        # It hears that they started one too, once, so that it does not do the same work.
+        # The parent also hears once that the person started one, so it does not do the same work.
         if about.get("priority"): task["announced"] = any(t["child_id"] == task["child_id"] for t in self.tasks)
         self.tasks.append(task)
         child = Child(task)
-        # A message of its own, and the first: a command is the whole of the message it is in.
+        # `/compact` goes first, in a message of its own, because a command cannot share one.
         if compact: child.messages[uuid.uuid4().hex] = {"text": "/compact", "sender": message.get("sender")}
         child.messages[message.pop("id", "") or uuid.uuid4().hex] = message
         self._queue.append(child)
@@ -291,7 +291,7 @@ class Children:
     @_locked
     def message(self, child_id: str, message: dict) -> dict:
         """Say something to a child: `text`, `sender`, and what else a `chat` can have. It joins
-        the task that is going on, or is the next one. `compact` has a finished one compacted first."""
+        the task that is going on, or is the next one. `compact` compacts a finished one first."""
         if not self._own(): raise ValueError("this chat is open in another window, and the subagents are run from there")
         if not (message.get("text") or "").strip() and not message.get("images"): raise ValueError("there is nothing to send")
         task, by_user = self._last(child_id), message.get("sender") != "agent"
@@ -309,12 +309,12 @@ class Children:
         return {"task_id": child.task["task_id"], "child_id": child_id, "state": self._state(child.task)}
 
     def outlived(self, child_id: str) -> int:
-        """How many tokens a finished child would be sent again in full, because its chat is long
-        and the provider has probably let go of it. 0 when it costs little to go on."""
+        """The tokens a finished child would pay for again, because its chat is long and its cache has
+        probably expired. 0 if going on is cheap."""
         with self._lock:
-            # Raises on unknown. One that the person started is not written to in any case.
+            # Raises on an unknown id. The agent cannot write to one the person started.
             if self._last(child_id).get("priority") or self._open(child_id): return 0
-        # Reading a long chat takes a while, and nobody waits for the lock meanwhile.
+        # Reading a long chat is slow, so this happens outside the lock.
         try: now = cachelife.of(Session.open(child_id))
         except Exception as e:
             faults.note("working out whether a subagent is worth compacting", e, "it is not asked about")
@@ -491,7 +491,7 @@ class Children:
         how = {"cancelled": "cancelled", "error": "failed"}.get(state, "done")
         text = result.get("text") or ""
         if how == "failed": text = "\n".join(filter(None, (data.get("token") or data.get("error"), text)))
-        # A command says nothing, and what the turn before it said still holds.
+        # A command has no reply, so the last turn's result stays.
         if data.get("status") == "idle": child.did = child.did or "command"
         else: child.last, child.did = (how, text), "work"
         child.events.append({"type": "token", "id": child.turn, "data": {
@@ -510,8 +510,8 @@ class Children:
         child.asks = {}
         child.over.set()
         if child in self._queue: self._queue.remove(child)
-        # Only a command, such as /compact, is no task: the list goes on showing the one before
-        # it, and the parent has nothing to hear.
+        # A lone command such as /compact is not a task. The list keeps the task before it, and
+        # the parent hears nothing.
         if child.did == "command" and child.task["asked_by"] == "user" and sum(t["child_id"] == child.id for t in self.tasks) > 1:
             self.tasks.remove(child.task)
         child.end()
@@ -621,9 +621,9 @@ class Children:
     # ---- what the parent hears ----
 
     def _news(self) -> tuple:
-        """What the parent does not know of: the tasks that are over, the questions that wait, and
-        the children that the person has started."""
-        # Of the person's own only the latest: what came before it was between them and the child.
+        """What the parent has not heard yet: finished tasks, open questions and children the person
+        started."""
+        # For a child of the person's own, only its latest task counts.
         last = {t["child_id"]: t for t in self.tasks}
         over = [t for t in self.tasks if t["state"] in OVER and not t.get("delivered") and t["task_id"] not in self._taken
                 and (not t.get("priority") or t is last[t["child_id"]])]
@@ -643,7 +643,7 @@ class Children:
         return bool(asked) or any(t.get("wake", True) for t in over)
 
     def _untold(self) -> set:
-        """The ids of the children the parent will hear of with the person's next message, and not before."""
+        """The ids of the children whose news waits for the person's next message."""
         over, _, began = self._news()
         return {t["child_id"] for t in [*began, *(t for t in over if self._quiet or not t.get("wake", True))]}
 
@@ -679,15 +679,15 @@ class Children:
                          title=task["title"], state=task["state"])
 
     def _theirs(self, task: dict) -> str:
-        """The same for a child that the person started, in short: it was not the parent who asked."""
+        """A shorter version for a child the person started, since the parent did not ask for it."""
         if task["state"] in OVER:
             said = _first_line(task.get("result")) or "It ended without saying anything."
-            more = ("The user started this child for themselves, and this is the first line of its result. Go on with what they ask "
-                    f"of you. If the result matters to that, read it with child(action=\"status\", task_id=\"{task['task_id']}\").")
+            more = ("The user started this child, not you. The line above is the first line of its result. Keep working on what the "
+                    f"user asked you. If you need the full result, read it with child(action=\"status\", task_id=\"{task['task_id']}\").")
         else:
             said = f"Its task: {_first_line(task.get('text'))}"
-            more = ("The user started this child for themselves, and it works beside you. Do not do the same work. It can "
-                    "change files in the same folder.")
+            more = ("The user started this child, not you. Do not do the same work. It may change files in the folder you "
+                    "are working in.")
         return self._tag("child_update", f"{said}\n{more}", task_id=task["task_id"], child_id=task["child_id"], title=task["title"],
                          state=task["state"] if task["state"] in OVER else "running", started_by="user")
 
@@ -815,7 +815,7 @@ class Children:
                 threading.Thread(target=self._open_view, args=(self._views, child_id, saved), daemon=True).start()
 
     def _open_view(self, view: int, child_id: str, saved):
-        # Reading a long chat takes a while, and nobody waits for the lock meanwhile.
+        # Reading a long chat is slow, so this happens outside the lock.
         with self._lock: child = self._open(child_id)
         try: past = saved(child_id) if child is None or not child.loaded else None
         except Exception as e:

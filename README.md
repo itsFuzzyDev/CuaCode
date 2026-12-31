@@ -210,9 +210,9 @@ You choose how strict it is:
 - `ask` shows you the call and waits.
 - `auto` asks a small cheap model first, and only brings you the ones it is unsure
   about. It can flag, it cannot overrule you.
-- `bypass` lets everything through. The same small model looks at commands that
-  delete things, says yes to ordinary cleanup and brings you the rest. Wiping a disk,
-  your home folder or your keys always comes to you.
+- `bypass` runs everything except risky deletes. The same small model checks each
+  `rm -rf`, lets ordinary cleanup run and asks you about the rest. CuaCode always
+  asks you before it wipes a disk, your home folder or your keys.
 - `off` asks nothing at all.
 
 Set it with `/permissions` or in `config.json`. If the filter model errors, you
