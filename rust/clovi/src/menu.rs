@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use cuacode::hosts::Host;
-use cuacode::models::{Can, Model, Models};
+use cuacode::models::{Can, Model, Models, readable};
 use cuacode::session::Snapshot;
 use cuacode::setting::{ALONE, Setting, mode_name};
 use cuacode::steps;
@@ -292,7 +292,7 @@ impl Menu {
             .items
             .iter()
             .enumerate()
-            .filter_map(|(i, item)| rank(item, &needle).map(|(tier, cost, marks)| ((tier, cost, used(item), i), marks)))
+            .filter_map(|(i, item)| found_by(self.kind, item, &needle).map(|(tier, cost, marks)| ((tier, cost, used(item), i), marks)))
             .collect();
         found.sort_by_key(|(key, _)| *key);
         self.shown = found.into_iter().map(|((.., i), marks)| (i, marks)).collect();
@@ -398,6 +398,15 @@ impl Menu {
         let leads_on = self.role.is_some() && self.kind == Kind::Providers && self.chosen().is_some_and(|i| !i.value.is_empty());
         self.kind.setting().is_some() && !leads_on
     }
+}
+
+/// The same as `rank`, but a model is found by its name as it is read and by its id.
+fn found_by(kind: Kind, item: &Item, needle: &str) -> Option<(u8, usize, Vec<usize>)> {
+    if kind != Kind::Models {
+        return rank(item, needle);
+    }
+    let by_id = || rank(&Item::new(&item.value, "", ""), needle).map(|(tier, cost, _)| (tier, cost, Vec::new()));
+    rank(item, &readable(needle)).or_else(by_id)
 }
 
 /// How well a row matches: its tier, how scattered the match is, and which characters of
@@ -719,11 +728,11 @@ pub fn from_reply(kind: &str, data: &Value, style: Style) -> Option<(Kind, Vec<I
         "providers" => (
             Kind::Providers,
             rows(data, "providers")
-                .map(|r| Item::new(text(r, "name"), text(r, "model"), text(r, "name")).current(r.get("active") == Some(&json!(true))))
+                .map(|r| Item::new(text(r, "name"), readable(text(r, "model")), text(r, "name")).current(r.get("active") == Some(&json!(true))))
                 .collect(),
         ),
         "models" => {
-            let row = |m: Model| Item { blind: m.blind, can: Some(m.can), group: m.group, ..Item::new(&m.id, m.context, &m.id).current(m.now) };
+            let row = |m: Model| Item { blind: m.blind, can: Some(m.can), group: m.group, ..Item::new(readable(&m.id), m.context, &m.id).current(m.now) };
             (Kind::Models, Models::of(data, "").all.into_iter().map(row).collect())
         }
         "sessions" => (
@@ -1014,7 +1023,7 @@ pub fn helpers(helpers: &Value) -> Vec<Item> {
             _ if role.key == EVERY.key => "use one model for all five".to_string(),
             ("", _) => format!("automatic, {}", role.unset),
             (who, "") => who.to_string(),
-            (who, model) => format!("{model} ({who})"),
+            (who, model) => format!("{} ({who})", readable(model)),
         };
         if role.row(helpers).get("own") == Some(&json!(true)) {
             hint = format!("{hint}, {ALONE}");
@@ -1173,7 +1182,7 @@ pub fn installed(kind: Kind, installed: &Value, apps: &Value) -> Vec<Item> {
 /// Those four in a few words. Which of them is this chat's alone is said in the list itself.
 fn said(snap: &Snapshot) -> String {
     let mut out: Vec<String> = Vec::new();
-    out.extend(Some(snap.model.clone()).filter(|m| !m.is_empty()));
+    out.extend(Some(readable(&snap.model)).filter(|m| !m.is_empty()));
     out.extend(Some(&snap.effort).filter(|e| !e.is_empty()).map(|e| format!("{} effort", e.to_lowercase())));
     out.extend(Some(&snap.mode).filter(|m| !m.is_empty()).map(|m| format!("permissions {}", mode_name(m))));
     out.join(", ")
@@ -1188,10 +1197,10 @@ pub fn setup(snap: &Snapshot, helpers: &Value) -> Vec<Item> {
     ];
     if !helpers.is_null() {
         // Which models those are, each of them once.
-        let mut said: Vec<&str> = Vec::new();
+        let mut said: Vec<String> = Vec::new();
         for role in &ROLES {
             let (who, model) = role.named(helpers);
-            let name = if who.is_empty() { "automatic" } else if model.is_empty() { who } else { model };
+            let name = if who.is_empty() { "automatic".into() } else if model.is_empty() { who.to_string() } else { readable(model) };
             if !said.contains(&name) {
                 said.push(name);
             }
@@ -1308,6 +1317,18 @@ mod tests {
         assert_eq!(marked(images.choices(Kind::Models, "ollama", models(), &helpers)), [row("sees", true)]);
         assert_eq!(marked(images.choices(Kind::Models, "openai", models(), &helpers)), [row("sees", false)]);
         assert_eq!(steps.choices(Kind::Models, "ollama", models(), &helpers).len(), 2);
+    }
+
+    #[test]
+    fn a_model_is_found_by_either_name_and_chosen_by_its_id() {
+        let data = json!({ "models": ["claude-opus-5-6", "kimi-k3.2-flash", "gemma4:31b"], "active": "" });
+        let (_, items) = from_reply("models", &data, Recent::default().style()).unwrap();
+        for (typed, id) in [("kimi-k3", "kimi-k3.2-flash"), ("kimi k3.2 fl", "kimi-k3.2-flash"), ("opus-5-", "claude-opus-5-6"), ("opus 5.6", "claude-opus-5-6"), ("4:31", "gemma4:31b")] {
+            let mut menu = Menu::new(Kind::Models, None);
+            menu.fill(items.clone(), &Recent::default());
+            menu.filter(typed, &Recent::default());
+            assert_eq!(menu.chosen().map(|i| i.value.as_str()), Some(id), "{typed}");
+        }
     }
 
     #[test]

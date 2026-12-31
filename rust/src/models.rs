@@ -8,6 +8,24 @@ use crate::steps::amount;
 /// What is said of a model nobody has described.
 pub const UNKNOWN: &str = "No data found";
 
+/// A model's name as it is read: `kimi-k3.2-flash` is `kimi k3.2 flash`, and `claude-opus-5-6` is
+/// `claude opus 5.6`. Only ever for the screen. Everything that is sent has the id itself.
+pub fn readable(id: &str) -> String {
+    let digits = |part: &str| (1..=2).contains(&part.len()) && part.chars().all(|c| c.is_ascii_digit());
+    let mut out = String::with_capacity(id.len());
+    let mut last = "";
+    for part in id.split(['-', '_', ':']).filter(|part| !part.is_empty()) {
+        // The number a part ends with, which can have a letter before it: `v3-2`.
+        let number = &last[last.trim_end_matches(|c: char| c.is_ascii_digit()).len()..];
+        if !last.is_empty() {
+            out.push(if digits(number) && digits(part) && !last.contains('.') { '.' } else { ' ' });
+        }
+        out.push_str(part);
+        last = part;
+    }
+    out
+}
+
 /// Something a model can do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Can {
@@ -140,6 +158,25 @@ mod tests {
                 "info": { "b": { "window": 1_048_576, "sees": true, "tools": true, "thinks": true },
                           "d": { "window": 65_536, "sees": false, "tools": false, "thinks": false },
                           "e": { "window": 0, "sees": false, "tools": null, "thinks": null } } })
+    }
+
+    #[test]
+    fn a_name_is_read_without_its_dashes() {
+        for (id, said) in [
+            ("kimi-k3.2-flash", "kimi k3.2 flash"),
+            ("claude-opus-5-6", "claude opus 5.6"),
+            ("claude-haiku-4-5-20251001", "claude haiku 4.5 20251001"),
+            ("deepseek-v4.1-flash:1214", "deepseek v4.1 flash 1214"),
+            ("deepseek-v3-2-exp", "deepseek v3.2 exp"),
+            ("gemma4:31b", "gemma4 31b"),
+            ("gpt-4-32k", "gpt 4 32k"),
+            ("gpt-4-1106-preview", "gpt 4 1106 preview"),
+            ("glm-5.3-2", "glm 5.3 2"),
+            ("moonshotai/kimi_k3.1-pro", "moonshotai/kimi k3.1 pro"),
+            ("", ""),
+        ] {
+            assert_eq!(readable(id), said, "{id}");
+        }
     }
 
     #[test]

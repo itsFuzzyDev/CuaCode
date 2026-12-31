@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::models::readable;
 use crate::session::Snapshot;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,7 +63,7 @@ impl Setting {
     pub fn now(self, snap: &Snapshot) -> String {
         let (key, value) = match self {
             Setting::Provider => ("provider", snap.provider.clone()),
-            Setting::Model => ("model", snap.model.clone()),
+            Setting::Model => ("model", readable(&snap.model)),
             Setting::Effort => ("effort", snap.effort.to_lowercase()),
             Setting::Permissions => ("mode", mode_name(&snap.mode).to_string()),
         };
