@@ -210,6 +210,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         let end = corner(buf, chat, app);
         if panel.is_none() && list.is_none() {
             cache_pill(buf, chat, end, app);
+            untold(buf, chat, end, app);
         }
     }
     if app.opened.is_none() {
@@ -844,6 +845,19 @@ fn cache_pill(buf: &mut Buffer, chat: Rect, end: u16, app: &mut App) {
     boxed(buf, at, theme::line());
     for (line, y) in lines.iter().zip(at.y + 1..) {
         buf.set_line(at.x + 2, y, line, inner as u16);
+    }
+}
+
+/// In the same row, after that: what goes to the agent along with the next message, without a word
+/// of it in the message. While the agent works it hears it by itself, a step later.
+fn untold(buf: &mut Buffer, chat: Rect, end: u16, app: &App) {
+    if app.view != View::Chat || app.running() {
+        return;
+    }
+    let x = app.hits.iter().find(|(_, hit)| *hit == Hit::Cache).map_or(chat.x + PAD, |(on, _)| on.right() + 2);
+    let fits = |words: &String| x as usize + columns(words) < end as usize;
+    if let Some(words) = app.kids.untold().and_then(|said| said.into_iter().find(fits)) {
+        put(buf, x, chat.bottom(), &words, theme::gray());
     }
 }
 
@@ -4185,6 +4199,36 @@ a \| b | long<br>one | 1
         app.pump();
         let screen = seen(&mut app, 100, 30).join("\n");
         assert!(app.prompt.is_some() && screen.contains("rm x") && screen.contains("Meanwhile"), "{screen}");
+    }
+
+    /// Silent for the agent is not silent for the person: it is said before it goes.
+    #[test]
+    fn what_the_next_message_also_tells_the_agent_is_over_the_message() {
+        let mut app = working();
+        let mine = |id: &str, title: &str, state: &str| {
+            let mut kid = kid(id, title, state);
+            (kid["priority"], kid["untold"]) = (true.into(), true.into());
+            kid
+        };
+        let has = |app: &mut App, w: u16, said: &str| seen(app, w, 40).iter().any(|r| r.contains(said));
+        with_kids(&mut app, json!([mine("a", "Check installer", "done")]));
+        assert!(!has(&mut app, 120, "also tells"), "one that works hears it by itself");
+        feed(&mut app, "token", json!({ "state": "done", "token": "done", "status": "done" }));
+        app.after = None;
+        app.pump();
+        assert!(has(&mut app, 120, "Your next message also tells the agent: Check installer finished"));
+        assert!(has(&mut app, 60, "Also tells: Check installer finished") && !has(&mut app, 24, "tells"));
+        // Beside the warning about the cache, and not over it.
+        app.still.cache_ends = crate::when::now() - 5;
+        assert!(has(&mut app, 120, "Probable cache miss   Your next message also tells the agent: Check"));
+        with_kids(&mut app, json!([mine("a", "Check installer", "done"), mine("b", "Prices", "running"), kid("c", "Left", "running")]));
+        assert!(has(&mut app, 140, "also tells the agent: news of 2 subagents"));
+        with_kids(&mut app, json!([kid("a", "Check installer", "done")]));
+        assert!(!has(&mut app, 120, "also tells"));
+        // Told, it is a line of the chat like what any other came back with.
+        let told = "Prices started\n\n<child_update title=\"Prices\" state=\"running\" started_by=\"user\">\nIts task: look them up\nmore\n</child_update>";
+        feed(&mut app, "token", json!({ "state": "notice", "token": told }));
+        assert!(has(&mut app, 120, "Prices started  Its task: look them up"));
     }
 
     /// One that is finished says it as the chat does, and a press writes the command to it.

@@ -272,9 +272,11 @@ class Children:
         task = {**about, "task_id": "t_" + uuid.uuid4().hex[:8], "state": "queued", "paused": False,
                 "text": message["text"], "asked_by": "user" if by_user else "agent",
                 "started": store.now_iso(), "ended": "", "secs": 0, "result": "",
-                # The parent hears how it ended, unless it is none of its business. What the
-                # person asked for themselves is no reason to start a turn.
-                "delivered": bool(about.get("priority")), "wake": not by_user}
+                # The parent hears how it ended. What the person asked for themselves is no reason
+                # to start a turn, and goes along with their next message.
+                "delivered": False, "wake": not by_user}
+        # It hears that they started one too, once, so that it does not do the same work.
+        if about.get("priority"): task["announced"] = any(t["child_id"] == task["child_id"] for t in self.tasks)
         self.tasks.append(task)
         child = Child(task)
         # A message of its own, and the first: a command is the whole of the message it is in.
@@ -619,31 +621,44 @@ class Children:
     # ---- what the parent hears ----
 
     def _news(self) -> tuple:
-        """The tasks that are over and the questions that wait, which the parent does not know of."""
-        over = [t for t in self.tasks if t["state"] in OVER and not t.get("delivered") and t["task_id"] not in self._taken]
+        """What the parent does not know of: the tasks that are over, the questions that wait, and
+        the children that the person has started."""
+        # Of the person's own only the latest: what came before it was between them and the child.
+        last = {t["child_id"]: t for t in self.tasks}
+        over = [t for t in self.tasks if t["state"] in OVER and not t.get("delivered") and t["task_id"] not in self._taken
+                and (not t.get("priority") or t is last[t["child_id"]])]
+        began = [t for t in self.tasks if t["state"] not in OVER and not t.get("announced", True) and self._began(t) not in self._taken]
         asked = [(c, i) for c in self._live.values() for i in c.asks
                  if self._for_parent(c, i) and i not in self._told and i not in self._taken]
-        return over, asked
+        return over, asked, began
+
+    @staticmethod
+    def _began(task: dict) -> str: return f"{task['task_id']} began"
 
     @_locked
     def wakes(self) -> bool:
         """Whether there is news worth a turn of its own."""
         if not self._here or self._quiet or not self._owned: return False
-        over, asked = self._news()
+        over, asked, _ = self._news()
         return bool(asked) or any(t.get("wake", True) for t in over)
+
+    def _untold(self) -> set:
+        """The ids of the children the parent will hear of with the person's next message, and not before."""
+        over, _, began = self._news()
+        return {t["child_id"] for t in [*began, *(t for t in over if self._quiet or not t.get("wake", True))]}
 
     @_locked
     def take_news(self) -> tuple:
         """What the parent does not know yet, as the text for it, with what to give to `heard` once
         that text is saved or to `unheard` if it never is."""
         if not self._owned: return "", []
-        over, asked = self._news()
-        if not over and not asked: return "", []
-        blocks = [self._result(t) for t in over] + [self._question(c, i) for c, i in asked]
+        over, asked, began = self._news()
+        if not over and not asked and not began: return "", []
+        blocks = [self._theirs(t) if t.get("priority") else self._result(t) for t in [*began, *over]] + [self._question(c, i) for c, i in asked]
         words = {"done": "finished", "failed": "failed", "cancelled": "was stopped"}
-        said = [f"{t['title']} {words[t['state']]}" for t in over] + [f"{c.task['title']} has a question" for c, _ in asked]
+        said = [f"{t['title']} {words.get(t['state'], 'started')}" for t in [*began, *over]] + [f"{c.task['title']} has a question" for c, _ in asked]
         head = said[0] if len(said) == 1 else f"{len(said)} updates from subagents: {', '.join(said)}"
-        keys = [t["task_id"] for t in over] + [i for _, i in asked]
+        keys = [self._began(t) for t in began] + [t["task_id"] for t in over] + [i for _, i in asked]
         self._taken.update(keys)
         return "\n\n".join([head, *blocks]), keys
 
@@ -663,6 +678,19 @@ class Children:
         return self._tag("child_update", "\n".join([*notes, text]), task_id=task["task_id"], child_id=task["child_id"],
                          title=task["title"], state=task["state"])
 
+    def _theirs(self, task: dict) -> str:
+        """The same for a child that the person started, in short: it was not the parent who asked."""
+        if task["state"] in OVER:
+            said = _first_line(task.get("result")) or "It ended without saying anything."
+            more = ("The user started this child for themselves, and this is the first line of its result. Go on with what they ask "
+                    f"of you. If the result matters to that, read it with child(action=\"status\", task_id=\"{task['task_id']}\").")
+        else:
+            said = f"Its task: {_first_line(task.get('text'))}"
+            more = ("The user started this child for themselves, and it works beside you. Do not do the same work. It can "
+                    "change files in the same folder.")
+        return self._tag("child_update", f"{said}\n{more}", task_id=task["task_id"], child_id=task["child_id"], title=task["title"],
+                         state=task["state"] if task["state"] in OVER else "running", started_by="user")
+
     def _question(self, child: Child, id_: str) -> str:
         ask = child.asks[id_]
         lines = [ask.get("question") or "", *(f"- {o}" for o in ask.get("options") or [])]
@@ -674,12 +702,17 @@ class Children:
         """The parent's chat has this news, and it is saved."""
         self._taken.difference_update(keys)
         self._told.update(keys)
+        told = {t["child_id"] for t in self.tasks if t["task_id"] in keys and t.get("priority")}
         for t in self.tasks:
-            if t["task_id"] in keys: t["delivered"] = True
+            if t["task_id"] in keys or t["child_id"] in told and t["state"] in OVER: t["delivered"] = True
+            if "announced" in t and (self._began(t) in keys or t.get("delivered")): t["announced"] = True
         self._save()
+        self._report(now=True)
 
     @_locked
-    def unheard(self, keys: list): self._taken.difference_update(keys)
+    def unheard(self, keys: list):
+        self._taken.difference_update(keys)
+        self._report(now=True)
 
     @_locked
     def parent_done(self, failed: bool):
@@ -733,10 +766,10 @@ class Children:
     def rows(self) -> list:
         """The list of children, each as its latest task has it, in the order they were started."""
         last = {t["child_id"]: t for t in self.tasks}
-        out = []
+        out, untold = [], self._untold()
         for id_, task in last.items():
             child, row = self._open(id_), {k: task.get(k) for k in ("child_id", "title", "secs", "model")}
-            row.update(state=self._state(task), priority=bool(task.get("priority")), paused=bool(task.get("paused")), stopping=bool(child and child.stopped_by),
+            row.update(state=self._state(task), priority=bool(task.get("priority")), untold=id_ in untold, paused=bool(task.get("paused")), stopping=bool(child and child.stopped_by),
                        started=store.unix(task.get("started")), ended=store.unix(task.get("ended")))
             if child is None: row["said"] = _first_line(task.get("result"))
             else:

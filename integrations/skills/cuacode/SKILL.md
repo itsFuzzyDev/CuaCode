@@ -140,7 +140,8 @@ round.
 The child tool starts full agents. Each has its own chat and its own `main.py --child <parent>` process,
 which `handler/children.py` drives over the same pipe a frontend uses. The user knows them as subagents: the
 box around the message shows how many there are, and `/subagents` or a click on it opens the list. From there
-the user can open one, write to it, answer it, stop it, or start one of their own. They hold still while
+the user can open one, write to it, answer it, stop it, or start one of their own. You are told of those, with the user's next message or
+after your current step, and it starts no turn. They all hold still while
 another chat is open and stop when CuaCode closes, but their chats stay and a message continues one. Only
 Clovi can show them, so the tool is not there in other frontends.
 

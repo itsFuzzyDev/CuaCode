@@ -58,6 +58,8 @@ pub struct Kid {
     pub state: State,
     /// The person started it, and not the agent.
     pub priority: bool,
+    /// The agent hears of it with the next message.
+    pub untold: bool,
     pub paused: bool,
     pub stopping: bool,
     /// How long it had worked when the list was sent.
@@ -239,6 +241,23 @@ impl Kids {
 
     pub fn need(&self) -> usize {
         self.list.iter().filter(|kid| kid.group() == Group::Needs).count()
+    }
+
+    /// What the agent will hear with the next message, in full and in short. It is silent: nobody
+    /// asked the agent for it, so it starts nothing.
+    pub fn untold(&self) -> Option<[String; 2]> {
+        let told: Vec<&Kid> = self.list.iter().filter(|kid| kid.untold).collect();
+        let what = match told[..] {
+            [] => return None,
+            [kid] => format!("{} {}", crate::pill::dots(&kid.title, 32), match kid.state {
+                State::Done => "finished",
+                State::Failed => "failed",
+                State::Cancelled => "was stopped",
+                _ => "started",
+            }),
+            _ => format!("news of {} subagents", told.len()),
+        };
+        Some([format!("Your next message also tells the agent: {what}"), format!("Also tells: {what}")])
     }
 
     /// `1 needs you · 3 working`, and what is finished once nothing else is. With where the

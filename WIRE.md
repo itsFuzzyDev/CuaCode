@@ -363,8 +363,10 @@ after it are answered by a `children` event for the chat that is open:
   first line of its result.
 - `ask` is there while one waits for an answer: the `id` of the request, its `kind`
   (`permission`, `question` or `app`), and `parent`, which is whether the agent is to answer it.
-- `priority` is on one that the person started. The agent cannot write to it, stop it or answer it,
-  and does not hear its result.
+- `priority` is on one that the person started. The agent cannot write to it, stop it or answer it.
+- `untold` is on one that the agent will hear of with the person's next message, and not before: that they
+  started it, or how something ended that they asked for. It starts no turn. An agent that is working
+  hears it after its current step.
 
 `child.watch` puts one on the screen. It is answered by `child` events, each with the `child_id`:
 first `{"opened":true}`, then its chat so far, one `event` at a time, and `{"ready":true}`, or only an `error` when it could not be read. After that
