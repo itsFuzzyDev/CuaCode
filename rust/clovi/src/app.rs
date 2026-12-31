@@ -113,6 +113,8 @@ pub enum Hit {
     List,
     /// What closes the panel that is open.
     Close,
+    /// What adds to a page of figures, or takes that away again.
+    More,
     /// The words beside the name, about an update.
     Update,
     Answer(usize),
@@ -346,6 +348,9 @@ pub struct App {
     back_to: Option<Place>,
     /// When the open page of figures was asked for, and whether it has aged since.
     fresh: Fresh,
+    /// The last answer for that page, and whether the rest of it is shown.
+    report: Option<Value>,
+    more: bool,
     /// Lines for the panel that is waiting for them.
     panel_rx: Option<Receiver<Vec<String>>>,
     /// Which model does each side job, as the worker last said.
@@ -413,6 +418,8 @@ impl App {
             prompt: None,
             pending: None,
             fresh: Fresh::default(),
+            report: None,
+            more: false,
             since_key: now,
             answered: None,
             asked: now,
@@ -905,9 +912,9 @@ impl App {
         }
         if matches!(ev.env.kind.as_str(), "context" | "usage") {
             // For the page that asked, if it is still open.
-            let room = self.panel_room();
-            if let Some(open) = self.opened.as_mut().filter(|o| o.title == figures_title(&ev.env.kind)) {
-                open.lines = page(&ev.env.data, room).unwrap_or_else(|| vec![Line::raw("The CuaCode on that computer is too old to show this. Update it there.")]);
+            if self.figures_open() == Some(ev.env.kind.as_str()) {
+                self.report = Some(ev.env.data.clone());
+                self.show_figures();
             }
             return;
         }
@@ -2502,6 +2509,9 @@ impl App {
 
     fn panel_key(&mut self, k: KeyEvent) {
         let page = self.area.height.saturating_sub(4).max(1);
+        if k.code == KeyCode::Char('d') && self.more_hint().is_some() {
+            return self.turn_figures();
+        }
         let Some(open) = &mut self.opened else { return };
         open.scroll = match k.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
@@ -3021,6 +3031,7 @@ impl App {
             }
             Hit::List => {}
             Hit::Close => self.opened = None,
+            Hit::More => self.turn_figures(),
             Hit::Update => match self.update {
                 Some(Step::Failed) => self.doctor(),
                 _ => self.ask_update(),
@@ -3320,7 +3331,33 @@ impl App {
     /// Open the page of `/context` or `/usage`, which the worker answers during a reply too.
     fn figures(&mut self, name: &str) {
         self.opened = Some(Opened { title: figures_title(name).into(), lines: vec![Line::styled("Looking...", Style::new().fg(theme::gray()))], scroll: 0 });
+        (self.report, self.more) = (None, false);
         self.ask_figures();
+    }
+
+    /// Lay out the last answer, and the rest of it under that when it was asked for. Each has
+    /// columns of its own, so nothing above moves when the rest comes.
+    fn show_figures(&mut self) {
+        let room = self.panel_room();
+        let (Some(open), Some(report)) = (&mut self.opened, &self.report) else { return };
+        open.lines = page(report, "page", room).unwrap_or_else(|| vec![Line::raw("The CuaCode on that computer is too old to show this. Update it there.")]);
+        if let Some(rest) = page(report, "more", room).filter(|_| self.more) {
+            open.lines.push(Line::default());
+            open.lines.extend(rest);
+        }
+    }
+
+    fn turn_figures(&mut self) {
+        self.more = !self.more;
+        self.show_figures();
+    }
+
+    /// What `d` does on the open page. None where there is nothing more to show, which is
+    /// any other panel and a worker from before there was more.
+    pub fn more_hint(&self) -> Option<&'static str> {
+        self.figures_open()?;
+        self.report.as_ref()?.get("more")?.as_array().filter(|rows| !rows.is_empty())?;
+        Some(if self.more { "d for less" } else { "d for more" })
     }
 
     /// The page of figures that is open, by the name of its command.

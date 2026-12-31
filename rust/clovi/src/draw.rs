@@ -201,8 +201,9 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         }
     }
     let page = app.copying(None);
+    let more = app.more_hint();
     if let Some(open) = &mut app.opened {
-        opened(buf, Rect { x: across.x, width: across.width, ..chat }, open, page, &mut app.hits);
+        opened(buf, Rect { x: across.x, width: across.width, ..chat }, open, page, more, &mut app.hits);
     } else if !fit.narrow {
         rail_marks(buf, chat, across.right(), app);
     }
@@ -1081,7 +1082,7 @@ fn head(text: &str, width: usize, rows: usize, colour: Color) -> Vec<Line<'stati
 // ---- panels
 
 /// A page over the chat, laid out the way a picker is.
-fn opened(buf: &mut Buffer, at: Rect, open: &mut Opened, copy: icons::Copy, hits: &mut Vec<(Rect, Hit)>) {
+fn opened(buf: &mut Buffer, at: Rect, open: &mut Opened, copy: icons::Copy, more: Option<&str>, hits: &mut Vec<(Rect, Hit)>) {
     if at.height < 4 {
         return;
     }
@@ -1108,6 +1109,16 @@ fn opened(buf: &mut Buffer, at: Rect, open: &mut Opened, copy: icons::Copy, hits
     }
     if open.scroll < last {
         put(buf, x, at.bottom() - 1, &format!("{} more lines, scroll down", last - open.scroll), theme::gray());
+    }
+    if let Some(more) = more {
+        // Right under a short page, and across from what is below a long one.
+        let wide = columns(more) as u16;
+        let on = match last {
+            0 => Rect { x, y: (at.y + 3 + lines.len() as u16).min(at.bottom() - 1), width: wide, height: 1 },
+            _ => Rect { x: at.right() - PAD - wide, y: at.bottom() - 1, width: wide, height: 1 },
+        };
+        put(buf, on.x, on.y, more, theme::gray());
+        hits.push((on, Hit::More));
     }
 }
 
@@ -2354,6 +2365,34 @@ while read -r line; do echo "$line" >> told; case "$line" in *'"mic":"b"'*) echo
         let x = rows[y as usize].find("esc to close").unwrap() as u16;
         click(&mut app, x + 2, y);
         assert!(app.opened.is_none());
+    }
+
+    #[test]
+    fn d_or_a_press_adds_the_rest_under_a_page_of_figures() {
+        let mut app = working();
+        let answer = json!({ "page": [{ "say": "Filling up", "tone": "strong" }], "more": [{ "head": "Biggest in this chat", "value": "" }] });
+        let shows = |app: &mut App, words: &str| seen(app, 100, 40).iter().position(|r| r.contains(words));
+        app.opened = Some(Opened { title: "Context".into(), lines: Vec::new(), scroll: 0 });
+        assert!(shows(&mut app, "d for more").is_none(), "nothing has been answered yet");
+        feed(&mut app, "context", answer.clone());
+        let top = shows(&mut app, "Filling up");
+        assert!(top.is_some() && shows(&mut app, "d for more") > top && shows(&mut app, "Biggest").is_none());
+        app.key(KeyCode::Char('d').into());
+        assert!(shows(&mut app, "Filling up") == top && shows(&mut app, "Biggest") > top);
+        // The page is asked for again while it is open, and the rest stays.
+        feed(&mut app, "context", answer);
+        assert!(shows(&mut app, "Biggest").is_some());
+        let y = shows(&mut app, "d for less").unwrap();
+        let x = seen(&mut app, 100, 40)[y].find("d for less").unwrap();
+        click(&mut app, x as u16 + 1, y as u16);
+        assert!(shows(&mut app, "Biggest").is_none() && shows(&mut app, "Filling up") == top);
+        // A worker from before there was more has none to offer, and neither does an empty one.
+        for old in [json!({ "page": [{ "say": "Filling up" }] }), json!({ "page": [{ "say": "Filling up" }], "more": [] })] {
+            feed(&mut app, "context", old);
+            assert!(shows(&mut app, "d for more").is_none());
+            app.key(KeyCode::Char('d').into());
+            assert!(shows(&mut app, "Filling up") == top);
+        }
     }
 
     /// The settings, with what the worker says about the apps it can use.

@@ -42,6 +42,12 @@ pub struct Palette {
     pub verb: Color,
     /// A thing worth finding that is neither good nor bad news.
     pub accent: Color,
+    /// The kinds of work, for what is counted by kind.
+    pub read: Color,
+    pub run: Color,
+    pub think: Color,
+    pub edit: Color,
+    pub look: Color,
 }
 
 static OTHER: OnceLock<Palette> = OnceLock::new();
@@ -142,6 +148,23 @@ pub fn call() -> Color {
 /// News that is neither good nor bad, and a bar of what is counted: the same blue.
 pub fn accent() -> Color {
     or(|p| p.accent, Color::Rgb(0x76, 0x99, 0xfe))
+}
+/// The kinds of work, for what is counted by kind. These are ours, and a frontend that has
+/// colours for them sets its own.
+pub fn read() -> Color {
+    or(|p| p.read, Color::Rgb(0x6f, 0xcf, 0xcb))
+}
+pub fn run() -> Color {
+    or(|p| p.run, Color::Rgb(0xf0, 0xa0, 0x6c))
+}
+pub fn think() -> Color {
+    or(|p| p.think, Color::Rgb(0xb9, 0xa3, 0xf7))
+}
+pub fn edit() -> Color {
+    or(|p| p.edit, Color::Rgb(0x7f, 0xd8, 0x8f))
+}
+pub fn look() -> Color {
+    or(|p| p.look, Color::Rgb(0xf2, 0x9a, 0xc9))
 }
 /// A call in flight: the same accent. opencode2 spends one hue on "live" and it is
 /// the blue, so the band over a thought is the text tone and the band over a call

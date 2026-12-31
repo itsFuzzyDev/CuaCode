@@ -473,8 +473,7 @@ def _context_report(w, env):
         rep = context.report(w.sess, w.settings, w.ctx, messages=list(w.messages), last=dict(w.last_turn))
         limit = compact.trigger(w.settings, again=bool(w.sess.meta.get("compactions")))
         about = cachelife.said(cachelife.of(w.sess))
-        rows = context.page(rep, limit) + ([pages.GAP, pages.say(about, "quiet")] if about else [])
-        return {**rep, "compact_at": limit, "page": rows}
+        return {**rep, "compact_at": limit, "page": context.page(rep, limit, about), "more": context.more(rep)}
     _aside(w, env, "context", "what is using the context", build)
 
 
@@ -488,7 +487,7 @@ def _usage_report(w, env):
         rep = usage.rollup(days)
         # This conversation's own, including the rounds not yet committed.
         rep["session"] = {"id": w.sess.id, **w.sess.spent()}
-        rows = usage.page(rep)
+        rows, rep["more"] = usage.page(rep), usage.more(rep)
         # At once with what is on disk, and again when the provider has answered.
         active = w.settings.get("provider") or ""
         if (now := account.standing(active)) is not None: w.ipc.reply(env, "usage", {**rep, "page": now + rows})

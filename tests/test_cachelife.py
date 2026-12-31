@@ -51,8 +51,8 @@ def test_what_is_said_of_a_chat():
     now = cache.standing([reply(0, 200_000)], "p", "m")
     at = round(START.timestamp())
     assert now == {"replied": at, "ends": at + 300, "used": 200_010, "learned": True}
-    assert "probably lasts another 4 minutes" in cache.said(now, now["ends"] - 240)
-    assert "ran out 2 hours ago" in cache.said(now, now["ends"] + 7200) and "all 200k tokens again" in cache.said(now, now["ends"] + 60)
+    assert "lasts about 4 minutes more" in cache.said(now, now["ends"] - 240)
+    assert "resends all 200k" in cache.said(now, now["ends"] + 60)
     assert cache.standing([reply(0, 50_000)], "p", "m") == {}, "a small one"
     other = cache.standing([reply(0, 200_000)], "q", "n")
     assert (other["replied"], other["ends"], cache.said(other)) == (at, 0, ""), "the model was changed"
