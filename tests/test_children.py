@@ -460,7 +460,7 @@ def test_the_person_starts_one_beside_an_empty_chat():
     row = s.rows(lambda r: r and r[0]["priority"])[0]
     s.states("done")
     time.sleep(1)
-    assert not [e for e in s.heard if e["type"] == "token"], "the agent does not hear of it"
+    assert not [e for e in s.heard if e["type"] == "token"], "it starts no turn"
     assert store.read_json(store.path(row["child_id"]) / "meta.json")["started_by"] == "user"
     asked = next(r for r in fake_model.REQUESTS if "checked the prices" in json.dumps(r["messages"]))
     assert "The user started you" in json.dumps(asked["messages"]) and "<parent_message>" not in json.dumps(asked["messages"][1:])
@@ -470,6 +470,58 @@ def test_the_person_starts_one_beside_an_empty_chat():
     s.cmd("session.list")
     listed = s.until(lambda e: e["type"] == "sessions")["data"]["sessions"]
     assert sid in [m["id"] for m in listed] and row["child_id"] not in [m["id"] for m in listed]
+    s.close()
+
+
+def test_the_agent_hears_of_the_persons_own_with_their_next_message():
+    s = Screen(mode="off")
+    s.ask("DO: SAY hello")
+    turns = lambda: sum(e["type"] == "token" and e["data"].get("state") == "done" for e in s.heard)
+    news = lambda title: [n for n in s.notices() if f'title="{title}"' in n]
+    was = turns()
+    s.cmd("child.new", text="DO: SLOW 30 ; SAY install.sh fails\\nand more of it")
+    row = s.rows(lambda r: r and r[0]["priority"] and r[0]["untold"] and r[0]["state"] == "running")[0]
+    s.ask("DO: SAY one")
+    first = news(row["title"])
+    assert len(first) == 1 and 'state="running"' in first[0] and 'started_by="user"' in first[0] and "Its task: DO: SLOW 30" in first[0], first
+    s.rows(lambda r: r and not r[0]["untold"] and r[0]["state"] == "running")
+    s.ask("DO: SAY two")
+    assert len(news(row["title"])) == 1, "it hears that once"
+    # The end waits for the next message too.
+    s.rows(lambda r: r and r[0]["untold"] and r[0]["state"] == "done")
+    time.sleep(1)
+    assert turns() == was + 2 and len(news(row["title"])) == 1, "it starts no turn"
+    at, task = len(s.heard), tasks(s.id)[0]["task_id"]
+    s.ask(f'DO: CHILD {json.dumps({"action": "status", "task_id": task})} ; SAY three')
+    last = news(row["title"])[-1]
+    assert 'state="done"' in last and "install.sh fails\n" in last and "and more of it" not in last, last
+    read = next(e["data"]["result"]["result"] for e in s.heard[at:] if e["data"].get("state") == "tool_output")
+    assert "and more of it" in json.dumps(fake_model.REQUESTS[-1]["messages"]), read
+    s.rows(lambda r: r and not r[0]["untold"], since=at)
+    s.ask("DO: SAY four")
+    assert len(news(row["title"])) == 2, news(row["title"])
+    # Over before the agent heard of it, it is one line. So is more work for it.
+    at = len(s.heard)
+    s.cmd("child.new", text="DO: SAY quick")
+    quick = s.rows(lambda r: len(r) == 2 and r[1]["state"] == "done", since=at)[1]
+    s.cmd("child.input", child_id=quick["child_id"], text="DO: SAY and again")
+    s.rows(lambda r: len(r) == 2 and r[1]["state"] == "done" and r[1]["said"].strip() == "and again", since=at)
+    s.ask("DO: SAY five")
+    got = news(quick["title"])
+    assert len(got) == 1 and got[0].count("<child_update") == 1 and 'state="done"' in got[0] and "and again" in got[0], got
+    s.ask("DO: SAY six")
+    assert len(news(quick["title"])) == 1 and turns() == was + 6
+    s.close()
+
+
+def test_an_agent_that_works_hears_of_it_after_its_step():
+    s = Screen(mode="off")
+    id_ = s.cmd("chat", text="DO: SLOW 25 ; SAY the end")
+    s.until(lambda e: e["id"] == id_ and e["data"].get("state") == "content")
+    s.cmd("child.new", text="DO: SLOW 30 ; SAY mine")
+    s.until(lambda e: e["data"].get("state") == "notice" and 'started_by="user"' in e["data"]["token"])
+    s.until(lambda e: e["id"] == id_ and e["data"].get("state") == "done")
+    assert s.rows(lambda r: r and not r[0]["untold"])
     s.close()
 
 

@@ -145,6 +145,9 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
   ctrl+x stops a subagent, and only that one. An esc that comes too soon after going back is dropped.
 - **A subagent is only ever asked about in its own chat.** The box at the message, the board and a notification
   say that it waits. Opened, it asks at once.
+- **What the agent hears of a subagent the person started is silent.** It goes along with their next
+  message and starts no turn. The row over the message says so until then (`Kids::untold`), and the
+  worker decides what is still to be said (`untold` in `WIRE.md`).
 - **What subagents came back with is a line for each** in the chat, which opens on all it said
   (`chat::updates`). What another agent wrote as a message has the robot before it.
 - **A goal is a pill over the chat** (`draw::goal_pill`) for as long as it is set. It starts in the empty

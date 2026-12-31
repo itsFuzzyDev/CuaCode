@@ -797,6 +797,7 @@ impl Chat {
                         "done" => ("✓", "finished", theme::green()),
                         "failed" => ("✗", "failed", theme::red()),
                         "cancelled" => ("■", "was stopped", theme::gray()),
+                        "running" => ("+", "started", theme::worker()),
                         _ => ("?", "has a question", theme::work(Kind::Ask)),
                     };
                     let mut runs = vec![(title.to_string(), fg(theme::text())), (format!(" {did}"), fg(colour))];
