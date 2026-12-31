@@ -1,7 +1,6 @@
 //! What the keyboard and the clipboard hand over, read for what was meant.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use cuacode::attach;
 
 /// Whether this key is AltGr's character rather than a ctrl or alt binding.
 ///
@@ -68,29 +67,6 @@ pub fn shell_words(text: &str) -> Vec<String> {
         paths.push(current);
     }
     paths
-}
-
-/// The picture paths in a pasted block, if every token in it is one.
-///
-/// All or nothing on purpose: a paste that is mostly prose with a filename in it
-/// is prose.
-pub fn paths_as_images(text: &str) -> Option<Vec<attach::Image>> {
-    let paths = shell_words(text);
-    if paths.is_empty() || !paths.iter().all(|p| attach::looks_like_image(p)) {
-        return None;
-    }
-    let mut out = Vec::new();
-    for path in paths {
-        let path = expand_tilde(&path);
-        match attach::read_file(&path) {
-            Ok(image) => out.push(image),
-            // Every path named a picture and one of them could not be read: the
-            // paste is that file's failure rather than the user's, so nothing is
-            // attached and the text stands as it was typed.
-            Err(_) => return None,
-        }
-    }
-    Some(out)
 }
 
 /// `~/shot.png`, which is how a path is usually written and never how the disk

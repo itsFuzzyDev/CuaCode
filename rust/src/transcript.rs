@@ -1126,7 +1126,7 @@ fn first_line(s: &str) -> String {
 ///
 /// Lives here rather than in a frontend because both of them name a thought, and two
 /// copies of a cutting rule is how a terminal and a window end up disagreeing about the
-/// same run (this was `quik`'s own `view::thought_name`; the GUI wanted the same thing).
+/// same run.
 pub fn thought_name(text: &str) -> String {
     /// Where a name stops being a name and becomes a sentence again.
     const MAX: usize = 54;

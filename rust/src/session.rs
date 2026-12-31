@@ -329,13 +329,6 @@ impl Snapshot {
         }
     }
 
-    /// The goal on one line, for the row that says what this chat runs on.
-    pub fn goal_words(&self) -> Option<String> {
-        let words = self.goal.words();
-        let said = if self.goal.paused > 0 { "Goal, paused" } else { "Goal" };
-        (!words.is_empty()).then(|| format!("{said}: {words}"))
-    }
-
     /// `Compacting the chat, 3 of 14`, while one is going on.
     pub fn compacting_words(&self) -> Option<String> {
         (self.compacting == "start").then(|| match (self.compact_step, self.compact_steps) {

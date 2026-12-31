@@ -54,6 +54,8 @@ Close CuaCode first, because Windows cannot replace a program that is open:
 cuacode doctor --upgrade
 ```
 
+If you used `quik` or `fastrs` before, the first upgrade may stop with an error about `cuacode-quik`. Run `cuacode` once more. It builds Clovi, removes the old screens and starts.
+
 ## Keys that differ
 
 - `Ctrl+J` makes a new line. Many Windows terminals send Shift+Enter as plain Enter.
@@ -69,8 +71,6 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 cd rust
 cargo build --release -p cuacode-clovi --bin clovi
-cargo build --release -p cuacode-quik --bin quik
-cargo build --release -p cuacode-fastrs --bin fastrs
 cargo build --release -p cuacode-rs --bin cuacode-doctor
 cd ..
 $env:PATH = "$PWD\bin;$env:PATH"

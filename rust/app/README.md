@@ -10,7 +10,7 @@ rust/app/app.sh --open            # build a real .app and open it
 ```
 
 It is bin `cuacode` (crate `cuacode-app`), and it is the app this tree is being
-built towards. `fastrs` draws one conversation in a terminal; this one is the
+built towards. `clovi` draws one conversation in a terminal; this one is the
 shell an orchestrator needs before any of that: where your work is, what you
 were last doing, and one row that decides how the next run is made.
 

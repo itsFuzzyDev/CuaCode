@@ -97,5 +97,5 @@ print(dispatch(reg, '<name>', {...}))"
 ```
 
 Then check the frontend renders it: `rust/src/transcript.rs` folds a record into
-a row, and `rust/fastrs/src/view.rs` decides how that row reads. A tool the fold
+a row, and `rust/clovi/src/chat.rs` decides how that row reads. A tool the fold
 has no case for is shown as `key=value`.

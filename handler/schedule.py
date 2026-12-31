@@ -1888,7 +1888,7 @@ def cmd_sessions(args) -> int:
         job = str(m.get("scheduled") or "-")
         title = one_line(str(m.get("title") or ""), 64)
         print(f"{when:<17} {job:<14} {str(m.get('id') or ''):<23} {title}")
-    print(f"\n{len(rows)} chat{'' if len(rows) == 1 else 's'}. Open one with: cuacode quik --resume <id>")
+    print(f"\n{len(rows)} chat{'' if len(rows) == 1 else 's'}. Open one with: cuacode clovi --resume <id>")
     return 0
 
 

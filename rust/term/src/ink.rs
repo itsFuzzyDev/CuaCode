@@ -1,7 +1,7 @@
-//! The palette the terminal frontends draw a model's words in. quik's unless a frontend
-//! sets another.
+//! The palette the terminal frontends draw a model's words in. This one unless a frontend
+//! sets another, as Clovi does.
 //!
-//! quik's is on graphite: opencode2's, the blue theme opencode advertises --
+//! It is on graphite: opencode2's, the blue theme opencode advertises --
 //! their hues, their aliases, and the one accent on anything you can act on.
 //!
 //! Every value is quoted from `packages/tui/src/theme/assets/v2/opencode2.json` in
@@ -16,7 +16,7 @@
 //! a rung that separates on their page does not always separate on this one. The two
 //! that do not are **derived**, and each says what it measures.
 //!
-//! Three levels of ink (rule 6 of `AGENTS.md`): text, one muted, and the accent.
+//! Three levels of ink: text, one muted, and the accent.
 //! Their aliases have exactly that vocabulary -- `neutral.100`, `neutral.300` and the
 //! blue -- so the greys here are their rungs and not a cast of them. Their theme
 //! leaves `markdown` and `syntax` on the base's warm literals, which is why a link, a
@@ -148,10 +148,4 @@ pub fn accent() -> Color {
 /// is this -- one hue, and the motion is what tells the two halves apart.
 pub fn running() -> Color {
     call()
-}
-/// Where a call's name rests while that band passes over it: `dim`. A neutral
-/// grey needs no cooling the way ember's warm one did, and a second tint here
-/// would be a colour the palette does not have.
-pub fn running_dim() -> Color {
-    dim()
 }

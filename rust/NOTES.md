@@ -35,7 +35,7 @@ file.
   its own actions would be carrying a second copy of both. Three things are the
   frontend's own and are the exceptions, all documented where they live: a
   picker (`provider`, `model`, `permissions`, a session) switches rather than
-  writes, and `/help` and `/permissions` typed whole are read in fastrs's send
+  writes, and `/help` and `/permissions` typed whole are read in the screen's own send
   path, because the worker has no command for either and the alternative is
   prose about keys going to the model.
 - **A prompt waits for the keyboard to go still.** `main.rs`'s `raise_ask` is the
@@ -75,7 +75,7 @@ file.
     was a gate on the start of a live session first (wrong: a terminal that
     answers no can still send the encodings) and a status-line warning second
     (wrong the other way: it was true and the key still failed). Both are gone.
-    `fastrs --keys` prints the bytes, which is the only honest source, and asking
+    `clovi --keys` prints the bytes, which is the only honest source, and asking
     it is step one before touching the binding.
   - an unparseable key sequence is dropped, not fatal. crossterm returns `Err`
     for xterm's older `CSI 27;M;K~` form, and `event::read()?` used to turn that
@@ -104,7 +104,7 @@ same reason.
 ### Paste
 
 The console input API also has no bracketed paste, so a paste arrives as one key
-event per character, newlines included. `quik` asks the console whether more key
+event per character, newlines included. Clovi asks the console whether more key
 presses are queued behind the key it just read: an Enter with the rest of a
 block waiting behind it is a line in the message, while an Enter with an empty
 queue sends it. That keeps a multi-line paste in one message without guessing

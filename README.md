@@ -70,7 +70,7 @@ In a chat, three characters open a menu:
 | `$` | load a skill |
 | `@` | name a file |
 
-Clovi is the screen the work goes into. Three older ones still ship: `cuacode quik` and `cuacode fastrs` in the terminal, and `cuacode cuacode` in a window.
+Clovi is the screen in the terminal. `cuacode quik` and `cuacode fastrs`, which it replaced, start it too. There is also a window, `cuacode cuacode`, which is parked.
 
 ### What it asks before it does
 

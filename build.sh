@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build every frontend into rust/target/release/.
 #   ./build.sh                build all
-#   ./build.sh fastrs         build one frontend
+#   ./build.sh clovi          build one frontend
 #   ./build.sh --keep-going   build all, report failures at the end instead of
 #                             stopping at the first
 set -euo pipefail
@@ -82,6 +82,12 @@ for name in "${targets[@]}"; do
     echo "error: no such frontend: $name" >&2
     exit 1
 done
+
+# What an older checkout built and nothing builds now. One left behind would still start,
+# and would talk to a worker that has moved on.
+if [ -x "rust/target/release/clovi$exe" ]; then
+    rm -f "rust/target/release/quik$exe" "rust/target/release/fastrs$exe"
+fi
 
 if [ ${#failed[@]} -gt 0 ]; then
     echo "did not build: ${failed[*]}" >&2

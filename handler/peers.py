@@ -353,8 +353,7 @@ def head(rec: dict) -> str:
     """The line a frontend draws for it. Everything after the first newline is
     hidden behind it, so the head has to say who and what in one line.
 
-    The mark that leads it is the frontend's own (fastrs draws the row with a
-    four-pointed star), so this is text only: a glyph here would be a second
+    The mark that leads it is the frontend's own, so this is text only: a glyph here would be a second
     character for the same meaning.
     """
     return f"Message from {rec.get('from_name', '?')}"

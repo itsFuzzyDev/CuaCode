@@ -1,7 +1,6 @@
 //! What a key means on this screen, and `~/.cuacode/clovi-keys.json`, which changes it.
 //!
-//! Its own file, not quik's `keys.json`: the two screens do different things, and each
-//! would complain about the names only the other has. The keys of a panel or a menu are
+//! `keys.json` was the file of quik, which is gone, and its names are others. The keys of a panel or a menu are
 //! not here, so no file can take away the key that refuses a command.
 
 use std::path::Path;

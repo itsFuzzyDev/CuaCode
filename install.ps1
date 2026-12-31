@@ -133,8 +133,8 @@ if ($LASTEXITCODE -ne 0) {
 # The [[bin]] targets of the crates under rust\, read from the manifests rather
 # than listed here, so adding a frontend stays a single file (see build.sh).
 function Get-Frontends {
-    # The GPUI app is not on the Windows path: doctor --upgrade builds the three
-    # below and setup/windows.md documents the same three. One token to remove if it ships.
+    # The GPUI app is not on the Windows path: doctor --upgrade does not build it
+    # either. One token to remove if it ships.
     $skip = @('cuacode-app')
 
     # rust\Cargo.toml plus one level down, the same two globs build.sh reads. Read
@@ -205,8 +205,8 @@ function Test-FileReplaceable([string]$Path) {
 
 function Build-Frontends([string]$VsDevCmd) {
     # One -p/--bin per cargo call: several bins in one call is the bug
-    # `doctor --upgrade` hit. Keep going, like build.sh --keep-going: a GUI that
-    # will not link is not a reason to leave somebody with no terminal.
+    # `doctor --upgrade` hit. Keep going, like build.sh --keep-going, so that one
+    # that will not link does not cost somebody the other.
     #
     # From rust\, because that is where the workspace manifest is: cargo reads
     # the workspace from the directory it stands in, and the repo root has no
@@ -251,6 +251,16 @@ if ($build) {
     else {
         Say "building frontends with $vsDevCmd"
         $failed = @(Build-Frontends -VsDevCmd $vsDevCmd)
+        # The screens that Clovi replaced. While one of them is there, run.cmd takes
+        # this checkout for one that has not moved to Clovi yet and runs this again.
+        if ($failed -notcontains 'clovi') {
+            foreach ($old in 'quik.exe', 'fastrs.exe') {
+                $exe = Join-Path $PSScriptRoot "rust\target\release\$old"
+                if (-not (Test-Path -LiteralPath $exe)) { continue }
+                try { Remove-Item -LiteralPath $exe -Force -ErrorAction Stop }
+                catch { Warn "$old is still open -- close it, and the next cuacode removes it" }
+            }
+        }
         if ($failed.Count -gt 0) {
             # A warning and a non-zero exit, not a warning and success: the
             # python side is installed either way, but a run that built nothing

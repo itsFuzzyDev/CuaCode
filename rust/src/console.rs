@@ -311,7 +311,7 @@ mod quiet {
 mod tests {
     use super::*;
 
-    /// The mode a Windows Terminal console is in while quik is drawing: the one
+    /// The mode a Windows Terminal console is in while a screen is drawing: the one
     /// measured on this machine, and the one the drift was seen against.
     const DRAWING: u32 = WINDOW_INPUT | MOUSE_INPUT | EXTENDED_FLAGS;
 
