@@ -64,6 +64,14 @@ def safe(args: dict, ctx) -> bool:
         return bool(args.get("to")) and paths.is_scratch(resolve({"path": args["to"]}, ctx), ctx)
     return True
 
+def rule(args: dict, ctx) -> tuple:
+    """What auto mode does with this call without a model. Changes inside the chat's own folder just
+    run: a deleted file goes to the Trash, and `undo` takes back the rest."""
+    try: ends = [resolve(args, ctx)] + ([resolve({"path": args["to"]}, ctx)] if args.get("to") else [])
+    except (ValueError, OSError): return None, ""
+    if secret := next((p for p in ends if paths.is_sensitive(p)), None): return False, f"{secret} can hold passwords or keys"
+    return (True if all(paths.is_own(p, ctx) for p in ends) else None), ""
+
 def preview(args: dict, ctx) -> dict | None:
     """What run() would do, for the permission prompt to show before it happens.
 

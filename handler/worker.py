@@ -415,7 +415,30 @@ class Worker:
 
     def auto_decide(self, tool, name: str, args: dict, preview: dict, tail: str, ctx) -> tuple:
         """The auto gate: a configured small model decides. Returns (allow, reason)."""
-        return decider.decide(ctx, tool, name, args, preview, tail)
+        _, only, cwd = self.weigh(tool, args, ctx)
+        if only: return False, only
+        # Most calls are plainly fine or plainly the user's to decide, and need no model.
+        try: runs, why = tool.rule(args, ctx) if tool is not None and tool.rule else (None, "")
+        except Exception as e:
+            faults.note(f"the rules for {name}", e, "the model looks at the call instead")
+            runs, why = None, ""
+        if runs is not None: return runs, why and f"Auto mode always asks about this: {why}."
+        return decider.decide(ctx, tool, name, args, preview, tail, cwd=cwd)
+
+    @staticmethod
+    def weigh(tool, args: dict, ctx) -> tuple:
+        """(whether this call cannot be undone, why only the user may approve it or "", where it runs)."""
+        if tool is None: return False, "", ""
+        try:
+            cwd = tool.runs_in(args, ctx) if tool.runs_in else ""
+            if not tool.irreversible or not tool.irreversible(args): return False, "", cwd
+            only = tool.person_only(args, ctx) if tool.person_only else ""
+        except Exception as e:
+            # A tool that cannot answer the question is asked about. The other
+            # direction is a gate that fails open exactly when the tool is confused
+            # about what it is about to do.
+            return True, f"You are asked about this one because it could not be checked: {e}", ""
+        return True, f"CuaCode always asks about this: {only}." if only else "", cwd
 
     def bypass_decide(self, tool, name: str, args: dict, preview: dict, tail: str, ctx) -> tuple:
         """The bypass gate. Ordinary calls run. One that cannot be undone goes to the model, and to the
@@ -427,17 +450,9 @@ class Worker:
         written to catch exactly that. The tool also says
         which calls only the user may approve (`Tool.person_only`).
         """
-        if tool is None: return True, ""
-        try:
-            if not tool.irreversible or not tool.irreversible(args): return True, ""
-            only = tool.person_only(args, ctx) if tool.person_only else ""
-            cwd = tool.runs_in(args, ctx) if tool.runs_in else ""
-        except Exception as e:
-            # A tool that cannot answer the question is asked about. The other
-            # direction is a gate that fails open exactly when the tool is confused
-            # about what it is about to do.
-            return False, f"Bypass mode asks about this one because it could not be checked: {e}"
-        if only: return False, f"Bypass mode always asks about this: {only}."
+        final, only, cwd = self.weigh(tool, args, ctx)
+        if not final: return True, ""
+        if only: return False, only
         return decider.decide(ctx, tool, name, args, preview, tail, system=decider.DELETES, cwd=cwd)
 
     def screen(self, tool, name: str, args: dict, preview: dict, tail: str, ctx) -> tuple:

@@ -48,6 +48,13 @@ DIGEST = AgentSpec(
                       "description": "Links on this page that look more likely to answer the goal than this page did."}},
      "required": ["answer", "found"]})
 
+def rule(args: dict, ctx) -> tuple:
+    """Auto mode needs no model to read a page. One whose address carries data is looked at, because
+    that data goes to whoever has the site."""
+    u = urlparse(str(args.get("url") or ""))
+    return (True if u.scheme in ("http", "https") and not (u.query or u.username or u.password) and len(u.path) <= 200 else None), ""
+
+
 def _private(host: str) -> bool:
     """Whether a hostname lands anywhere on this machine or its network.
 

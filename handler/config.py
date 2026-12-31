@@ -247,7 +247,7 @@ def set_compact(value, key: str = "compact") -> dict:
 
 def permission_mode(cfg: dict = None) -> str:
     """Which of ask | auto | bypass | off governs tool permission prompts. ask (the default) puts each
-    call to the user; auto hands them to a small model; bypass runs all but the
+    call to the user; auto settles the plain ones by rule and hands the rest to a small model; bypass runs all but the
     irreversible calls, which go to the same model and then to the user if it says no; off never asks.
     Unknown values land on ask.
     """

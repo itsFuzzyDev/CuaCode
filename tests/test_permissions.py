@@ -20,7 +20,8 @@ from tools import loader
 from tools._safety import shell as safety
 
 config._ask_caps = lambda *a, **k: None
-SHELL = loader.registry()["shell"] 
+REG = loader.registry()
+SHELL = REG["shell"] 
 
 
 class Pipe:
@@ -87,10 +88,47 @@ def test_the_worst_ones_never_reach_the_model():
     for command in ("rm -rf ~", "rm -rf /", "rm -rf ~/Documents 2>/dev/null", "rm -rf ~/.ssh", "sudo dd if=/dev/zero of=/dev/disk2"):
         w, seen = start("bypass", YES)
         assert not may(w, command) and not seen and "always asks" in w.ipc.asked[0]["note"], command
+        w, seen = start("auto", YES)
+        assert not may(w, command) and not seen and "always asks" in w.ipc.asked[0]["note"], command
     # Where it runs counts, and that is not always where the chat is.
     w, seen = start("bypass", YES)
     assert not may(w, "rm -rf *", cwd="~") and not seen
     assert may(w, "rm -rf *", cwd="/tmp/some/where") and "Working directory: /tmp/some/where" in seen[0][1]
+
+
+def routed(w, seen, tool, /, **args):
+    """Where auto mode sends a call: it runs, it goes to the person, or to the model."""
+    n = len(seen)
+    allow, why = w.screen(REG[tool], tool, args, None, "", w.ctx)
+    return "model" if len(seen) > n else "runs" if allow else why
+
+
+def test_auto_mode_needs_no_model_for_most_calls():
+    w, seen = start("auto", NO)
+    cwd = w.ctx["cwd"] = tempfile.mkdtemp(prefix="project-", dir=os.path.dirname(os.path.abspath(__file__)))
+    try:
+        go = lambda tool, /, **args: routed(w, seen, tool, **args)
+        for action in ("write", "edit", "delete", "mkdir", "undo"): assert go("file", action=action, path="src/a.py") == "runs", action
+        assert go("file", action="move", path="a", to="b") == "runs" and go("file", action="move", path="a", to="../b") == "model"
+        for path in ("../other.py", "~/notes.md", ".", ".git/hooks/pre-commit"): assert go("file", action="delete", path=path) == "model", path
+        assert "always asks" in go("file", action="write", path=".env") and "always asks" in go("file", action="move", path="a", to="~/.ssh/config")
+        os.symlink(os.path.expanduser("~"), os.path.join(cwd, "home"))
+        assert go("file", action="write", path="home/x.txt") == "model", "a link out of the folder is not in it"
+        assert go("WebSearch", query="x") == "runs" and go("WebFetch", url="https://docs.python.org/3/") == "runs"
+        assert go("WebFetch", url="https://x.com/?q=secret") == "model" and go("WebFetch", url="https://me:pw@x.com/") == "model"
+        assert go("shell", command="cd src && git add -A && git commit -m x") == "runs" and go("shell", command="npm test") == "model"
+        assert "pushes to the remote" in go("shell", command="git push") and go("mcp", action="call", server="a", tool="b") == "model"
+        # In the home folder everything would be in the same folder.
+        w.ctx["cwd"] = os.path.expanduser("~")
+        assert go("file", action="delete", path="Documents/plan.md") == "model"
+    finally:
+        import shutil
+        shutil.rmtree(cwd)
+    # The other modes do not use these rules.
+    w, seen = start("ask", YES)
+    assert routed(w, seen, "file", action="write", path="a.py") is None
+    w, seen = start("bypass", NO)
+    assert may(w, "git push") and not seen and not w.ipc.asked
 
 
 def test_a_tool_that_cannot_say_is_asked_about():

@@ -61,6 +61,10 @@ class Tool:
     # Both are for irreversible calls. person_only says why only the user may approve
     # one, or "". runs_in is the directory it runs in, which the model is told.
     person_only: Callable = None
+    # For auto mode: rule(args, ctx) is (True, "") for a call that just runs, (False, why)
+    # for one that goes to the user, and (None, "") for one the model looks at. A tool
+    # without it leaves every call to the model.
+    rule: Callable = None
     runs_in: Callable = None
 
 def brief_body(*keys: str):
@@ -142,6 +146,7 @@ def load_tools(tools_dir="tools") -> dict[str, Tool]:
             brief=getattr(mod, "brief", None),
             irreversible=getattr(mod, "irreversible", None),
             person_only=getattr(mod, "person_only", None),
+            rule=getattr(mod, "rule", None),
             runs_in=getattr(mod, "runs_in", None),
             module=mod if (hasattr(mod, "describe") or hasattr(mod, "schema")) else None,
             body=body,

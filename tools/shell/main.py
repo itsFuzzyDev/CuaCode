@@ -38,6 +38,11 @@ def person_only(args: dict, ctx) -> str:
     """Why only the user may approve this command, or ""."""
     return safety.person_only(str(args.get("command") or ""), runs_in(args, ctx))
 
+def rule(args: dict, ctx) -> tuple:
+    """What auto mode does with this command without a model."""
+    return safety.rule(str(args.get("command") or ""))
+
+
 def brief(result: dict) -> dict:
     """The row says how much came back, not what it said.
 
