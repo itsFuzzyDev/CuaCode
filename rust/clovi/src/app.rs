@@ -356,7 +356,9 @@ pub struct App {
     agents: Value,
     /// The apps it can use for longer than one chat. None where the worker has no such list.
     apps: Value,
-    /// The id and the name of the one that was taken back, until the worker says it is gone.
+    /// The apps on this Mac that can be allowed or blocked. None until the worker has said.
+    installed: Value,
+    /// The id of the one that was taken back and what is said about it, once the worker says it is gone.
     forgot: Option<(String, String)>,
     /// When a row of that list was last pressed, or the one that opened it.
     pub took: Option<Instant>,
@@ -491,6 +493,7 @@ impl App {
             agents: Value::Null,
             apps: Value::Null,
             forgot: None,
+            installed: Value::Null,
             took: None,
             back: None,
             typing: cuacode::console::Typing::default(),
@@ -702,6 +705,7 @@ impl App {
             Some(Kind::Agents) => menu::agents(&self.agents),
             Some(Kind::Voice) => menu::dictation(self.voice_said(), &self.recent.dictation, self.voice.as_ref()),
             Some(Kind::Apps) => menu::apps(&self.apps),
+            Some(kind @ (Kind::Allow | Kind::Block)) if !self.installed.is_null() => menu::installed(kind, &self.installed, &self.apps),
             Some(Kind::Clock) => self.recent.ways(),
             Some(Kind::Notify) => menu::notify(&self.recent.notify, self.test_in()),
             _ => return,
@@ -854,10 +858,14 @@ impl App {
         if ev.env.kind == "status" && ev.state() == "apps" {
             self.apps = ev.env.data.clone();
             let left = menu::apps(&self.apps);
-            if let Some((_, name)) = self.forgot.take_if(|(id, _)| !left.iter().any(|app| app.value == *id)) {
-                self.flash(format!("{name} has to ask again"));
+            if let Some((_, said)) = self.forgot.take_if(|(id, _)| !left.iter().any(|app| app.value == *id)) {
+                self.flash(said);
             }
             return;
+        }
+        if ev.env.kind == "status" && ev.state() == "installed" {
+            self.installed = ev.env.data.clone();
+            return self.relist();
         }
         if no_apps(&ev) {
             (self.apps, self.forgot) = (Value::Null, None);
@@ -1734,6 +1742,8 @@ impl App {
         self.back = match kind {
             Kind::Helpers => Some(Kind::Setup),
             Kind::Setup | Kind::Computer | Kind::Compaction | Kind::Agents => Some(Kind::Config),
+            Kind::Apps => Some(Kind::Computer),
+            Kind::Allow | Kind::Block => Some(Kind::Apps),
             _ => None,
         };
         self.ask_rows();
@@ -1807,6 +1817,8 @@ impl App {
                 (_, Kind::Agents) => "agents",
                 (_, Kind::Voice) => "dictation",
                 (_, Kind::Apps) => "apps",
+                (_, Kind::Allow) => menu::ALLOW,
+                (_, Kind::Block) => menu::BLOCK,
                 (_, Kind::Clock) => "clock",
                 (_, Kind::Notify) => "notify",
                 _ => "provider",
@@ -1851,6 +1863,12 @@ impl App {
             // The provider being chosen from, or with no name the one in use.
             Kind::Models => ("model.list", if menu.provider.is_empty() { json!({}) } else { json!({ "name": menu.provider }) }),
             Kind::Sessions => ("session.list", json!({})),
+            Kind::Allow | Kind::Block => {
+                if !self.installed.is_null() {
+                    menu.fill(menu::installed(menu.kind, &self.installed, &self.apps), &self.recent);
+                }
+                ("app.installed", json!({}))
+            }
             Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Agents | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
         };
         self.act(action, fields);
@@ -1999,7 +2017,8 @@ impl App {
             self.close_menu();
             return;
         }
-        if kind == Kind::Apps {
+        if matches!(kind, Kind::Apps | Kind::Allow | Kind::Block) {
+            // Held down, enter is one.
             if self.took.replace(Instant::now()).is_some_and(|at| at.elapsed() < TWICE) {
                 return;
             }
@@ -2007,9 +2026,16 @@ impl App {
                 let to = if self.apps["bypass"] == "ask" { "all" } else { "ask" };
                 return self.act("app.bypass", json!({ "apps": to }));
             }
+            if value == menu::ALLOW || value == menu::BLOCK {
+                return self.pick(if value == menu::ALLOW { Kind::Allow } else { Kind::Block });
+            }
+            let (name, blocked) = menu.chosen().map(|item| (item.label.clone(), item.blocked())).unwrap_or_default();
+            if kind != Kind::Apps {
+                self.act(if kind == Kind::Allow { menu::ALLOW } else { menu::BLOCK }, json!({ "id": value, "name": name }));
+                return self.close_menu();
+            }
             // The list stays, and the row goes once the worker has done it.
-            let name = menu.chosen().map(|item| item.label.clone()).unwrap_or_default();
-            self.forgot = Some((value.clone(), name));
+            self.forgot = Some((value.clone(), if blocked { format!("{name} is not blocked any more") } else { format!("{name} has to ask again") }));
             self.act("app.forget", json!({ "id": value }));
             return;
         }
@@ -2125,11 +2151,10 @@ impl App {
                 self.draft.finish_word(from, Fill::Chip(chip));
             }
             Kind::Dirs => self.act("session.cwd", json!({ "path": value })),
-            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Agents | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => {}
+            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Agents | Kind::Voice | Kind::Apps | Kind::Allow | Kind::Block | Kind::Clock | Kind::Notify => {}
             Kind::Computer => {
                 self.took = Some(Instant::now());
                 self.pick(Kind::Apps);
-                self.back = Some(Kind::Computer);
             }
             Kind::Setup => {
                 match value.as_str() {

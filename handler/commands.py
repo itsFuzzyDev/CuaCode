@@ -750,8 +750,25 @@ def _session_rename(w, env):
 def _apps(w, env):
     # Only a Mac has them: elsewhere the agent has the pointer and no windows of its own.
     if platform.system() != "Darwin": raise ValueError("Apps are only allowed one by one on a Mac.")
-    w.ipc.reply(env, "status", {"state": "apps", "apps": apps.listed(), "bypass": apps.bypass(), "looks": looks.read(),
+    w.ipc.reply(env, "status", {"state": "apps", "apps": apps.listed(), "blocked": apps.listed_blocked(), "bypass": apps.bypass(), "looks": looks.read(),
                                 "use": computer.state()})
+
+
+def _app_installed(w, env):
+    if platform.system() != "Darwin": raise ValueError("Apps are only allowed one by one on a Mac.")
+    w.ipc.reply(env, "status", {"state": "installed", "apps": apps.installed()})
+
+
+def _app_allow(w, env):
+    app = env.data.get("id") or ""
+    if not app: raise ValueError("Say which app.")
+    apps.allow(app, env.data.get("name") or app, "Always")
+    _apps(w, env)
+
+
+def _app_block(w, env):
+    apps.block(env.data.get("id") or "", env.data.get("name") or "")
+    _apps(w, env)
 
 
 def _app_forget(w, env):
@@ -882,7 +899,10 @@ TABLE = {
     "app.use": Command(_app_use, "turn computer use on or off; it stays off until macOS allows it", direct=True, fields=("on",)),
     "app.look": Command(_app_look, "the next choice for how the agent looks on the screen: cursor_size, cursor_color or announce", direct=True, fields=("key",)),
     "app.bypass": Command(_app_bypass, "whether bypass mode uses all open apps or asks about each: all or ask", direct=True, fields=("apps",)),
-    "app.forget": Command(_app_forget, "ask about one again", direct=True, fields=("id",)),
+    "app.installed": Command(_app_installed, "the apps on this Mac that can be allowed or blocked", direct=True),
+    "app.allow": Command(_app_allow, "let the agent use one from now on, without asking", direct=True, fields=("id", "name")),
+    "app.block": Command(_app_block, "never let the agent use one, in any mode", direct=True, fields=("id", "name")),
+    "app.forget": Command(_app_forget, "ask about one again, whether it was allowed or blocked", direct=True, fields=("id",)),
     "session.list": Command(_sessions, "every conversation, newest first", direct=True),
     "session.new": Command(_session_new, "start a fresh conversation"),
     "session.load": Command(_session_load, "reopen one, then replay it", fields=("id",)),

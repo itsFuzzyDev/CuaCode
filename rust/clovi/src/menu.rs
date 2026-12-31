@@ -47,8 +47,12 @@ pub enum Kind {
     Agents,
     /// Talking to the chat.
     Voice,
-    /// The apps it can use for longer than one chat.
+    /// The apps it can use for longer than one chat, and the ones it never can.
     Apps,
+    /// The apps on this Mac, to allow one of them for good.
+    Allow,
+    /// The same, to block one.
+    Block,
     /// How the time and the date are written.
     Clock,
     /// When there is a notification, and what is in it.
@@ -85,6 +89,8 @@ impl Kind {
             Kind::Agents => "Subagents",
             Kind::Voice => "Dictation",
             Kind::Apps => "Apps it can use",
+            Kind::Allow => "Choose an app to allow",
+            Kind::Block => "Choose an app to block",
             Kind::Clock => "Date & time",
             Kind::Notify => "Notifications",
         }
@@ -158,6 +164,11 @@ pub enum Slot {
 impl Item {
     pub fn new(label: impl Into<String>, hint: impl Into<String>, value: impl Into<String>) -> Item {
         Item { label: label.into(), hint: hint.into(), value: value.into(), ..Item::default() }
+    }
+
+    /// Whether it is an app that is never used.
+    pub fn blocked(&self) -> bool {
+        self.group == BLOCKED && self.value != BLOCK
     }
 
     fn current(mut self, now: bool) -> Item {
@@ -969,7 +980,7 @@ pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, a
             1 => "1 app allowed".to_string(),
             n => format!("{n} apps allowed"),
         };
-        out.push(Item { group, also: "apps cursor preview accessibility screen recording", ..Item::new(Kind::Computer.title(), said, "computer") });
+        out.push(Item { group, also: "apps cursor preview accessibility screen recording allow block blacklist", ..Item::new(Kind::Computer.title(), said, "computer") });
     }
     if !compaction.is_null() {
         out.push(Item { group, also: "compress summarize limit tokens", ..Item::new(Kind::Compaction.title(), compacts(compaction), "compaction") });
@@ -1045,7 +1056,12 @@ pub fn computer(apps: &Value, preview: Size, point: Option<bool>) -> Vec<Item> {
         };
         out.push(Item::new(Kind::Computer.title(), said, USE));
     }
-    out.push(Item::new(Kind::Apps.title(), if count == 0 { "none".to_string() } else { count.to_string() }, "apps"));
+    let said = if count == 0 { "none".to_string() } else { count.to_string() };
+    let said = match rows(apps, "blocked").count() {
+        0 => said,
+        n => format!("{said}, {n} blocked"),
+    };
+    out.push(Item { also: "allow block blacklist", ..Item::new(Kind::Apps.title(), said, "apps") });
     for (label, key) in [("Cursor size", "cursor_size"), ("Cursor color", COLOR), ("Announce on start", "announce")] {
         let said = text(&apps["looks"], key);
         let said = if (key, said) == ("announce", "off") { "off, only the small pill" } else { said };
@@ -1115,17 +1131,40 @@ pub fn dictation(on: &str, set: &voice::Settings, there: Option<&voice::Voice>) 
 /// The row for what bypass mode does about an app that is not allowed. No app is called this.
 pub const BYPASS: &str = "app.bypass";
 
-/// The apps it can use for longer than one chat, each with how long that still is. Over them is
-/// what bypass mode does, where the worker says it.
+/// The rows that lead to the apps there are, to allow one or to block one.
+pub const ALLOW: &str = "app.allow";
+pub const BLOCK: &str = "app.block";
+/// The heading over the apps that are never used.
+const BLOCKED: &str = "Blocked";
+
+/// The apps it can use for longer than one chat, each with how long that still is, and the ones it
+/// never can. Over them is what bypass mode does. A worker that says nothing of one has no row for it.
 pub fn apps(apps: &Value) -> Vec<Item> {
     let bypass = match text(apps, "bypass") {
         "" => None,
         "ask" => Some("ask about each app"),
         _ => Some("use all apps"),
     };
-    let group = if bypass.is_some() { "Allowed" } else { "" };
-    let allowed = rows(apps, "apps").map(|r| Item { group, ..Item::new(text(r, "name"), text(r, "left"), text(r, "id")) });
-    bypass.map(|said| Item::new("In bypass mode", said, BYPASS)).into_iter().chain(allowed).collect()
+    let blocks = apps["blocked"].is_array();
+    let group = if bypass.is_some() || blocks { "Allowed" } else { "" };
+    let mut out: Vec<Item> = bypass.map(|said| Item::new("In bypass mode", said, BYPASS)).into_iter().collect();
+    out.extend(blocks.then(|| Item { group, also: "add", ..Item::new("Allow an app...", "", ALLOW) }));
+    out.extend(rows(apps, "apps").map(|r| Item { group, ..Item::new(text(r, "name"), text(r, "left"), text(r, "id")) }));
+    let group = BLOCKED;
+    out.extend(blocks.then(|| Item { group, also: "add blacklist", ..Item::new("Block an app...", "", BLOCK) }));
+    out.extend(rows(apps, "blocked").map(|r| Item { group, ..Item::new(text(r, "name"), "never used", text(r, "id")) }));
+    out
+}
+
+/// The apps on this Mac that can be allowed, or blocked: not the ones that are already. A blocked
+/// one is unblocked before it is allowed, and some are asked about in every chat.
+pub fn installed(kind: Kind, installed: &Value, apps: &Value) -> Vec<Item> {
+    let blocked = |id: &str| rows(apps, "blocked").any(|r| text(r, "id").eq_ignore_ascii_case(id));
+    let always = |id: &str| rows(apps, "apps").any(|r| text(r, "id") == id && text(r, "left") == "always");
+    rows(installed, "apps")
+        .filter(|r| !blocked(text(r, "id")) && (kind == Kind::Block || r["longer"] == true && !always(text(r, "id"))))
+        .map(|r| Item::new(text(r, "name"), "", text(r, "id")))
+        .collect()
 }
 
 /// Those four in a few words. Which of them is this chat's alone is said in the list itself.

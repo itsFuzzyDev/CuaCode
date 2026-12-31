@@ -1259,7 +1259,11 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
             rows.y += 3;
             let choose = match menu.kind {
                 Kind::Apps if menu.len() == 0 => String::new(),
+                Kind::Apps if menu.chosen().is_some_and(|i| [crate::menu::ALLOW, crate::menu::BLOCK].contains(&i.value.as_str())) => "enter to choose, ".into(),
+                Kind::Apps if menu.chosen().is_some_and(|i| i.blocked()) => "enter to unblock, ".into(),
                 Kind::Apps if menu.chosen().is_none_or(|i| i.value != crate::menu::BYPASS) => "enter to take it back, ".into(),
+                Kind::Allow => "enter to allow it always, ".into(),
+                Kind::Block => "enter to block it, ".into(),
                 Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Agents => "enter to change, ".into(),
                 _ if menu.sets() => format!("{KEYS}, "),
                 _ => "enter to choose, ".into(),
@@ -2347,6 +2351,67 @@ while read -r line; do echo "$line" >> told; case "$line" in *'"mic":"b"'*) echo
         assert!(has(&mut app, "> In bypass mode", "ask about each app"));
         app.key(KeyCode::Down.into());
         assert!(has(&mut app, "> Firefox", "always") && has(&mut app, "enter to take it back", ""));
+    }
+
+    #[test]
+    fn an_app_is_allowed_or_blocked_from_the_ones_there_are() {
+        let said = |allowed: &[(&str, &str, &str)], blocked: Value| {
+            let mut out = apps(allowed);
+            (out["bypass"], out["blocked"]) = (json!("all"), blocked);
+            out
+        };
+        let firefox = ("org.mozilla.firefox", "Firefox", "always");
+        let mail = json!([{ "id": "com.apple.mail", "name": "Mail" }]);
+        let mut app = with_apps(said(&[firefox], mail.clone()));
+        let has = |app: &mut App, words: &str| seen(app, 100, 40).iter().any(|r| r.contains(words));
+        app.menu.as_mut().unwrap().select("computer");
+        app.key(KeyCode::Enter.into());
+        assert!(has(&mut app, "1, 1 blocked"));
+        app.menu.as_mut().unwrap().select("apps");
+        app.key(KeyCode::Enter.into());
+        assert!(has(&mut app, "Block an app") && has(&mut app, "never used"));
+
+        // Held down, enter opens no list and blocks nothing in it.
+        app.menu.as_mut().unwrap().select(crate::menu::BLOCK);
+        app.key(KeyCode::Enter.into());
+        assert!(has(&mut app, "Apps it can use"));
+        let all = |app: &App| app.menu.as_ref().unwrap().items.iter().map(|i| i.label.clone()).collect::<Vec<_>>();
+        let there = json!({ "state": "installed", "apps": [
+            { "id": "org.mozilla.firefox", "name": "Firefox", "longer": true },
+            { "id": "com.apple.mail", "name": "Mail", "longer": true },
+            { "id": "com.apple.Notes", "name": "Notes", "longer": true },
+            { "id": "com.apple.Passwords", "name": "Passwords", "longer": false },
+        ] });
+        for (row, title, offered) in [(crate::menu::BLOCK, "Choose an app to block", vec!["Firefox", "Notes", "Passwords"]), (crate::menu::ALLOW, "Choose an app to allow", vec!["Notes"])] {
+            app.took = None;
+            app.menu.as_mut().unwrap().select(row);
+            app.key(KeyCode::Enter.into());
+            assert!(has(&mut app, title));
+            feed(&mut app, "status", there.clone());
+            assert_eq!(all(&app), offered);
+            // The same press does not choose one too, and the next one goes back to the list.
+            app.key(KeyCode::Enter.into());
+            assert!(has(&mut app, title));
+            app.took = None;
+            app.key(KeyCode::Enter.into());
+            assert!(has(&mut app, "Apps it can use") && chosen(&app) == row);
+        }
+
+        // A blocked one is unblocked where it is.
+        app.took = None;
+        app.menu.as_mut().unwrap().select("com.apple.mail");
+        assert!(has(&mut app, "enter to unblock"));
+        app.key(KeyCode::Enter.into());
+        feed(&mut app, "status", said(&[firefox], json!([])));
+        app.relist();
+        assert!(has(&mut app, "Mail is not blocked any more") && !has(&mut app, "never used"));
+        app.key(KeyCode::Esc.into());
+        assert!(has(&mut app, "> Apps it can use"));
+        // A worker that knows of no blocking has no rows for it.
+        feed(&mut app, "status", apps(&[firefox]));
+        app.took = None;
+        app.key(KeyCode::Enter.into());
+        assert_eq!(all(&app), ["Firefox"]);
     }
 
     #[test]

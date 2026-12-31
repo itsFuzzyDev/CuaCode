@@ -258,7 +258,9 @@ If an app is already open, the user is asked whether you can use their window, a
 several. They can allow it for that chat, for 6 hours, or longer, up to always. If they say no, you get a new
 window. In bypass mode only password apps and System Settings are asked about, unless "In bypass mode" in that
 list of apps is set to ask. `apps.json` in the state directory has what was allowed for longer, and `/settings`
-in clovi takes it back under "Apps it can use".
+in clovi takes it back under "Apps it can use". The user can also allow an app there before you ask, or block
+one. A blocked app is refused in every mode, it is left out of the picture of the whole screen, and shell
+commands that open or control it do not run. The block does not cover MCP servers or a command that hides the name.
 
 clovi sends a notification when a reply is finished or needs an answer while the user is in another app.
 `/settings`, "Notifications" sets when, what it says, and has a test.

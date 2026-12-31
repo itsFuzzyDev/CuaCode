@@ -97,6 +97,8 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
   computer, where nobody is asked about an app and each command holds the screen for a second.
   Enter held down there, or a double click, takes one back and not the next one too.
   Over them is what bypass mode does about the other apps (`app.bypass`), the worker's to keep too.
+  Under them are the apps that are never used. "Allow an app..." and "Block an app..." open a list of
+  the apps on this Mac (`app.installed`), and choosing one there goes back to the list it was opened from.
 - **Computer use is off until macOS allows it**, and the worker says so (`use` in `app.list`). The
   first row under "Computer use" has that, and enter on it (`app.use`) opens the page in System
   Settings. It is asked for again when the terminal gets the focus back, since that is where they were.
