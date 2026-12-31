@@ -12,16 +12,17 @@ The split that makes this readable is the other half of the change: a handler
 does the wire half (read the envelope, reply to it) and `handler/worker.py` does
 the conversation half. Nothing here owns a turn, and nothing there knows an id.
 """
-import os, platform, re, subprocess, sys, threading, time
+import os, platform, re, subprocess, sys, threading, time, uuid
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
-from handler import account, apps, cachelife, compaction, computer, config, context, looks, models, page as pages, peers, usage
+from handler import account, apps, cachelife, compaction, computer, config, context, looks, models, page as pages, peers, subagents, usage
 from handler.agent import compact, inline, providers
 from handler.agent.background import JOBS
 from tools.loader import registry
-from handler.protocol import spoken
+from handler.protocol import Envelope, spoken
 from handler.session import store
+from handler.session.main import Session
 from handler.worker import Refused, terminal_ctx
 from integrations.memory import naming
 from tools.loader import wire_result
@@ -104,6 +105,12 @@ def _peer_text(text: str) -> str:
     return m.group(1) if m else text
 
 
+def _own_words(text: str) -> str:
+    """A child's first message without what it was told about being one, which the first version
+    of children put in front of it."""
+    return text.partition("</child_agent>")[2].strip() if text.startswith("<child_agent>") else text
+
+
 def _attached(w, image: dict) -> dict:
     """An attachment as a frontend is told of it: its name, and the file with its base64."""
     out, ref = {"name": image.get("name") or "image"}, image.get("b64")
@@ -157,7 +164,7 @@ def replay(w, env):
         elif t == "user" and r.get("said"):
             kept = iter(r.get("images") or [])
             for m in r["said"]:
-                w.ipc.reply(env, "token", {"state": "user", "token": m.get("text") or "", "mid": True, **_aloud(m),
+                w.ipc.reply(env, "token", {"state": "user", "token": m.get("text") or "", "mid": True, **_by(m), **_aloud(m),
                                            "images": [_attached(w, {**next(kept, {}), "name": n}) for n in m.get("images") or []]})
             if r.get("show"): w.ipc.reply(env, "token", {"state": "notice", "token": r["show"]})
         elif t == "user":
@@ -171,7 +178,7 @@ def replay(w, env):
                 w.ipc.reply(env, "token", {"state": "notice", "token": text})
                 continue
             # Where they are, never payloads: shipping the base64 back puts megabytes on the wire.
-            data = {"state": "user", "token": r.get("text", ""), **_aloud(r)}
+            data = {"state": "user", "token": _own_words(text), **_by(r), **_aloud(r)}
             if r.get("images"):
                 data["images"] = [_attached(w, i) for i in r["images"]]
             w.ipc.reply(env, "token", data)
@@ -250,6 +257,11 @@ def _terminal(w, env):
     w.ctx["session"] = w.sess
 
 
+def _by(rec: dict) -> dict:
+    """That a message is from another agent. One without this is the person's."""
+    return {"sender": "agent"} if rec.get("sender") == "agent" else {}
+
+
 def _aloud(rec: dict) -> dict:
     """That a message was spoken, and what went to the model along with the words."""
     if not rec.get("voice"): return {}
@@ -268,13 +280,107 @@ def _chat(w, env):
                                 peer_tag=data.get("peer") or None,
                                 attached=data.get("images") or [],
                                 policy=data.get("policy") or None,
-                                voice=data.get("voice") or False):
+                                voice=data.get("voice") or False,
+                                sender=data.get("sender") or ""):
         w.ipc.reply(env, kind, payload)
+
+
+# ---- the agents this chat has started: see `handler/children.py` ----
+
+class _Tape:
+    """A worker as far as `replay` reads one. What it is told to send is kept."""
+
+    def __init__(self, sess):
+        self.sess, self.ipc, self.sent = sess, self, []
+
+    def reply(self, env, type_, data): self.sent.append({"type": type_, "id": env.id, "data": data})
+
+
+def _saved_chat(sid: str) -> list:
+    """The chat of a child that is not running, as the events it would send."""
+    tape = _Tape(Session.open(sid))
+    meta, used = tape.sess.meta, context.last_measured(tape.sess.records())
+    about = {k: meta.get(k) or "" for k in ("title", "provider", "model", "effort")}
+    about.update(state="session", session_id=sid, context_used=used.get("input", 0) + used.get("output", 0))
+    if window := config.context_window(about["provider"], about["model"]): about["context_max"] = window
+    env = Envelope("cmd", sid, {})
+    tape.reply(env, "status", about)
+    replay(tape, env)
+    return tape.sent
+
+
+def _family(w):
+    if not (family := w.children): raise Refused("This chat has not started any subagents.")
+    return family
+
+
+def _child_list(w, env):
+    # Asking is how a frontend says that it can show children, so from here on there can be some.
+    w.shows_children = not w.parent
+    w.show_children()
+
+
+def _child_watch(w, env):
+    _family(w).watch(env.data.get("child_id") or "", _saved_chat)
+
+
+def _message(env) -> dict:
+    """What the person typed for a child, under the id that the frontend knows it by."""
+    d = env.data
+    return {"id": env.id, "text": d.get("text") or "", "sender": "user",
+            **{k: d[k] for k in ("images", "voice", "pointed") if d.get(k)}}
+
+
+def _child_new(w, env):
+    w.ipc.reply(env, "status", {"type": "child_started", **w.start_worker(_message(env))})
+
+
+def _child_input(w, env): _family(w).message(env.data.get("child_id") or "", _message(env))
+
+
+def _child_cancel(w, env): _family(w).cancel_child(env.data.get("child_id") or "")
+
+
+def _child_answer(w, env):
+    _family(w).answer_user(env.data.get("child_id") or "", env.data.get("id") or "", env.data.get("reply") or {})
+
+
+def _child_recall(w, env): _family(w).recall(env.data.get("child_id") or "", env.data.get("id") or "")
+
+
+def _child_background(w, env):
+    _family(w).relay(env.data.get("child_id") or "", env.id, {"action": "background"})
+
+
+def _child_detail(w, env):
+    sid, index = env.data.get("child_id") or "", int(env.data.get("index", -1))
+    # A running one has steps that are not on the disk yet.
+    if not _family(w).relay(sid, env.id, {"action": "tool.detail", "index": index}):
+        w.ipc.reply(env, "detail", tool_detail(Session.open(sid), index))
+
+
+def _wake(w, env, text: str, news: list):
+    """A turn that the children started, because the agent had ended its own."""
+    for kind, payload in w.turn(text, news=news): w.ipc.reply(env, kind, payload)
+
+
+# ---- and what a child is told by the worker that runs it ----
+
+def _child_mode(w, env):
+    """In the middle of a turn too, unlike `permission.mode`: a stricter parent does not wait."""
+    w.standing_mode = w.mode = w.ctx["permissions"] = env.data["mode"]
+
+
+def _pause(w, env): w.ipc.paused.set()
+
+
+def _resume(w, env): w.ipc.paused.clear()
 
 
 def _stop(w, env):
     # Background work first: the threads are daemons, but a shell job holds a real
     # process group that outlives us unless it is killed.
+    w.close_children()
     JOBS.kill_all()
     w.sess.commit()
     w.drop_empty()
@@ -284,7 +390,7 @@ def _stop(w, env):
 
 def _cancel(w, env):
     # The run itself was already stopped by the flag IPC set on the reader thread;
-    # this is only the acknowledgement.
+    # this is only the acknowledgement. The children go on: `child.cancel` stops one.
     w.ipc.reply(env, "status", {"state": "cancel_ack"})
 
 
@@ -433,9 +539,13 @@ def _providers_payload() -> dict:
             "sighted": config.sighted()}
 
 
+def _listed() -> list:
+    """The chats for a picker. A child is under the chat that started it, and not beside it."""
+    return [m for m in store.list_sessions(include_scheduled=store.scheduled_visible()) if not m.get("parent")]
+
+
 def _sessions(w, env):
-    w.ipc.reply(env, "sessions", {"sessions": store.list_sessions(
-        include_scheduled=store.scheduled_visible()), "active": w.sess.id})
+    w.ipc.reply(env, "sessions", {"sessions": _listed(), "active": w.sess.id})
 
 
 # ---- projects: directories the user promoted, persisted in projects.json ----
@@ -576,6 +686,7 @@ def _session_new(w, env):
     _wipe()
     w.new_session()
     w.ipc.reply(env, "status", _session_fields(w))
+    w.show_children()
     # Saying the empty name is the point: the frontend is showing the one that just went.
     w.announce_title(env)
 
@@ -586,6 +697,7 @@ def _session_load(w, env):
     # Status first, so a frontend can clear what it was showing before the replayed
     # conversation starts arriving.
     w.ipc.reply(env, "status", _session_fields(w))
+    w.show_children()
     w.announce_title(env)
     cachelife.prepare(lambda: w.ipc.send("status", {"state": "cache", **w.cache_fields()}))
     replay(w, env)
@@ -595,6 +707,10 @@ def _session_load(w, env):
 
 def _session_delete(w, env):
     sid = env.data.get("id", "")
+    if sid and sid in w.families: w.families.pop(sid).close()
+    # Found by what they say of themselves: the list of them goes with the chat.
+    for m in store.list_sessions():
+        if sid and m.get("parent") == sid: store.delete(m["id"])
     w.ipc.reply(env, "status", {"state": "deleted" if store.delete(sid) else "error",
                                 "session_id": sid})
 
@@ -602,6 +718,7 @@ def _session_delete(w, env):
 def _session_archive(w, env):
     # The trash can, not the delete: out of every listing, back by moving the folder in.
     sid = env.data.get("id", "")
+    if sid and sid in w.families: w.families.pop(sid).close()
     w.ipc.reply(env, "status", {"state": "archived" if store.archive(sid) else "error",
                                 "session_id": sid})
 
@@ -612,8 +729,7 @@ def _session_pin(w, env):
     on = bool(env.data.get("on", True))
     if sid == w.sess.id: w.sess.set_pinned(on)
     else: store.pin_session(sid, on)
-    w.ipc.reply(env, "sessions", {"sessions": store.list_sessions(
-        include_scheduled=store.scheduled_visible()), "active": w.sess.id})
+    w.ipc.reply(env, "sessions", {"sessions": _listed(), "active": w.sess.id})
 
 
 def _session_rename(w, env):
@@ -665,6 +781,15 @@ def _app_look(w, env):
     threading.Thread(target=_mac.look, args=(key.startswith("cursor"),), daemon=True).start()
 
 
+def _subagents(w, env):
+    w.ipc.reply(env, "status", {"state": "subagents", **subagents.read()})
+
+
+def _subagents_step(w, env):
+    subagents.step(env.data.get("key") or "")
+    _subagents(w, env)
+
+
 def _shrink(value, limit: int = 20_000):
     """Cap the strings in a stored payload. The detail view exists because the
     wire strips output, but a 5MB build log still should not cross as one line."""
@@ -711,7 +836,19 @@ class Command:
 
 TABLE = {
     "chat": Command(_chat, "send a message and run one turn",
-                    fields=("text", "images", "peer", "policy")),
+                    fields=("text", "images", "peer", "policy", "sender")),
+    "child.list": Command(_child_list, "the agents this chat has started, now and whenever one changes. Send it to be able to have any", direct=True),
+    "child.watch": Command(_child_watch, "the chat of one of them, and what it does from here on; no id ends that", direct=True, fields=("child_id",)),
+    "child.new": Command(_child_new, "start one that belongs to the person and not to the agent", direct=True, fields=("text", "images")),
+    "child.input": Command(_child_input, "write to one as the person", direct=True, fields=("child_id", "text", "images")),
+    "child.answer": Command(_child_answer, "answer what one asked: `id` is the request's, `reply` its data", direct=True, fields=("child_id", "id", "reply")),
+    "child.cancel": Command(_child_cancel, "stop one", direct=True, fields=("child_id",)),
+    "child.recall": Command(_child_recall, "take back a message that one has not read", direct=True, fields=("child_id", "id")),
+    "child.background": Command(_child_background, "move the running command of one to the background", direct=True, fields=("child_id",)),
+    "child.detail": Command(_child_detail, "one of its calls in full", direct=True, fields=("child_id", "index")),
+    "child.mode": Command(_child_mode, "sent to a child by its parent: the permission mode, from the next call on", direct=True, fields=("mode",)),
+    "pause": Command(_pause, "sent to a child by its parent: hold before the next step", direct=True),
+    "resume": Command(_resume, "sent to a child by its parent: go on", direct=True),
     "stop": Command(_stop, "kill background work, commit, and exit"),
     "cancel": Command(_cancel, "stop the run in flight (the flag is set on the reader thread)"),
     "background": Command(_background, "move the running command to the background"),
@@ -739,6 +876,8 @@ TABLE = {
     # Answered during a turn, which is when somebody sees that the limit is near. The turn
     # reads it before its next request.
     "compact.set": Command(_compaction_set, "set one of those: first, again or keep", direct=True, fields=("key", "value")),
+    "subagents.list": Command(_subagents, "how much the agent uses subagents, and how many it should run at most", direct=True),
+    "subagents.step": Command(_subagents_step, "the next choice for one of those: use or maximum", direct=True, fields=("key",)),
     "app.list": Command(_apps, "apps the agent may use for longer than one chat (macOS)", direct=True),
     "app.use": Command(_app_use, "turn computer use on or off; it stays off until macOS allows it", direct=True, fields=("on",)),
     "app.look": Command(_app_look, "the next choice for how the agent looks on the screen: cursor_size, cursor_color or announce", direct=True, fields=("key",)),
@@ -798,6 +937,7 @@ def serve(w):
         # The frontend is gone: pipe EOF or reparented to launchd. Mirrors `stop`:
         # background work killed first, then the session committed, empty dropped.
         if ipc.eof() or os.getppid() == 1:
+            w.close_children()
             JOBS.kill_all()
             w.sess.commit()
             w.drop_empty()
@@ -826,6 +966,11 @@ def serve(w):
                                           "error": f"unknown action: {env.data.get('action')!r}"})
                 continue
             _answer(w, env, cmd.handler)
+        # A child that finished or asks something, when nothing else is going on. Not held back
+        # by a cancel, which is about the turn that it ended.
+        if (family := w.children) and family.wakes():
+            text, news = family.take_news()
+            _answer(w, Envelope("cmd", uuid.uuid4().hex, {"action": "child.news"}), lambda w, env: _wake(w, env, text, news))
         # Fifty wakeups a second, not a thousand. Nothing a person does waits on this
         # loop: a turn runs inside `chat()` and a key arrives on the reader thread. At
         # 1ms this loop, which stats a peer mailbox and a session's own files on every

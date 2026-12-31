@@ -162,7 +162,7 @@ def drive(prompt, messages, world, budget_rounds=6):
 
     real = agent_main._opened
     agent_main._opened = fake_opened
-    # The summarizer and the note go through subagent.run -> generate, which would
+    # The summarizer and the note go through ephemeral.run -> generate, which would
     # recurse into the fake. Stubbed to a deterministic answer of a realistic size,
     # because what this test is about is the fold happening and the conversation
     # surviving it, not the quality of a summary written by a fake model.
@@ -365,13 +365,13 @@ check("...which is the difference between folding and not at a 50k trigger",
 # 9. A subagent has the parent's ctx and a conversation of its own. When it is refused for
 #    size it is refused: compacting for it would rewrite the parent's chat, and hand the
 #    subagent the parent's messages.
-from handler.agent import subagent
+from handler.agent import ephemeral
 parent = FakeSession()
 parent._records = list(recs)
 real_opened = agent_main._opened
 agent_main._opened = lambda *a: ("err", Exception("413 request too large"))
 try:
-    out = subagent.run(subagent.AgentSpec(name="researcher", tools=[], provider="openai", model="fake-1"),
+    out = ephemeral.run(ephemeral.AgentSpec(name="researcher", tools=[], provider="openai", model="fake-1"),
                        "a task of its own", ctx={"session": parent})
 finally:
     agent_main._opened = real_opened

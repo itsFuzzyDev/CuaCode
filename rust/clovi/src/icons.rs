@@ -31,7 +31,7 @@ macro_rules! icons {
 icons!(
     "file", "send", "send-off", "stop", "anthropic", "deepseek", "gemini", "groq", "mistral", "nvidia", "ollama", "openai", "openrouter",
     "together", "xai", "copy", "copy-on", "copied",
-    "brain", "wrench", "eye", "pointer"
+    "brain", "wrench", "eye", "pointer", "robot", "agents"
 );
 
 /// The columns and rows an icon takes. The buttons are the only ones over one row.
@@ -154,10 +154,19 @@ fn place(buf: &mut Buffer, x: u16, y: u16, id: u32, (wide, high): (u16, u16)) {
     }
 }
 
-/// The sign of computer use as text, for among words. None where there are no pictures.
-pub fn pointer() -> Option<Run> {
-    let Icon(n) = named("pointer")?;
+/// A small icon as text, for among words. None where there are no pictures.
+pub fn sign(name: &str) -> Option<Run> {
+    let Icon(n) = named(name)?;
     Some(((0..SMALL.0).map(|col| holder(0, col)).collect(), number(id(n.into()))))
+}
+
+/// What stands before a message that another agent wrote.
+pub fn robot() -> (&'static str, Color) {
+    static CELLS: OnceLock<String> = OnceLock::new();
+    match named("robot") {
+        Some(Icon(n)) => (CELLS.get_or_init(|| (0..SMALL.0).map(|col| holder(0, col)).collect()), number(id(n.into())).fg.unwrap_or(Color::Reset)),
+        None => ("»", theme::worker()),
+    }
 }
 
 /// Whether this text is a picture's cells, whose colour is which picture it is.

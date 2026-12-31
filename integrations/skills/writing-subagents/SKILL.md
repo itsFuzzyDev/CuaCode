@@ -1,9 +1,9 @@
 ---
 name: writing-subagents
-description: Write a new subagent the agent tool can run. Use when the user wants a reusable specialist, or when you keep giving the same long instructions to a delegated job.
+description: Write a subagent, a reusable step for workflows. Use when several workflows need the same specialist. To hand work to another agent right now, use the child tool and not this.
 ---
 A subagent is one markdown file. The frontmatter configures it, and the text is
-its system prompt.
+its system prompt. A workflow calls it by name with `agent("<name>", prompt)`.
 
 Write it to `~/.cuacode/subagents/<name>.md` with the file tool. You can use it
 from your next turn. Never write to the repo's `integrations/subagents/`.
@@ -13,7 +13,7 @@ from your next turn. Never write to the repo's `integrations/subagents/`.
 ```markdown
 ---
 name: reviewer
-description: One line, written for the agent deciding whether to call this. Say what it does and what it returns.
+description: One line. Say what it does and what it returns.
 tools: [file, shell]
 effort: low
 max_rounds: 8
@@ -67,7 +67,7 @@ material does not give an answer, and how.
 
 ## Check it
 
-Run it once through the agent tool on a real input before telling the user it
+Run it once through a workflow on a real input before telling the user it
 works. Look at `stopped`. `submitted` is good. `max_rounds` means the limit
 is too low. `no_calls` means that it never returned a result, often because the
 prompt and the schema ask for different things.

@@ -67,7 +67,7 @@ def helper():
 
 def ctx(answer=None, **more):
     asked, told = [], []
-    def ask(question, options, detail="", n=1, of=1, typed=True):
+    def ask(question, options, detail="", n=1, of=1, typed=True, about=""):
         asked.append((question, options, detail))
         return {"choice": answer} if answer else {"error": "declined"}
     return {"ask_user": ask, "screen_event": told.append, "session_dir": str(TMP / "chat"), **more}, asked, told
@@ -132,7 +132,7 @@ def test_only_a_plain_answer_is_remembered():
 def asks(*answers):
     """Answers the questions one after the other, and says what they were."""
     left, seen = list(answers), []
-    def ask(question, options, detail="", n=1, of=1, typed=True):
+    def ask(question, options, detail="", n=1, of=1, typed=True, about=""):
         seen.append((question, options))
         assert typed is (options[0] != "6 hours"), "a time is picked and not typed"
         got = left.pop(0)

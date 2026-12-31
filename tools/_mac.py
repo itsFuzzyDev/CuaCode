@@ -12,7 +12,7 @@ shows the picture the helper keeps writing to one file in the session's director
 import json, os, queue, re, shutil, subprocess, threading, time
 from pathlib import Path
 
-from handler import apps, computer, faults, looks
+from handler import applocks, apps, computer, faults, looks
 
 ROOT = Path(__file__).resolve().parent.parent / "native" / "mac"
 
@@ -221,6 +221,8 @@ def ask(ctx, op: str, **args) -> dict:
     if why := computer.refusal(callable(ctx.get("ask_user") if hasattr(ctx, "get") else None)): raise RuntimeError(why)
     if op not in ("open", "look", "act", "show") or not args.get("app"): return HELPER.ask(ctx, op, **args)
     found = HELPER.ask(ctx, "whose", app=args.get("app"), window=args.get("window"))
+    name = found.get("app") or args["app"]
+    applocks.hold(found.get("id") or name, name, _chat(ctx))
     while _over(ctx, found):
         # What they said yes to in this chat stays, and every other window of that copy goes back.
         # Forgotten only once that is done: a stop can come in between.
@@ -261,6 +263,12 @@ def ask(ctx, op: str, **args) -> dict:
         # Its steps were for the other window.
         got = {**got, "did": [], "stopped": "The person wants their own window left alone, so this is a new one. Nothing was done in it yet."}
     return got
+
+
+def _chat(ctx) -> str:
+    """What this chat is called, for another one that is told who has the app."""
+    session = ctx.get("session") if hasattr(ctx, "get") else None
+    return (session.meta.get("title") if session else "") or "another chat"
 
 
 def _key(ctx, found: dict) -> tuple:
@@ -310,9 +318,9 @@ def _allowed(ctx, found: dict) -> bool:
     no = LEAVE if found.get("watched") else NO
     several = [] if found.get("named") else found.get("choices") or []
     if several:
-        got = put(f"Which {name} window can I use?", [c["title"] for c in several] + ([ANY] if longer else []) + [no], "")
+        got = put(f"Which {name} window can I use?", [c["title"] for c in several] + ([ANY] if longer else []) + [no], "", about=name)
     else:
-        got = put(f"Can I use your open {name} window?", [YES, LONGER, no] if longer else [YES, no], found.get("window") or "")
+        got = put(f"Can I use your open {name} window?", [YES, LONGER, no] if longer else [YES, no], found.get("window") or "", about=name)
     plain = _plain(got)
     picked = next((c for c in several if got.get("choice") == c["title"]), None) or _meant(plain, several)
     if picked:
@@ -342,7 +350,7 @@ def _meant(plain: str, several: list):
 
 
 def _for_longer(put, key: tuple, window: tuple, name: str, app: str) -> bool:
-    got = put(f"For how long can I use your {name} windows?", list(apps.TIMES), "You can take it back in the settings, under Apps it can use.", typed=False)
+    got = put(f"For how long can I use your {name} windows?", list(apps.TIMES), "You can take it back in the settings, under Apps it can use.", typed=False, about=name)
     picked = got.get("choice")
     if picked in apps.TIMES and not got.get("voice"):
         apps.allow(app, name, picked)
@@ -358,7 +366,9 @@ def _for_longer(put, key: tuple, window: tuple, name: str, app: str) -> bool:
     raise RuntimeError(got.get("error") or f"asked for how long you can use their {name} windows, the person said: {got.get('answer')!r}. Nothing was done")
 
 
-def release(): HELPER.release()
+def release():
+    HELPER.release()
+    applocks.release()
 
 
 def status(text: str): HELPER.status(text)

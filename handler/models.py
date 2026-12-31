@@ -31,7 +31,7 @@ def _keep(name: str, row: dict):
 def _used(name: str) -> list:
     """The models of this provider that the latest chats were on."""
     return list(dict.fromkeys(s["model"] for s in store.list_sessions(include_scheduled=False)
-                              if s.get("provider") == name and s.get("model")))
+                              if s.get("provider") == name and s.get("model") and not s.get("parent")))
 
 
 def _payload(name: str, row: dict, used: list, listed: bool, error: str = "") -> dict:

@@ -20,9 +20,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
-use crate::app::{App, Hit, Place, REST, SPIN_EVERY, number};
+use crate::app::{App, Hit, Place, REST, SPIN_EVERY, View, number};
+use crate::composer::Topic;
 use crate::chat::{Look, Paint, Part, last_words};
 use crate::icons;
+use crate::kids::{Group, Line as Entry, Pick};
 use crate::menu::{EFFORTS, Item, Kind, Menu, ROWS, Slot};
 use crate::update::Step;
 use crate::pill::{self, Pill, dots};
@@ -119,9 +121,13 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     // What is heard goes after what is typed, and under it where that leaves too little room.
     let left = app.draft_width.saturating_sub(columns_of(app, rows[rows.len() - 1]));
     let under = app.hearing().is_some() && !app.draft.is_empty() && (rows.len() > shown || left < HEARD);
-    let message = take(&mut below, shown as u16 + 3 + u16::from(under));
+    let chip = chip_rows(fit, app);
+    let message = take(&mut below, shown as u16 + 3 + u16::from(under) + chip);
     let pill_at = (!fit.edge && app.pill().is_some()).then(|| take(&mut below, 3));
     let top = if fit.header { 2 + air } else { 0 };
+    // A worker and the board say where they are and what leads back.
+    let crumbs_at = Rect { y: top, height: 1, ..across };
+    let top = if app.view == View::Chat { top } else { top + 1 + air };
     let waiting = steps::waiting(&app.log);
     let waiting_at = (!waiting.is_empty()).then(|| {
         let rows = waiting.len().min(if fit.flat { 1 } else { WAITING });
@@ -140,7 +146,7 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         // the lists with headings are seen whole where they can be.
         let most = match m.kind {
             Kind::Models => 14.min(room.saturating_sub(7)).max(ROWS),
-            Kind::Config => 11.min(room.saturating_sub(5)).max(ROWS),
+            Kind::Config => 17.min(room.saturating_sub(5)).max(ROWS),
             Kind::Clock | Kind::Computer | Kind::Apps | Kind::Size => 12.min(room.saturating_sub(5)).max(ROWS),
             _ => ROWS,
         };
@@ -178,9 +184,21 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     if fit.header {
         header(buf, Rect { y: air, height: 1, ..across }, fit, app);
     }
-    chat_rows(buf, chat, fit, app);
+    if app.view != View::Chat && crumbs_at.y < below {
+        crumbs(buf, crumbs_at, fit, app);
+    }
+    let whole = Rect { width: across.width, ..chat };
+    match app.view {
+        View::Board if app.opened.is_none() => board(buf, whole, fit, app),
+        View::Board => {}
+        _ => chat_rows(buf, chat, fit, app),
+    }
     if app.log.rows.is_empty() && app.opened.is_none() {
-        recents(buf, Rect { width: across.width, ..chat }, fit, app);
+        match app.view {
+            View::Chat => recents(buf, whole, fit, app),
+            View::Kid(_) => nothing_yet(buf, whole, fit, app),
+            View::Board => {}
+        }
     }
     let page = app.copying(None);
     if let Some(open) = &mut app.opened {
@@ -215,12 +233,18 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
     if let Some(at) = waiting_at {
         waiting_rows(buf, at, fit, app, &waiting);
     }
-    let caret = composer(buf, message, fit, app, &rows, shown);
+    let caret = composer(buf, message, fit, app, &rows, shown, chip > 0);
     if let Some(at) = pill_at.or((fit.edge && message.height >= 4).then_some(message)) {
         let words = pill_row(buf, at, fit, app);
         // Once the picture is hidden this is what the mouse has left to bring it back with.
         if app.watched().is_some() && app.pill() == Some(Pill::Working) {
             app.hits.extend(words.map(|on| (on, Hit::Watch)));
+        }
+    }
+    // The box around how many workers there are stands on the edge, which the pill has just drawn.
+    if chip > 0 && let Some((on, _)) = app.hits.iter().find(|(_, hit)| *hit == Hit::Workers) {
+        for x in [on.x, on.right() - 1] {
+            buf[(x, on.bottom() - 1)].set_symbol("┴");
         }
     }
     caret
@@ -307,17 +331,27 @@ fn shimmer(buf: &mut Buffer, on: Rect, light: Color, at: Duration) {
     }
 }
 
-/// The words that name computer use and their icon, wherever they are on these rows. The colours of the
-/// agent's cursor flowing through the letters, some of it on the ground behind them, and a light
-/// that goes over now and then. `at` is how long it has been going, or none for what is still.
+/// The words that name computer use or subagents and their icon, wherever they are on these rows.
+/// `at` is how long it has been going, or none for what is still.
 fn glow(buf: &mut Buffer, on: Rect, at: Option<Duration>, new: Option<Duration>) {
-    let icon = icons::pointer().and_then(|(_, style)| style.fg);
+    Topic::ALL.into_iter().for_each(|topic| glow_of(buf, on, topic, at, new));
+}
+
+/// The colours of one of them flowing through the letters, some of it on the ground behind them.
+/// One light goes over computer use now and then. Over subagents go several small ones, each at a
+/// pace of its own.
+fn glow_of(buf: &mut Buffer, on: Rect, topic: Topic, at: Option<Duration>, new: Option<Duration>) {
+    let icon = topic.icon().and_then(|(_, style)| style.fg);
+    let hue = match topic {
+        Topic::Computer => theme::flowing,
+        Topic::Agents => theme::branching,
+    };
     let time = at.map_or(0.0, |at| at.as_secs_f32());
     // All white for a moment when they have just been written.
     let flash = new.map_or(0.0, |since| 1.0 - since.as_secs_f32() / 0.6).max(0.0);
     let breath = if at.is_some() { 0.24 + 0.08 * (time * 3.0).sin() } else { 0.16 };
     for y in on.top()..on.bottom() {
-        let is = |buf: &Buffer, x: u16| x < on.right() && buf[(x, y)].fg == theme::computer();
+        let is = |buf: &Buffer, x: u16| x < on.right() && buf[(x, y)].fg == topic.colour();
         let mut first = None;
         // The letters are read before any of them has another colour.
         let lit: Vec<(u16, bool)> = (on.left()..on.right())
@@ -325,13 +359,20 @@ fn glow(buf: &mut Buffer, on: Rect, at: Option<Duration>, new: Option<Duration>)
             .collect();
         for (x, letter) in lit {
             let along = f32::from(x - *first.get_or_insert(x));
-            let colour = theme::flowing(along / 4.0 - time * 1.6);
+            let colour = hue(along / 4.0 - time * 1.6);
             let cell = &mut buf[(x, y)];
             let ground = if cell.bg == Color::Reset { theme::page() } else { cell.bg };
             cell.set_bg(theme::mix(ground, colour, breath + 0.3 * flash));
             if letter {
-                let away = if at.is_some() { (along - ((time * 18.0) % 40.0 - 6.0)).abs() } else { f32::MAX };
-                let light = if away < 5.0 { 0.5 + 0.5 * (std::f32::consts::PI * away / 5.0).cos() } else { 0.0 };
+                let near = |place: f32, reach: f32| {
+                    let away = (along - place).abs();
+                    if away < reach { 0.5 + 0.5 * (std::f32::consts::PI * away / reach).cos() } else { 0.0 }
+                };
+                let light = match topic {
+                    _ if at.is_none() => 0.0,
+                    Topic::Computer => near((time * 18.0) % 40.0 - 6.0, 5.0),
+                    Topic::Agents => [7.0, 11.0, 16.0].map(|pace| near((time * pace) % 16.0 - 2.0, 1.6)).into_iter().fold(0.0, f32::max),
+                };
                 cell.set_fg(theme::mix(theme::mix(colour, theme::bright(), 0.12), theme::bright(), light.max(flash)));
                 cell.modifier.insert(Modifier::BOLD);
             }
@@ -362,6 +403,24 @@ fn orbit(buf: &mut Buffer, on: Rect, light: Color, at: Duration) {
         let behind = (head - n as f32).rem_euclid(around / 2.0);
         let reach = (around / 4.0).min(14.0);
         if behind < reach && let Some(cell) = buf.cell_mut(at) {
+            cell.set_fg(theme::mix(cell.fg, light, 1.0 - behind / reach));
+        }
+    }
+}
+
+/// A light going up one side of a box, over the top and down the other, for one with no bottom of
+/// its own. It goes out at the end and comes again.
+fn arch(buf: &mut Buffer, on: Rect, light: Color, at: Duration) {
+    let (right, foot) = (on.right() - 1, on.bottom() - 1);
+    let up = (on.y + 1..foot).rev().map(|y| (on.x, y));
+    let down = (on.y + 1..foot).map(|y| (right, y));
+    let cells: Vec<_> = up.chain((on.x..=right).map(|x| (x, on.y))).chain(down).collect();
+    let reach = 10.0;
+    let head = (at.as_secs_f32() * PACE * 0.7) % (cells.len() as f32 + reach);
+    for (n, at) in cells.into_iter().enumerate() {
+        let behind = head - n as f32;
+        if (0.0..reach).contains(&behind) {
+            let cell = &mut buf[at];
             cell.set_fg(theme::mix(cell.fg, light, 1.0 - behind / reach));
         }
     }
@@ -438,6 +497,191 @@ fn recents(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
             put(buf, at.x + margin + first as u16 + 3, row.y, &dots(&chat.hint, room.saturating_sub(first + 3)), theme::gray());
         }
         app.hits.push((row, Hit::Resume(n)));
+    }
+}
+
+// ---- the workers
+
+/// The rows that the border of how many workers there are adds to the message's box.
+fn chip_rows(fit: &Fit, app: &App) -> u16 {
+    u16::from(!fit.flat && app.view == View::Chat && !app.kids.list.is_empty())
+}
+
+/// How many workers there are and whether one needs somebody, in the line under the message.
+/// `room` is where it can be. With `border` it has a box, which stands on the edge of the message's.
+fn chip(buf: &mut Buffer, room: Rect, border: bool, app: &mut App) {
+    if app.view != View::Chat || app.kids.list.is_empty() {
+        return;
+    }
+    let (said, first) = app.kids.summary();
+    let (need, busy) = (app.kids.need() > 0, app.kids.busy());
+    let said = if columns(&said) as u16 + 4 > room.width { said[..first].to_string() } else { said };
+    let wide = columns(&said) as u16 + 4;
+    if wide > room.width {
+        return;
+    }
+    let on = if border { Rect { y: room.y - 1, width: wide, height: 3, ..room } } else { Rect { width: wide, ..room } };
+    let over = app.hover.is_some_and(|p| on.contains(p));
+    let (tone, light) = if need { (theme::amber(), theme::bright()) } else { (theme::worker(), theme::worker()) };
+    if border {
+        // The line it stands on is the message's, and keeps the colour of that.
+        let foot = Rect { y: on.bottom() - 1, height: 1, ..on };
+        let line: Vec<_> = foot.positions().map(|at| buf[at].clone()).collect();
+        edged(buf, on, if over { theme::gray() } else { theme::line() });
+        foot.positions().zip(line).for_each(|(at, cell)| buf[at] = cell);
+        if busy {
+            arch(buf, on, tone, app.born.elapsed());
+        }
+    }
+    let (x, y) = (on.x + 2, room.y);
+    let quiet = if over { theme::bright() } else { theme::text() };
+    put(buf, x, y, &said, if busy && !need { theme::worker() } else { quiet });
+    if need {
+        buf.set_string(x, y, &said[..first], bold(theme::amber()));
+    }
+    if busy {
+        shimmer(buf, Rect { x, y, width: wide - 4, height: 1 }, if need { light } else { theme::bright() }, app.born.elapsed());
+    }
+    app.hits.push((on, Hit::Workers));
+}
+
+/// `This chat · working / Export invoices · needs you`: what is on the screen, and the way back.
+fn crumbs(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
+    let x = at.x + if fit.narrow { 0 } else { PAD };
+    let (group, _) = app.main_state();
+    let state = match group {
+        Group::Needs => ("needs you", theme::amber()),
+        Group::Working => ("working", theme::code()),
+        _ => ("ready", theme::gray()),
+    };
+    let (name, state_here) = match &app.view {
+        View::Kid(id) => match app.kids.get(id) {
+            Some(kid) => (kid.title.clone(), Some(kid.status())),
+            None => (String::new(), None),
+        },
+        _ => ("Subagents".into(), None),
+    };
+    let here = columns(&name) + state_here.map_or(0, |(said, _)| columns(said) + 3);
+    let wide = at.right().saturating_sub(x + 2) as usize;
+    let room = wide.saturating_sub(here + columns(state.0) + 6);
+    let over = app.over == Some(Hit::Leave);
+    let mut runs: Vec<Run> = vec![("‹ ".into(), Style::new().fg(theme::gray()))];
+    if room >= 8 {
+        runs.push((dots(&app.main_title(), room), Style::new().fg(if over { theme::bright() } else { theme::soft() })));
+        runs.push((JOIN.into(), Style::new().fg(theme::faint())));
+        runs.push((state.0.into(), Style::new().fg(state.1)));
+        runs.push((" / ".into(), Style::new().fg(theme::faint())));
+    }
+    let end = put_runs(buf, x, at.y, &runs);
+    app.hits.push((Rect { x, width: end - x, ..at }, Hit::Leave));
+    let left = at.right().saturating_sub(end) as usize;
+    runs = vec![(dots(&name, left.saturating_sub(here - columns(&name))), bold(theme::bright()))];
+    if let Some((said, colour)) = state_here {
+        runs.push((JOIN.into(), Style::new().fg(theme::faint())));
+        runs.push((said.into(), Style::new().fg(colour)));
+    }
+    put_runs(buf, end, at.y, &runs);
+}
+
+/// The chat of a worker that has nothing in it, and why.
+fn nothing_yet(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) {
+    let View::Kid(id) = &app.view else { return };
+    let said = match app.kids.get(id) {
+        _ if app.loading => "Opening...".to_string(),
+        Some(kid) => kid.activity(&app.main_title()),
+        None => return,
+    };
+    if at.height > 0 {
+        put(buf, at.x + if fit.narrow { 0 } else { PAD }, at.y, &said, theme::gray());
+    }
+}
+
+/// The words of a line of markdown without its marks.
+pub fn flat(text: &str) -> String {
+    let rows = cuacode_term::markdown::formatted(text, Style::new(), usize::MAX);
+    rows.iter().flatten().map(|(said, _)| said.as_str()).collect()
+}
+
+/// The workers and the chat that started them, by what they need from somebody.
+fn board(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App) {
+    let (group, doing) = app.main_state();
+    let lines = app.kids.lines(group);
+    let chosen = lines.iter().position(|line| line.pick().as_ref() == Some(&app.kids.at)).unwrap_or(0);
+    // The chosen one is on the screen, with the heading over the first of a group.
+    let room = at.height as usize;
+    let first = (chosen + 2).saturating_sub(room).min(lines.len().saturating_sub(room));
+    let now = crate::when::now();
+    let title = app.main_title();
+    let tick = (app.born.elapsed().as_millis() / SPIN_EVERY.as_millis()) as usize;
+    let names = app.kids.list.iter().map(|kid| columns(&kid.title) + if kid.priority { 2 } else { 0 }).chain([columns(&title) + 2]).max().unwrap_or(0);
+    let margin = if fit.narrow { 0 } else { PAD };
+    let (left, right) = (at.x + margin, at.right() - margin);
+    // The names in one column and what they do in the next.
+    let named = names.min(((right - left) as usize * 2 / 5).max(12));
+    for ((n, line), y) in lines.iter().enumerate().skip(first).take(room).zip(at.y..) {
+        let on = Rect { y, height: 1, ..at };
+        let pick = match line {
+            Entry::Air => continue,
+            Entry::Head(group) => {
+                buf.set_string(left, y, group.title(), Style::new().fg(theme::gray()));
+                continue;
+            }
+            Entry::More(more) => {
+                put(buf, left + 2, y, &format!("+{more} finished"), theme::gray());
+                Pick::More
+            }
+            Entry::Row(pick) => pick.clone(),
+        };
+        let lit = app.hover.is_some_and(|p| on.contains(p));
+        if pick == app.kids.at && app.draft.is_empty() {
+            buf.set_style(on, Style::new().bg(theme::band()));
+        } else if lit {
+            buf.set_style(on, Style::new().bg(theme::raised()));
+        }
+        app.hits.push((on, Hit::Kid(n)));
+        let (group, name, does, age, sign) = match &pick {
+            Pick::More => continue,
+            Pick::Parent => (group, title.clone(), doing.clone(), app.main_secs().map(steps::clock).unwrap_or_default(), Some(theme::parent())),
+            Pick::Kid(id) => {
+                let Some(kid) = app.kids.get(id) else { continue };
+                (kid.group(), kid.title.clone(), kid.activity(&title), kid.age(app.kids.heard, now), kid.priority.then(theme::priority))
+            }
+        };
+        let status = match &pick {
+            Pick::Kid(id) => app.kids.get(id).map(|kid| kid.status()),
+            _ => None,
+        };
+        let colour = status.map_or(group.colour(), |(_, colour)| colour);
+        let mark = match group {
+            Group::Needs => "◆".to_string(),
+            Group::Working => pill::spin(tick).to_string(),
+            Group::Queued => "·".into(),
+            Group::Over if pick == Pick::Parent => "•".into(),
+            Group::Over => match status.map(|(said, _)| said) {
+                Some("failed") => "✗".into(),
+                Some("stopped") => "■".into(),
+                _ => "✓".into(),
+            },
+        };
+        let colour = if pick == Pick::Parent && group == Group::Over { theme::gray() } else { colour };
+        put(buf, left, y, &mark, colour);
+        let mut x = left + 2;
+        if let Some(tone) = sign {
+            put(buf, x, y, "▲", tone);
+            x += 2;
+        }
+        let name = dots(&name, named.saturating_sub((x - left - 2) as usize));
+        let wide = columns(&name) as u16;
+        buf.set_string(x, y, &name, if sign.is_some() { bold(theme::bright()) } else { Style::new().fg(if group == Group::Over { theme::soft() } else { theme::text() }) });
+        // The light is for the ones that somebody started: the chat and their own.
+        if let Some(tone) = sign && group < Group::Queued {
+            shimmer(buf, Rect { x, y, width: wide, height: 1 }, tone, app.born.elapsed());
+        }
+        let end = right.saturating_sub(columns(&age) as u16);
+        put(buf, end, y, &age, theme::gray());
+        let x = left + 2 + named as u16 + 3;
+        let tone = if group == Group::Needs { theme::amber() } else { theme::gray() };
+        put(buf, x, y, &dots(&flat(&does), end.saturating_sub(x + 2) as usize), tone);
     }
 }
 
@@ -1016,7 +1260,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
             let choose = match menu.kind {
                 Kind::Apps if menu.len() == 0 => String::new(),
                 Kind::Apps if menu.chosen().is_none_or(|i| i.value != crate::menu::BYPASS) => "enter to take it back, ".into(),
-                Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice => "enter to change, ".into(),
+                Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Agents => "enter to change, ".into(),
                 _ if menu.sets() => format!("{KEYS}, "),
                 _ => "enter to choose, ".into(),
             };
@@ -1034,7 +1278,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
         }
         rows.height = at.height.saturating_sub(extra as u16);
         let title = if extra > 2 { at.y + 1 } else { at.y };
-        let icon = icons::named("pointer").filter(|_| menu.kind == Kind::Computer);
+        let icon = menu.kind.icon().and_then(icons::named);
         icon.into_iter().for_each(|icon| icons::put(buf, edge, title, icon, icons::SMALL));
         let start = edge + if icon.is_some() { 3 } else { 0 };
         let end = buf.set_stringn(start, title, menu.title(), room, bold(theme::bright())).0;
@@ -1065,10 +1309,10 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     // The other name of a command only matters once something is typed that could be it.
     let named = |i: &Item| if menu.typed.is_empty() { i.label.clone() } else { i.shown() };
     // One width for the first column however far the list is scrolled.
-    let widest = all().map(|i| columns(&named(i)) + if i.now { 2 } else { 0 }).max().unwrap_or(0);
+    let widest = all().filter(|i| !i.small).map(|i| columns(&named(i)) + if i.now { 2 } else { 0 }).max().unwrap_or(0);
     // How long an app is still allowed is short, and is what that list is for. So is how
     // each kind of notification is set.
-    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Compaction)) && all().any(|i| !i.hint.is_empty());
+    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Compaction | Kind::Agents)) && all().any(|i| !i.hint.is_empty());
     let most = room.saturating_sub((text - edge) as usize + mark);
     let first = if hints { widest.min(most * 3 / 5) } else { most };
     let hint = text + (mark + first) as u16 + 3;
@@ -1085,6 +1329,11 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
         let on = n == menu.at;
         if on && picker {
             put(buf, edge, y, ">", theme::bright());
+        }
+        if item.small {
+            put(buf, text, y, &dots(&item.label, most), if on { theme::text() } else { theme::gray() });
+            hits.push((Rect { y, height: 1, ..at }, Hit::Row(n)));
+            continue;
         }
         if mark > 0 {
             icons::provider(buf, text, y, &item.value);
@@ -1316,10 +1565,12 @@ fn pill_row(buf: &mut Buffer, at: Rect, fit: &Fit, app: &App) -> Option<Rect> {
 // ---- the message
 
 const STOP: &str = "esc to stop";
+const BACK: &str = "esc to go back";
+const STOP_OR_BACK: &str = "ctrl+x to stop, esc to go back";
 /// The least room for what is heard beside what is typed.
 const HEARD: usize = 24;
 
-fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize, usize)], shown: usize) -> Option<Position> {
+fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize, usize)], shown: usize, chipped: bool) -> Option<Position> {
     if at.height < 4 {
         return None;
     }
@@ -1344,7 +1595,16 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     if named.is_some() {
         glow(buf, Rect { x: text, y: at.y + 1, width: app.draft_width as u16, height: shown as u16 }, Some(app.born.elapsed()), named);
     }
-    let under = at.height as usize > shown + 3;
+    let under = at.height as usize > shown + 3 + usize::from(chipped);
+    // What the keys do here, the fullest first. The way back outlasts how to stop, which the
+    // button does too.
+    let keys: &[&str] = match (&app.view, app.running()) {
+        _ if asking => &[],
+        (View::Kid(_), true) => &[STOP_OR_BACK, BACK],
+        (View::Kid(_), false) => &[BACK],
+        (View::Chat, true) => &[STOP],
+        _ => &[],
+    };
     let last = at.y + shown as u16 + u16::from(under);
     let mut used = if under { 0 } else { columns_of(app, rows[first + shown - 1]) };
     if let Some(heard) = app.hearing().filter(|_| used == 0 || used + HEARD <= app.draft_width) {
@@ -1354,10 +1614,14 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
         put_runs(buf, text + from as u16, last, &[("● ".into(), Style::new().fg(theme::blue())), (heard.clone(), Style::new().fg(theme::gray()))]);
         used = from + 2 + columns(&heard);
     } else if app.draft.is_empty() {
-        let said = "Ask anything. @ files, $ skills, / commands";
-        // How to stop what is running comes before what else can be typed.
-        let beside = if app.running() && !asking { columns(STOP) + 3 } else { 2 };
-        let said = if columns(said) + beside > app.draft_width { "Ask anything" } else { said };
+        let (said, short) = match &app.view {
+            View::Chat => ("Ask anything. @ files, $ skills, / commands".to_string(), "Ask anything"),
+            View::Board => ("Describe a task to start a subagent of your own, or choose one with ↑ ↓".into(), "Describe a task"),
+            View::Kid(id) => (app.kids.get(id).map_or("Send a message".into(), |kid| format!("Message {}", dots(&kid.title, 32))), "Send a message"),
+        };
+        // What the keys do comes before what else can be typed.
+        let beside = keys.first().map_or(2, |keys| columns(keys) + 3);
+        let said = if columns(&said) + beside > app.draft_width { short } else { &said };
         // What can be typed first is a shade nearer than what it does.
         let runs: Vec<Run> = said.chars().map(|c| (c.to_string(), Style::new().fg(if "@$/".contains(c) { theme::soft() } else { theme::gray() }))).collect();
         put_runs(buf, text, last, &runs);
@@ -1374,16 +1638,16 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     let button = if square { "stop" } else if ready { "send" } else { "send-off" };
     let (wide, high) = icons::BUTTON;
     if let Some(icon) = icons::named(button) {
-        icons::put(buf, right - wide, last, icon, icons::BUTTON);
+        icons::put(buf, right - wide, y - 1, icon, icons::BUTTON);
     } else {
         let (ground, ink) = if ready { (theme::bright(), theme::page()) } else { (theme::band(), if square { theme::bright() } else { theme::gray() }) };
         let sign = if square { "■" } else { "↑" };
         buf.set_string(right - 3, y, format!(" {sign} "), Style::new().fg(ink).bg(ground).add_modifier(Modifier::BOLD));
     }
-    app.hits.push((Rect { x: right - wide, y: last, width: wide, height: high }, Hit::Send));
+    app.hits.push((Rect { x: right - wide, y: y - 1, width: wide, height: high }, Hit::Send));
     let end = right - wide - 2;
-    if app.running() && !asking && used + columns(STOP) + 3 <= app.draft_width {
-        put(buf, end - columns(STOP) as u16, last, STOP, theme::gray());
+    if let Some(keys) = keys.iter().find(|keys| used + columns(keys) + 3 <= app.draft_width) {
+        put(buf, end - columns(keys) as u16, last, keys, theme::gray());
     }
 
     // The line under it: who answers, how hard, and how full the window is.
@@ -1398,20 +1662,26 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
     let end = end - columns(&context) as u16;
     put(buf, end, y, &context, if most > 0 && used * 100 > most * 85 { theme::amber() } else { theme::gray() });
     let mut hits = Vec::new();
+    let mut free = text;
     if !snap.model.is_empty() {
         icons::provider(buf, left, y, &snap.provider);
-        let model = dots(&snap.model, end.saturating_sub(text + 1) as usize);
+        // How many subagents there are goes before the effort and the end of a long name.
+        let kept = if app.view == View::Chat && !app.kids.list.is_empty() { app.kids.summary().1 as u16 + 6 } else { 0 };
+        let model = dots(&snap.model, end.saturating_sub(text + 1 + kept) as usize);
         buf.set_string(text, y, &model, bold(theme::bright()));
         let wide = columns(&model) as u16;
         hits.push((Rect { x: left, y, width: wide + 3, height: 1 }, Hit::Model));
+        free = text + wide + 2;
         let effort = snap.effort.to_lowercase();
         let (x, wide) = (text + wide + 1, columns(&effort) as u16);
-        if !fit.narrow && x + wide + 1 < end {
+        if !fit.narrow && x + wide + 1 + kept < end {
             put(buf, x, y, &effort, theme::gray());
             hits.push((Rect { x, y, width: wide, height: 1 }, Hit::Effort));
+            free = x + wide + 2;
         }
     }
     app.hits.extend(hits);
+    chip(buf, Rect { x: free, y, width: end.saturating_sub(free + 1), height: 1 }, chipped, app);
     let col = (col as u16).min(app.draft_width as u16);
     (!asking && app.opened.is_none()).then(|| Position::new(text + col, at.y + 1 + (row - first) as u16))
 }
@@ -3660,6 +3930,229 @@ a \| b | long<br>one | 1
         app.held = Some("other words".into());
         seen(&mut app, 100, 30);
         assert_eq!((app.select, app.held.as_deref()), (None, Some("other words")), "the key still has them");
+    }
+
+    #[test]
+    fn subagents_light_up_in_colours_of_their_own() {
+        let mut app = working();
+        let cells = |app: &mut App| {
+            let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            term.draw(|f| draw(f, app)).unwrap();
+            let row = term.backend().buffer().content.chunks(100).find(|row| row.iter().map(|c| c.symbol()).collect::<String>().contains("try")).unwrap().to_vec();
+            row.iter().filter(|c| c.modifier.contains(Modifier::BOLD)).map(|c| (c.symbol().to_string(), c.fg)).collect::<Vec<_>>()
+        };
+        app.draft.paste("try subagents and computer use");
+        app.named = Some(Instant::now() - Duration::from_secs(5));
+        let lit = cells(&mut app);
+        assert_eq!(lit.iter().map(|(c, _)| c.as_str()).collect::<String>().replace(' ', ""), "subagentscomputeruse");
+        let green = |c: &Color| matches!(c, Color::Rgb(r, g, b) if g > b && g > r || g > b);
+        assert!(lit[..9].iter().all(|(_, c)| green(c)), "{lit:?}");
+        app.born -= Duration::from_millis(700);
+        assert_ne!(cells(&mut app)[..9], lit[..9], "and they move");
+        // What it did is under the message, with the same words in the same colour.
+        feed(&mut app, "token", json!({ "state": "user", "token": "try subagents" }));
+        feed(&mut app, "token", json!({ "state": "notice", "token": "Subagents mentioned\n\n<subagents>\nx\n</subagents>" }));
+        assert!(seen(&mut app, 100, 30).iter().any(|r| r.contains("└") && r.contains("Subagents mentioned")));
+    }
+
+    #[test]
+    fn subagents_have_a_list_in_the_settings_that_stays_while_it_is_changed() {
+        let mut app = working();
+        "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        assert!(!seen(&mut app, 100, 40).iter().any(|r| r.contains("Subagents")), "an older one has none");
+        feed(&mut app, "status", json!({ "state": "subagents", "maximum": 4, "use": "balanced" }));
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("Subagents") && r.contains("when it helps, maximum 4")), "{rows:#?}");
+        // They are under headings, and the version is on a line of its own at the end.
+        let order: Vec<usize> = ["Agent", "Model & permissions", "App", "Notifications", "This chat", "Folder", "Version"].iter().map(|w| row_of(&rows, w)).collect();
+        assert!(order.is_sorted() && rows[order[6] - 1].is_empty(), "{rows:#?}");
+        "subag".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        app.key(KeyCode::Down.into());
+        feed(&mut app, "status", json!({ "state": "subagents", "maximum": 6, "use": "often" }));
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("> Recommended maximum   6")), "{rows:#?}");
+        app.key(KeyCode::Esc.into());
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Subagents") && r.contains("often, maximum 6")));
+    }
+
+    /// A chat with a title and these workers.
+    fn with_kids(app: &mut App, rows: Value) {
+        app.still.title = "Fable".into();
+        feed(app, "children", json!({ "children": rows }));
+    }
+
+    fn kid(id: &str, title: &str, state: &str) -> Value {
+        json!({ "child_id": id, "title": title, "state": state, "secs": 12.0, "ended": 5, "said": "All 12 files are there",
+                "doing": { "what": "call", "name": "shell", "args": { "command": "npm test" } } })
+    }
+
+    fn from_kid(app: &mut App, id: &str, event: Value) {
+        feed(app, "child", json!({ "child_id": id, "event": event }));
+    }
+
+    fn press(app: &mut App, code: KeyCode, with: KeyModifiers) {
+        app.key(crossterm::event::KeyEvent::new(code, with));
+    }
+
+    fn row_of(rows: &[String], what: &str) -> usize {
+        rows.iter().position(|row| row.contains(what)).unwrap_or_else(|| panic!("no {what} in\n{}", rows.join("\n")))
+    }
+
+    #[test]
+    fn how_many_workers_there_are_stands_in_a_box_on_the_edge_of_the_message() {
+        let mut app = working();
+        let before = seen(&mut app, 100, 30);
+        assert!(!before.join("\n").contains("working"));
+        with_kids(&mut app, json!([kid("a", "Left", "running"), kid("b", "Right", "waiting_user"), kid("c", "Old", "done")]));
+        let rows = seen(&mut app, 100, 30);
+        let y = row_of(&rows, "│ 1 needs you · 1 working │");
+        let x = rows[y].chars().position(|c| c == '1').unwrap() - 2;
+        let at = |y: usize, x: usize| rows[y].chars().nth(x);
+        assert_eq!((at(y - 1, x), at(y + 1, x)), (Some('╭'), Some('┴')), "{}", rows.join("\n"));
+        // Whatever light is on the box, the line it stands on is one colour from end to end.
+        app.hover = Some(Position::new(x as u16 + 3, y as u16));
+        for _ in 0..12 {
+            app.born -= Duration::from_millis(90);
+            let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            term.draw(|f| draw(f, &mut app)).unwrap();
+            let cells = term.backend().buffer();
+            let foot: Vec<Color> = (x as u16 - 2..x as u16 + 28).map(|x| cells[(x, y as u16 + 1)].fg).collect();
+            assert!(foot.iter().all(|c| *c == foot[0]), "{foot:?}");
+        }
+        app.hover = None;
+        // The same press that opens the board closes it, by the key too.
+        click(&mut app, x as u16 + 3, y as u16);
+        assert_eq!(app.view, View::Board);
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert_eq!(app.view, View::Chat);
+        // A window with no room for the box has the words, and one with no workers has neither.
+        assert!(seen(&mut app, 56, 16).join("\n").contains("1 needs you"));
+        assert!(seen(&mut app, 40, 16).join("\n").contains("1 needs you"));
+        with_kids(&mut app, json!([]));
+        assert_eq!(row_of(&seen(&mut app, 100, 30), "high"), row_of(&before, "high"));
+    }
+
+    #[test]
+    fn the_board_says_what_each_is_doing_and_opens_them() {
+        let mut app = working();
+        let asks = json!({ "id": "q", "kind": "app", "app": "Safari" });
+        let mut needs = kid("b", "Right", "waiting_user");
+        needs["ask"] = asks;
+        let mut mine = kid("m", "Mine", "running");
+        mine["priority"] = true.into();
+        with_kids(&mut app, json!([kid("a", "Left", "running"), needs, mine, kid("c", "Old", "done")]));
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        let rows = seen(&mut app, 110, 34);
+        let order: Vec<usize> = ["Needs you", "Right", "Working", "▲ Fable", "▲ Mine", "Left", "Finished", "Old"].iter().map(|w| row_of(&rows[4..], w)).collect();
+        assert!(order.is_sorted(), "{}", rows.join("\n"));
+        assert!(rows.iter().any(|r| r.contains("Right") && r.contains("Asking to use Safari") && r.contains("12s")));
+        assert!(rows.iter().any(|r| r.contains("Left") && r.contains("Running npm test")));
+        assert!(rows.iter().any(|r| r.contains("Old") && r.contains("All 12 files are there") && r.contains(" ago")));
+        // What needs somebody is chosen already.
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Kid("b".into()));
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Board);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Chat, "the first row is the chat itself");
+    }
+
+    #[test]
+    fn a_worker_is_a_chat_like_any_other_and_the_one_behind_it_goes_on() {
+        let mut app = working();
+        with_kids(&mut app, json!([kid("a", "Left", "running")]));
+        app.draft.set("half a thought");
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        app.draft.set("for the board");
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert_eq!(app.draft.plain().as_deref(), Some("for the board"));
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        app.kids.at = Pick::Kid("a".into());
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        app.loading = true;
+        assert!(seen(&mut app, 100, 30).join("\n").contains("Opening..."));
+
+        feed(&mut app, "child", json!({ "child_id": "a", "opened": true }));
+        from_kid(&mut app, "a", json!({ "type": "status", "id": "l", "data": { "state": "session", "session_id": "a", "title": "Left", "model": "small" } }));
+        from_kid(&mut app, "a", json!({ "type": "token", "id": "1", "data": { "state": "user", "token": "Count **them**", "sender": "agent", "running": 65.0, "tokens": 900 } }));
+        from_kid(&mut app, "a", json!({ "type": "token", "id": "1", "data": { "state": "content", "token": "There are **two**" } }));
+        feed(&mut app, "child", json!({ "child_id": "a", "ready": true }));
+        from_kid(&mut app, "a", json!({ "type": "token", "id": "1", "data": { "state": "content", "status": "running", "token": " so far" } }));
+        let rows = seen(&mut app, 100, 30);
+        let screen = rows.join("\n");
+        assert!(screen.contains("‹ Fable · working / Left · working"), "{screen}");
+        assert!(screen.contains("» Count them") && screen.contains("There are two so far") && !screen.contains("**two"), "{screen}");
+        assert!(screen.contains("1m 05s") && screen.contains("small") && screen.contains(STOP_OR_BACK), "{screen}");
+        assert!(!screen.contains("half a thought") && !screen.contains("look at the codebase"), "{screen}");
+
+        with_kids(&mut app, json!([kid("a", "A name that is much too long for a window as small as this one", "running")]));
+        let small = seen(&mut app, 50, 20);
+        assert!(small.iter().any(|row| row.ends_with("... · working")));
+        // With room for one of the keys it is the way back, and it stays beside what is typed.
+        app.draft.set("And the rest?");
+        let small = [small, seen(&mut app, 50, 20)].map(|rows| rows.join("\n"));
+        assert!(small.iter().all(|screen| screen.contains(BACK) && !screen.contains(STOP_OR_BACK)), "{small:#?}");
+        app.draft.clear();
+        with_kids(&mut app, json!([kid("a", "Left", "running")]));
+
+        // The chat goes on behind it, and what it asks is not asked here.
+        token(&mut app, "content", json!("Meanwhile."));
+        feed(&mut app, "permission", json!({ "kind": "permission", "name": "shell", "args": { "command": "rm x" } }));
+        std::thread::sleep(cuacode_term::ask::ASK_AFTER);
+        app.pump();
+        let screen = seen(&mut app, 100, 30).join("\n");
+        assert!(app.prompt.is_none() && !screen.contains("rm x") && !screen.contains("Meanwhile") && screen.contains("Fable · needs you"), "{screen}");
+        // Another worker is not this one.
+        from_kid(&mut app, "z", json!({ "type": "token", "id": "1", "data": { "state": "content", "status": "running", "token": "Elsewhere" } }));
+        assert!(!seen(&mut app, 100, 30).join("\n").contains("Elsewhere"));
+
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Board, "going back stops nothing");
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_ne!(app.pill(), Some(Pill::Stopping), "one too many on the way back");
+        assert_eq!((app.view.clone(), app.draft.plain().as_deref()), (View::Chat, Some("half a thought")));
+        std::thread::sleep(cuacode_term::ask::ASK_AFTER);
+        app.pump();
+        let screen = seen(&mut app, 100, 30).join("\n");
+        assert!(app.prompt.is_some() && screen.contains("rm x") && screen.contains("Meanwhile"), "{screen}");
+    }
+
+    #[test]
+    fn a_worker_asks_in_its_own_chat_until_somebody_answers() {
+        let mut app = working();
+        with_kids(&mut app, json!([kid("a", "Left", "waiting_user")]));
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        feed(&mut app, "child", json!({ "child_id": "a", "opened": true }));
+        let ask = json!({ "type": "permission", "id": "q1", "data": { "kind": "permission", "name": "shell", "args": { "command": "npm publish" } } });
+        from_kid(&mut app, "a", ask);
+        feed(&mut app, "child", json!({ "child_id": "a", "ready": true }));
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.prompt.is_some(), "the enter that opened it does not answer it");
+        assert!(seen(&mut app, 100, 30).join("\n").contains("npm publish"), "it was opened to be answered");
+        from_kid(&mut app, "a", json!({ "type": "status", "id": "other", "data": { "type": "answered" } }));
+        assert!(app.prompt.is_some(), "that was another request");
+        from_kid(&mut app, "a", json!({ "type": "status", "id": "q1", "data": { "type": "answered" } }));
+        assert!(app.prompt.is_none());
+    }
+
+    #[test]
+    fn what_the_workers_came_back_with_is_a_line_each_that_opens() {
+        let mut app = working();
+        let told = "2 updates from workers: Left finished, Right failed\n\n<child_update task_id=\"t\" title=\"Left\" state=\"done\">\nAll there.\n\n- **one**\n</child_update>\n\n<child_update title=\"Right\" state=\"failed\">\nNo network\n</child_update>";
+        token(&mut app, "notice", json!(told));
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("✓ Left finished  All there.")) && rows.iter().any(|r| r.contains("✗ Right failed  No network")), "{}", rows.join("\n"));
+        assert!(!rows.join("\n").contains("child_update"));
+        let y = row_of(&rows, "Left finished");
+        click(&mut app, 8, y as u16);
+        let screen = seen(&mut app, 100, 40).join("\n");
+        assert!(screen.contains("one") && !screen.contains("**one"), "{screen}");
     }
 
     /// The target is 8 ms a frame in a release build, which this is not.

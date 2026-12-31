@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from handler import config, faults
+from handler import config, faults, mentions
 
 # What macOS has to allow: what `native/mac/allowed.py` calls it, the name in System Settings, and
 # the page it is on there.
@@ -84,13 +84,19 @@ _NAMED = re.compile(r"""(?<![\w\-/\\])
     (?![\w\-/\\]|\.\w|['\u2019]\w)""", re.I | re.X)
 
 HEAD = "Computer use mentioned"
+_DO = """which means that you open apps on their computer, look at
+their windows and do steps in them. If part of the request is in an app or can be checked in one, use
+the app, even if a command would give the same answer. If they ask you not to use apps, do not. If they
+only ask a question about computer use, or no app is needed, answer normally."""
 _NOTE = f"""{HEAD}
 
 <computer_use>
-The user's message mentions computer use, which means that you open apps on their computer, look at
-their windows and do steps in them. If part of the request is in an app or can be checked in one, use
-the app, even if a command would give the same answer. If they ask you not to use apps, do not. If they
-only talk about computer use, or no app is needed, answer normally.
+The user's message mentions computer use, {_DO}
+</computer_use>"""
+_BEFORE = f"""{HEAD} in the last message
+
+<computer_use>
+This message has the task. The user's last message mentions computer use, {_DO}
 </computer_use>"""
 
 
@@ -98,3 +104,8 @@ def mentioned(text: str) -> str:
     """The note for this message, or "" when it does not say it. Words they quote are not theirs."""
     own = "\n".join(line for line in (text or "").splitlines() if not line.startswith(">"))
     return _NOTE if _NAMED.search(own) else ""
+
+
+def note(text: str, records: list[dict]) -> str:
+    """The same for a message that starts a turn, which can be the task for the one before it."""
+    return mentioned(text) or (_BEFORE if mentions.waits(records, HEAD) else "")

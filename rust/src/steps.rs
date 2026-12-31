@@ -236,6 +236,8 @@ pub fn read_call(name: &str, call: &Value) -> (Kind, String) {
         "screenshot" | "describe_image" => (Kind::Look, String::new()),
         "ask_user" => (Kind::Ask, String::new()),
         "app_open" => (Kind::Open, file_name(&arg("app"), false).trim_end_matches(".app").to_string()),
+        // One line for both ways of looking.
+        "child" if arg("action") == "list" => (Kind::Other, "child status".into()),
         // By its server. The mark keeps one called `memory` apart from the tool.
         "mcp" if arg("action") == "call" && !arg("server").is_empty() => (Kind::Other, format!("{} (MCP)", arg("server"))),
         _ => {
@@ -261,6 +263,11 @@ fn own(tool: &str) -> Option<[&'static str; 4]> {
         "history" => ["Reading an earlier part of the chat", "read an earlier part of the chat", "read an earlier part of the chat", "read earlier parts of the chat # times"],
         "skill" => ["Loading a skill", "loaded a skill", "load a skill", "loaded # skills"],
         "photos" => ["Looking at pictures", "looked at pictures", "look at pictures", "looked at pictures # times"],
+        "child spawn" => ["Starting a subagent", "started a subagent", "start a subagent", "started # subagents"],
+        "child send" => ["Writing to a subagent", "wrote to a subagent", "write to a subagent", "wrote to subagents # times"],
+        "child status" => ["Checking on the subagents", "checked on the subagents", "check on the subagents", "checked on the subagents # times"],
+        "child answer" => ["Answering a subagent", "answered a subagent", "answer a subagent", "answered subagents # times"],
+        "child cancel" => ["Stopping a subagent", "stopped a subagent", "stop a subagent", "stopped # subagents"],
         "roster init" => ["Checking which agents are running", "checked which agents are running", "check which agents are running", "checked which agents are running # times"],
         "roster message" => ["Messaging an agent", "messaged an agent", "message an agent", "sent # messages to agents"],
         "todo plan" => ["Making a plan", "made a plan", "make a plan", "made a plan # times"],
@@ -551,6 +558,18 @@ pub fn now(log: &Transcript) -> Option<String> {
     let title = step_name(log, row).filter(|_| kind == Kind::Run);
     let said = title.unwrap_or_else(|| phrase(words(kind, &target).0, &object(kind, &target, false)));
     Some(if of > 1 { format!("{said} ({n} of {of})") } else { said })
+}
+
+/// The same for a call that is in no transcript here.
+pub fn doing(name: &str, call: &Value) -> String {
+    let (kind, target) = read_call(name, call);
+    phrase(words(kind, &target).0, &object(kind, &target, false))
+}
+
+/// The same as something that is still to be done: `run npm test`.
+pub fn to_do(name: &str, call: &Value) -> String {
+    let (kind, target) = read_call(name, call);
+    phrase(words(kind, &target).2, &object(kind, &target, false))
 }
 
 /// What is going on between two calls, while there is a window being worked in.

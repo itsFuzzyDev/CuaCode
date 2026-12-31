@@ -108,6 +108,9 @@ class IPC:
         # Whether the model takes pictures, which the worker knows.
         self.sees: Callable[[], bool] = lambda: True
         self._cancel = threading.Event()
+        # Set while the chat that started this one is not on the screen: the turn holds
+        # before its next request or call. See `handler/children.py`.
+        self.paused = threading.Event()
         # Handed straight to generate(), which clears it as it consumes it:
         # one press moves one call.
         self.background = threading.Event()
@@ -209,12 +212,17 @@ class IPC:
         idle agent peer mail the round seam is already going to deliver."""
         return self._running.is_set()
 
+    def hold(self):
+        """Wait here for as long as the turn is paused. A cancel ends the wait."""
+        while self.paused.is_set() and not self.cancelled(): time.sleep(0.05)
+
     def begin_run(self):
         """Drop anything that arrived while idle so it cannot act on the next
         run. A background press with nothing running was aimed at nothing."""
         self._cancel.clear()
         self.background.clear()
-        self._eof.clear()
+        # Not `_eof`: a frontend that is gone stays gone, and a turn that starts as it leaves,
+        # such as one for the result of a child, would have the worker run on for ever.
         # Last, after the two clears: setting it earlier would hold back a chat
         # envelope belonging to the run that has not started, stranding it a turn.
         self._running.set()
@@ -262,7 +270,8 @@ class IPC:
             self.send("status", {"type": "chat_read", **spoken(d, self.sees())}, id_=e.id)
             text = d.get("text") or ""
             images = [a for a in (d.get("images") or []) if isinstance(a, dict) and a.get("b64")]
-            if text.strip() or images: out.append({"text": text, "images": images, **({"voice": d["voice"]} if d.get("voice") else {})})
+            if text.strip() or images:
+                out.append({"text": text, "images": images, **{k: d[k] for k in ("voice", "sender") if d.get(k)}})
         return out
 
     def stop(self):

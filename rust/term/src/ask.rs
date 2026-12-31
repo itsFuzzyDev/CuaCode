@@ -49,6 +49,8 @@ pub struct Ask {
     /// What the worker says it wants: `ask_user` for a question, a tool's name
     /// for a permission.
     pub name: String,
+    /// What a permission would let it do, in words: `run npm test`.
+    pub call: String,
     /// What is being asked. For a permission this is the model's own sentence
     /// about why, and empty when there is none.
     pub question: String,
@@ -129,7 +131,7 @@ impl Ask {
             if ev.env.data.get("question").is_some() { "question".to_string() }
             else { "permission".to_string() }
         } else { kind };
-        let asked = Ask { id: ev.env.id.clone(), kind, name, question,
+        let asked = Ask { id: ev.env.id.clone(), kind, call: cuacode::steps::to_do(&name, &ev.env.data["args"]), name, question,
                           detail: ev.env.data.get("detail").and_then(|v| v.as_str())
                               .unwrap_or("").to_string(),
                           // Zero is the first option when there is one, and the

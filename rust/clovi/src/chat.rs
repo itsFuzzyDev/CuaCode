@@ -17,7 +17,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::blocks::{self, Piece};
-use crate::composer::{goal, named, skills};
+use crate::composer::{Topic, goal, named, skills};
 use crate::icons;
 use crate::menu::Item;
 use crate::prose::{self, Refs};
@@ -433,10 +433,20 @@ impl Chat {
         let start = self.lines.len();
         let inner = width.saturating_sub(self.margin - 2);
         // The dot that is in the message box while somebody talks.
-        let sign = if *voice { ("\u{25cf}", theme::blue()) } else { (">", theme::gray()) };
+        let sign = match (log.from_agent(row), voice) {
+            (true, _) => icons::robot(),
+            (_, true) => ("\u{25cf}", theme::blue()),
+            _ => (">", theme::gray()),
+        };
         let mark = |first| if first { Some(sign) } else { None };
         let mut paint = Paint::new(text, theme::raised(), theme::bright());
-        for line in text.split('\n') {
+        // What a model writes has markdown in it, and what a person types is shown as typed.
+        let (written, typed) = if log.from_agent(row) { (formatted(text, fg(theme::bright()), inner.saturating_sub(self.margin)), "") } else { (Vec::new(), text.as_str()) };
+        for runs in &written {
+            let first = mark(self.lines.len() == start);
+            self.wrapped(row, self.margin, first, runs, inner);
+        }
+        for line in typed.split('\n').filter(|_| written.is_empty()) {
             let first = mark(self.lines.len() == start);
             // What it is a reply to has a bar beside it, as a quote in an answer does.
             if let Some(quoted) = line.strip_prefix("> ").or((line == ">").then_some("")) {
@@ -780,6 +790,29 @@ impl Chat {
                     self.wrapped(row, self.margin, elbow(n), &runs, width);
                 }
             }
+            // What the workers came back with, a line for each. Opened, it is all of what they said.
+            Row::Notice { .. } if !updates(log.told(row)).is_empty() => {
+                for (title, state, said) in updates(log.told(row)) {
+                    let (mark, did, colour) = match state {
+                        "done" => ("✓", "finished", theme::green()),
+                        "failed" => ("✗", "failed", theme::red()),
+                        "cancelled" => ("■", "was stopped", theme::gray()),
+                        _ => ("?", "has a question", theme::work(Kind::Ask)),
+                    };
+                    let mut runs = vec![(title.to_string(), fg(theme::text())), (format!(" {did}"), fg(colour))];
+                    if !look.is_open(row) {
+                        runs.push((format!("  {}", crate::draw::flat(said.lines().next().unwrap_or(""))), fg(theme::gray())));
+                    }
+                    let at = self.lines.len();
+                    self.one(row, Some(Press::Toggle(row)), runs, width);
+                    self.lines[at].line.spans[0] = Span::styled(lead(self.margin, Some((mark, colour))).0, fg(colour));
+                    if look.is_open(row) {
+                        for runs in formatted(&said, fg(theme::soft()), width.saturating_sub(self.margin + 2)) {
+                            self.wrapped(row, self.margin + 2, None, &runs, width);
+                        }
+                    }
+                }
+            }
             // The answer to a command is read, not glanced at. Anything the runtime says
             // while a turn is running is one line of it until it is opened.
             Row::Notice { head, mood, .. } => {
@@ -940,11 +973,40 @@ fn beside(with: &Context) -> Option<String> {
 /// The row of a notice the model reads and a person is only told of.
 fn for_the_model(log: &Transcript, block: &Block) -> Option<usize> {
     let Block::Other(row) = block else { return None };
-    matches!(log.rows[*row], Row::Notice { hidden, .. } if hidden > 0).then_some(*row)
+    matches!(log.rows[*row], Row::Notice { hidden, .. } if hidden > 0 && updates(log.told(*row)).is_empty()).then_some(*row)
+}
+
+/// What a notice says of the workers: the name of each, how it is, and what it said. One that
+/// asks something has no state.
+fn updates(told: &str) -> Vec<(&str, &str, String)> {
+    let mut out: Vec<(&str, &str, String)> = Vec::new();
+    let mut end = None;
+    for line in told.lines() {
+        match (end, out.last_mut()) {
+            (Some(tag), _) if line == tag => end = None,
+            (Some(_), Some((.., said))) => {
+                said.push_str(line);
+                said.push('\n');
+            }
+            _ => {
+                end = match line.split(' ').next() {
+                    Some("<child_update") => Some("</child_update>"),
+                    Some("<child_question") => Some("</child_question>"),
+                    _ => continue,
+                };
+                out.push((attribute(line, "title"), attribute(line, "state"), String::new()));
+            }
+        }
+    }
+    out
+}
+
+fn attribute<'a>(tag: &'a str, name: &str) -> &'a str {
+    tag.split_once(&format!(" {name}=\"")).and_then(|(_, rest)| rest.split('"').next()).unwrap_or("")
 }
 
 /// What the message asked for by its name, out of what went to the model beside it: the skills
-/// that were loaded, computer use, and what is said about a goal. One note can have several.
+/// that were loaded, computer use, subagents, and what is said about a goal. One note can have several.
 fn asked(told: &str) -> Vec<Vec<Run>> {
     let (mut out, mut head) = (Vec::new(), "");
     let gray = fg(theme::gray());
@@ -954,8 +1016,15 @@ fn asked(told: &str) -> Vec<Vec<Run>> {
             && ["Loaded the skill ", "skill loaded: "].iter().any(|said| head.strip_prefix(said) == Some(name))
         {
             out.push(vec![("Loaded the skill ".into(), gray), (name.to_string(), theme::skill(theme::page()))]);
-        } else if line == "<computer_use>" && head == "Computer use mentioned" {
-            out.push(icons::pointer().into_iter().chain([("Computer use".into(), fg(theme::computer())), (" mentioned".into(), gray)]).collect());
+        } else if let Some((name, rest)) = head.split_once(" mentioned")
+            && let Some(topic) = match (line, name) {
+                ("<computer_use>", "Computer use") => Some(Topic::Computer),
+                ("<subagents>", "Subagents") => Some(Topic::Agents),
+                _ => None,
+            }
+        {
+            // The rest says so when it was in the message before this one.
+            out.push(topic.icon().into_iter().chain([(name.to_string(), fg(topic.colour())), (format!(" mentioned{rest}"), gray)]).collect());
         } else if line == "<goal>" && head.starts_with("Goal ") {
             out.push(verb(head, theme::work(Kind::Think), gray));
         }
@@ -1019,7 +1088,9 @@ type Mark = Option<(&'static str, Color)>;
 /// The margin of one line, its mark two columns before the text.
 fn lead(margin: usize, mark: Mark) -> Run {
     let (mark, colour) = mark.unwrap_or((" ", theme::gray()));
-    (format!("{}{mark} ", " ".repeat(margin.saturating_sub(2))), fg(colour))
+    // A picture is two columns wide, with the air after it in it.
+    let air = if icons::is_picture(mark) { "" } else { " " };
+    (format!("{}{mark}{air}", " ".repeat(margin.saturating_sub(2))), fg(colour))
 }
 
 /// How wide the labels in `still_known` are.
@@ -1096,12 +1167,12 @@ fn hanging(runs: &[Run]) -> (Vec<Run>, Vec<Run>) {
 }
 
 /// Draws the lines of one message as they looked in the message box: chips, skills, `/goal` and
-/// computer use in their colours.
+/// what is named in plain words in their colours.
 pub struct Paint {
     ground: Color,
     plain: Style,
-    /// The icon of computer use, until the first words that name it take it.
-    icon: Option<Run>,
+    /// The topics that have had their icon, which goes before the first words that name one.
+    signed: Vec<Topic>,
     /// Whether `/goal` is still to come. It is the first word of the message.
     goal: bool,
 }
@@ -1110,7 +1181,7 @@ impl Paint {
     /// For the message `text`, drawn in the colour `words` on `ground`.
     pub fn new(text: &str, ground: Color, words: Color) -> Paint {
         let goal = goal(&text.chars().collect::<Vec<_>>()).is_some();
-        Paint { ground, plain: fg(words), icon: icons::pointer(), goal }
+        Paint { ground, plain: fg(words), signed: Vec::new(), goal }
     }
 
     pub fn line(&mut self, line: &str, look: &Look) -> Vec<Run> {
@@ -1139,15 +1210,16 @@ impl Paint {
     fn words(&mut self, text: &str, look: &Look) -> Vec<Run> {
         let said: Vec<char> = text.chars().collect();
         let skills = skills(&said, |name| look.skills.iter().any(|item| item.value == name));
-        let mut found: Vec<_> = named(&said).into_iter().map(|at| (at, false)).chain(skills.into_iter().map(|at| (at, true))).collect();
-        found.sort_unstable();
+        let mut found: Vec<_> = named(&said).into_iter().map(|(from, to, topic)| (from, to, Some(topic))).chain(skills.into_iter().map(|(from, to)| (from, to, None))).collect();
+        found.sort_unstable_by_key(|&(from, ..)| from);
         let (mut out, mut at) = (Vec::new(), 0);
-        for ((from, to), skill) in found {
+        for (from, to, topic) in found {
             out.push((said[at..from].iter().collect(), self.plain));
-            if !skill {
-                out.extend(self.icon.take());
+            if let Some(topic) = topic.filter(|topic| !self.signed.contains(topic)) {
+                out.extend(topic.icon());
+                self.signed.push(topic);
             }
-            out.push((said[from..to].iter().collect(), if skill { theme::skill(self.ground) } else { fg(theme::computer()) }));
+            out.push((said[from..to].iter().collect(), topic.map_or_else(|| theme::skill(self.ground), |topic| fg(topic.colour()))));
             at = to;
         }
         out.push((said[at..].iter().collect(), self.plain));
@@ -1272,6 +1344,8 @@ mod tests {
             said(&[docs, skill("ship", "Loaded the skill other"), computer.into()]),
             ["> $ship it", "└ Loaded the skill ship", "└ Computer use mentioned", "+ Also sent: 1 unread project doc"]
         );
+        let before = r"Subagents mentioned in the last message\n\n<subagents>\nfor the model\n</subagents>";
+        assert_eq!(said(&[before.into()]), ["> $ship it", "└ Subagents mentioned in the last message"]);
         // Sent while it worked, all of it is one note.
         let one = [skill("ship", "x"), skill("tidy", "x"), computer.into()].join(r"\n\n");
         assert_eq!(said(&[one]), ["> $ship it", "└ Loaded the skill ship", "└ Loaded the skill tidy", "└ Computer use mentioned"]);

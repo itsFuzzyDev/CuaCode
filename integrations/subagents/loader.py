@@ -13,7 +13,7 @@ from pathlib import Path
 
 from tools.loader import parse_frontmatter
 from handler import catalog, faults
-from handler.agent.subagent import AgentSpec
+from handler.agent.ephemeral import AgentSpec
 
 _cache = None
 

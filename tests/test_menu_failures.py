@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A menu that could not be read says so instead of saying "nothing installed".
 
-Five tools put their list in their own description, and each one caught every
+Four tools put their list in their own description, and each one caught every
 exception from its loader and returned {} or []. describe() then told the model
 "No skills are installed", "No subagents are installed", "No workflows are
 installed", "No MCP servers are registered", "Nothing remembered yet" -- five
@@ -35,7 +35,6 @@ def raises(*a, **k):
 #  what describe() used to say, and what has to appear in its place)
 CASES = [
     ("tools.skill.main", "skills", "load_skills", "No skills are installed"),
-    ("tools.agent.main", "agents", "load_agents", "No subagents are installed"),
     ("tools.workflow.main", "wf", "listing", "No workflows are installed"),
     ("tools.mcp.main", "loader", "load_servers", "No MCP servers are registered"),
 ]

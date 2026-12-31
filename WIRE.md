@@ -12,6 +12,7 @@ result.
 ```bash
 python3 main.py            # serve
 python3 main.py --detached # serve, permission mode forced to "off" (a hosted box)
+python3 main.py --child ID # serve one agent that chat ID started (the worker of ID runs this)
 python3 main.py --wire     # print the commands this build answers, and exit
 ```
 
@@ -57,10 +58,11 @@ Wait for it before sending anything. `state: ready` is not repeated.
 
 `action` picks the handler. `python3 main.py --wire` lists all of them with the
 `data` fields each one reads and whether it answers while a turn is running.
-There are four groups:
+There are five groups:
 
 - **a turn** — `chat`, plus `cancel`, `background`, `permission.mode`.
 - **the conversation** — `session.*`, `project.*`.
+- **the agents it has started** — `child.*`, below.
 - **settings** — `provider.*`, `model.list`, `vision.use`, and `helper.list` /
   `helper.use`: which model looks at images, names steps, summarizes
   the old parts of a compacted chat, approves tool calls and checks goals.
@@ -73,6 +75,10 @@ There are four groups:
   knows, and `choices` is what to offer. `window` is the model's context, 0 where nobody knows.
   `compact.set` takes a `key` and a `value`, answers the same, and holds from the next request
   of a turn that is running.
+  `subagents.list` answers with a `status` whose `state` is `subagents`: `use`, which is `balanced`,
+  `often`, `most` or `asked`, and `maximum`, how many the agent is told to run at the same time at
+  most, or 0 for no number. `subagents.step` takes one of the two as its `key`, turns it on to its
+  next choice and answers the same.
   `model.list` takes a provider's `name`, or none for the one in use. It is answered up to
   three times: with the list from last time, with the provider's own, and once more when new
   models have been looked up. All but the last have `more`. `info` has each model's `window`
@@ -157,7 +163,8 @@ replayed `user` token has it too, with `picture` only `true`. A typed `answer` t
      `skills` has the `name` of each skill it still has, and `whole`, which is false when it was
      given only the path of the skill's file.
    - `{"state":"user"}` — only on a replay, never on a live turn: the client
-     drew the user's own line when it sent it. `voice` is set on one that was sent with it. `mid` is set on one that was sent
+     drew the user's own line when it sent it. `sender` is `agent` in the chat of a child, for
+     what its parent wrote, and is absent otherwise. `voice` is set on one that was sent with it. `mid` is set on one that was sent
      while the turn before it was still running.
    - `{"state":"turn_end"}` — only on a replay, after each turn: `secs`, `tokens`
      and `how` (`done`, `cancelled`, `error`, `max_rounds`, `deadline`). `how` is empty for a
@@ -333,6 +340,53 @@ A program with nobody to ask has three answers, in order of preference:
 `--detached` forces `off` and cannot be talked out of it: a worker hosted on a
 box has no person attached by definition, and a gate there is a hang.
 
+A request to use an app has `about`, the app's name, and is a question otherwise.
+
+## The agents a chat has started
+
+The model starts them with the `child` tool, which it only has when the client can show
+them. `child.list` is how a client says so. Send it once, after `ready`. It and every change
+after it are answered by a `children` event for the chat that is open:
+
+```json
+{"type":"children","data":{"children":[{
+  "child_id":"20261228-185445-7a0d","title":"Export invoices","state":"running",
+  "priority":false,"paused":false,"stopping":false,"model":"deepseek-v4.1-flash",
+  "secs":41.2,"started":1798484085,"ended":null,
+  "doing":{"what":"call","name":"look","args":{"app":"Safari"}}}]}}
+```
+
+- `state` is `queued`, `running`, `waiting_user`, `waiting_parent`, `done`, `failed` or
+  `cancelled`. A paused one keeps its state. `secs` is how long it has worked, without pauses.
+- `doing.what` is `starting`, `thinking`, `writing` or `call`. A `call` has the tool's `name` and its
+  short `args`, and `thinking` may have the name of the `step`. A finished one has `said`, the
+  first line of its result.
+- `ask` is there while one waits for an answer: the `id` of the request, its `kind`
+  (`permission`, `question` or `app`), and `parent`, which is whether the agent is to answer it.
+- `priority` is on one that the person started. The agent cannot write to it, stop it or answer it,
+  and does not hear its result.
+
+`child.watch` puts one on the screen. It is answered by `child` events, each with the `child_id`:
+first `{"opened":true}`, then its chat so far, one `event` at a time, and `{"ready":true}`, or only an `error` when it could not be read. After that
+come its events as they happen. An `event` is a whole envelope of the kind that a chat of its own would
+send, `permission` included. Three things differ on a `user` token. `running` is on the message
+whose turn is going on, with the seconds since it began. `waiting` is on one that it has not read.
+And a message that another agent wrote is sent when it is read, because the client did not draw it.
+`child.watch` without an id ends this.
+
+- `child.input` writes to one as the person, under the id of the envelope. It is a `chat` like any
+  other: read after the step that is running, or the next turn of one that is finished.
+- `child.answer` takes the `id` of a request and the `reply` it is to have. The event
+  `{"type":"answered"}` with that id says that the request is over, whoever answered.
+- `child.new` starts one with `priority`. `child.cancel`, `child.recall`, `child.background` and
+  `child.detail` do for a child what `cancel`, `chat.recall`, `background` and `tool.detail` do
+  for the chat.
+
+They run in worker processes of their own, `main.py --child <chat>`, over this same protocol. Opening
+another chat pauses them at the next step (`pause`, `resume`), and closing the worker ends them.
+`cancel` ends the turn of the chat and stops none of them. `child.mode` is `permission.mode` for a
+turn that is already running, and only for them.
+
 ## Starting, stopping, and the conversation
 
 - `session.new` — a fresh conversation. The reply is `status` with
@@ -341,7 +395,8 @@ box has no person attached by definition, and a gate there is a hang.
 - `session.load` with `id` — status first, then the whole conversation replayed
   as the same `token` events a live turn sent (so a client draws it with code it
   already has), then `{"state":"done"}`.
-- `session.list` — every conversation's `meta.json`, newest first. Safe mid-run.
+- `session.list` — every conversation's `meta.json`, newest first, without the ones that another
+  chat started. Safe mid-run.
 - `session.delete` / `session.archive` / `session.pin` / `session.rename` /
   `session.effort` / `session.cwd`.
 - `stop` — kill background jobs, commit the session, exit 0. Closing stdin does

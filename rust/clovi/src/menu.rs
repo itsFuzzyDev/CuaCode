@@ -43,6 +43,8 @@ pub enum Kind {
     Size,
     /// Using apps: which ones, how the agent looks there, and how it is watched.
     Computer,
+    /// The agents a chat starts: how readily, and how many.
+    Agents,
     /// Talking to the chat.
     Voice,
     /// The apps it can use for longer than one chat.
@@ -80,10 +82,20 @@ impl Kind {
             Kind::Compaction => "Compaction",
             Kind::Size => "Choose a size",
             Kind::Computer => "Computer use",
+            Kind::Agents => "Subagents",
             Kind::Voice => "Dictation",
             Kind::Apps => "Apps it can use",
             Kind::Clock => "Date & time",
             Kind::Notify => "Notifications",
+        }
+    }
+
+    /// What stands before that.
+    pub fn icon(self) -> Option<&'static str> {
+        match self {
+            Kind::Computer => Some("pointer"),
+            Kind::Agents => Some("agents"),
+            _ => None,
         }
     }
 
@@ -131,6 +143,8 @@ pub struct Item {
     pub can: Option<Option<Vec<Can>>>,
     /// The heading it goes under.
     group: &'static str,
+    /// Something to know under the list, in gray and in no column.
+    pub small: bool,
 }
 
 /// One row of a list as it is drawn.
@@ -332,7 +346,7 @@ impl Menu {
             let group = self.item(n).filter(|_| self.typed.is_empty()).map_or("", |i| i.group);
             if group != last {
                 out.extend((!out.is_empty()).then_some(Slot::Gap));
-                out.push(Slot::Head(group));
+                out.extend((!group.is_empty()).then_some(Slot::Head(group)));
                 last = group;
             }
             out.push(Slot::Row(n));
@@ -568,6 +582,7 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     ("new", "clear", "Start a new chat"),
     ("resume", "", "Open an older chat"),
     ("permissions", "", "Choose when it asks for permission"),
+    ("subagents", "agents", "See the subagents of this chat, or start one"),
     ("voice", "", "Turn dictation on or off"),
     ("update", "", "Update Clovi and restart it"),
     ("restart", "", "Restart into the newest version and stay in this chat"),
@@ -575,6 +590,11 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     ("help", "", "Show the keys and commands"),
     ("quit", "", "Close Clovi"),
 ];
+
+/// Whether this command is about the screen or opens a list, and is nothing to send to a worker.
+pub fn own(name: &str) -> bool {
+    LOCAL.iter().any(|(local, ..)| *local == name) || ["provider", "model", "effort", "permissions", "cwd", "config", "context", "usage", "goal"].contains(&name)
+}
 
 /// The worker's commands and this screen's own.
 pub fn commands(reply: &Value) -> Vec<Item> {
@@ -935,13 +955,12 @@ pub struct About {
 /// The setting for what a selection does, in the file and on its row.
 pub const COPY: &str = "copy_select";
 
-pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, about: &About) -> Vec<Item> {
-    let mut out = vec![
-        Item { also: "provider effort permissions helper models", ..Item::new(Kind::Setup.title(), said(snap), "setup") },
-        Item::new("Folder", folder, "cwd"),
-    ];
-    if !compaction.is_null() {
-        out.push(Item { also: "compress summarize limit tokens", ..Item::new(Kind::Compaction.title(), compacts(compaction), "compaction") });
+pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, agents: &Value, about: &About) -> Vec<Item> {
+    let group = "Agent";
+    let mut out = vec![Item { group, also: "provider effort permissions helper models", ..Item::new(Kind::Setup.title(), said(snap), "setup") }];
+    if !agents.is_null() {
+        let said = format!("{}, maximum {}", eager(agents).0, maximum(agents));
+        out.push(Item { group, also: "child agents workers parallel delegate", ..Item::new(Kind::Agents.title(), said, "agents") });
     }
     if !apps.is_null() {
         let said = match rows(apps, "apps").count() {
@@ -950,21 +969,27 @@ pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, a
             1 => "1 app allowed".to_string(),
             n => format!("{n} apps allowed"),
         };
-        out.push(Item { also: "apps cursor preview accessibility screen recording", ..Item::new(Kind::Computer.title(), said, "computer") });
+        out.push(Item { group, also: "apps cursor preview accessibility screen recording", ..Item::new(Kind::Computer.title(), said, "computer") });
     }
+    if !compaction.is_null() {
+        out.push(Item { group, also: "compress summarize limit tokens", ..Item::new(Kind::Compaction.title(), compacts(compaction), "compaction") });
+    }
+    let group = "App";
+    out.push(Item { group, ..Item::new(Kind::Notify.title(), about.notify.said(), "notify") });
     let (time, date) = about.style.sample();
-    out.push(Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock"));
-    out.push(Item::new(Kind::Notify.title(), about.notify.said(), "notify"));
+    out.push(Item { group, ..Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock") });
     if let Some(on) = about.voice {
-        out.push(Item { also: "voice microphone", ..Item::new(Kind::Voice.title(), on, "dictation") });
+        out.push(Item { group, also: "voice microphone", ..Item::new(Kind::Voice.title(), on, "dictation") });
     }
-    out.push(Item::new("Copy what I select", if about.copy { "on" } else { "off, ctrl+c to copy" }, COPY));
+    out.push(Item { group, ..Item::new("Copy what I select", if about.copy { "on" } else { "off, ctrl+c to copy" }, COPY) });
+    let group = "This chat";
+    out.push(Item { group, ..Item::new("Folder", folder, "cwd") });
     let used = snap.context_used.max(0);
     if snap.context_max > 0 {
         let said = format!("{} of {} used", steps::amount(used), steps::amount(snap.context_max));
-        out.push(Item::new("Context", said, "context"));
+        out.push(Item { group, ..Item::new("Context", said, "context") });
     }
-    out.push(Item::new("Version", &about.version, about.does));
+    out.push(Item { small: true, also: "update", ..Item::new(format!("Version {}", about.version), "", about.does) });
     out
 }
 
@@ -1034,6 +1059,33 @@ pub fn computer(apps: &Value, preview: Size, point: Option<bool>) -> Vec<Item> {
         out.push(Item { group, also: "voice dictation mouse circle point", note: "Sends what you point at while dictating", ..Item::new("Show screen context", if point { "on" } else { "off" }, voice::POINT) });
     }
     out
+}
+
+/// How much the agent uses subagents, and what that means.
+fn eager(agents: &Value) -> (&'static str, &'static str) {
+    match text(agents, "use") {
+        "asked" => ("only when I ask", "Tells you when one would help"),
+        "often" => ("often", "Splits a task whenever it can"),
+        "most" => ("as much as possible", "Splits everything and checks the results. Uses the most tokens"),
+        _ => ("when it helps", "For long tasks and separate parts"),
+    }
+}
+
+/// How many it is told to run at the same time at most.
+fn maximum(agents: &Value) -> String {
+    match agents["maximum"].as_i64() {
+        Some(most) if most > 0 => most.to_string(),
+        _ => "none".into(),
+    }
+}
+
+/// The settings about subagents, as the worker says them.
+pub fn agents(agents: &Value) -> Vec<Item> {
+    let (much, note) = eager(agents);
+    vec![
+        Item { also: "eager delegate", note, ..Item::new("Use them", much, "use") },
+        Item { also: "count limit parallel", note: "It can go over this when a task needs more", ..Item::new("Recommended maximum", maximum(agents), "maximum") },
+    ]
 }
 
 /// The settings about talking to the chat. `there` is it while it is on, and knows the microphones.
@@ -1122,6 +1174,16 @@ fn first_sentence(said: &str) -> &str {
 /// What a chat nothing has named yet is called.
 pub const UNTITLED: &str = "Untitled";
 
+/// So many minutes ago.
+pub fn lately(minutes: i64) -> String {
+    match minutes {
+        ..1 => "just now".into(),
+        1..60 => format!("{minutes}m ago"),
+        60..1_440 => format!("{}h ago", minutes / 60),
+        _ => format!("{}d ago", minutes / 1_440),
+    }
+}
+
 /// How long ago an ISO time in UTC was, or its date once that says more.
 fn ago(iso: &str, now: i64, style: Style) -> String {
     let part = |from: usize, to: usize| iso.get(from..to).and_then(|s| s.parse::<i64>().ok());
@@ -1135,10 +1197,7 @@ fn ago(iso: &str, now: i64, style: Style) -> String {
     };
     let gone = (now - ((days(year, month, day) * 24 + hour) * 60 + minute) * 60) / 60;
     match gone {
-        ..1 => "just now".into(),
-        1..60 => format!("{gone}m ago"),
-        60..1_440 => format!("{}h ago", gone / 60),
-        1_440..10_080 => format!("{}d ago", gone / 1_440),
+        ..10_080 => lately(gone),
         _ if days(year, month, day) > now / 86_400 - 300 => style.day(year, month as usize, day, false),
         _ => style.long_ago(year, month as usize, day),
     }

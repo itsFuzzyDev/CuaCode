@@ -54,16 +54,16 @@ class Namer:
     """The small model, answering when it is told to."""
 
     def __enter__(self):
-        from handler.agent import subagent
+        from handler.agent import ephemeral
         self.asked, self.sent, self.answers = [], [], queue.Queue()
-        self.was = subagent.run, stepname.config.steps_helper
-        subagent.run = lambda spec, prompt: self.asked.append(prompt) or {"output": {"name": self.answers.get(timeout=5)}}
+        self.was = ephemeral.run, stepname.config.steps_helper
+        ephemeral.run = lambda spec, prompt: self.asked.append(prompt) or {"output": {"name": self.answers.get(timeout=5)}}
         stepname.config.steps_helper = lambda cfg=None: ("small", "one")
         return self
 
     def __exit__(self, *_):
-        from handler.agent import subagent
-        subagent.run, stepname.config.steps_helper = self.was
+        from handler.agent import ephemeral
+        ephemeral.run, stepname.config.steps_helper = self.was
 
     def send(self, kind, data): self.sent.append(data["token"])
 

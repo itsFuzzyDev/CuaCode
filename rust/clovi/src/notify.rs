@@ -131,6 +131,8 @@ pub enum News {
     Question(String),
     /// The name of the tool it wants to use.
     Permission(String),
+    /// What an agent that this chat has started waits for, and which one.
+    Worker(String),
 }
 
 /// Whether this is sent now.
@@ -172,9 +174,9 @@ impl Notices {
         self.held.retain(|held| held.ask.as_deref() != Some(ask));
     }
 
-    /// Nothing waits for an answer any more.
+    /// The agent waits for no answer any more. The ones it has started can.
     pub fn unasked(&mut self) {
-        self.held.retain(|held| held.ask.is_none());
+        self.held.retain(|held| held.ask.is_none() || matches!(held.news, News::Worker(_)));
     }
 
     /// A turn is over, with nothing to tell where somebody stopped it. Only the last one
@@ -270,7 +272,7 @@ fn said(news: &News, title: &str, words: bool) -> Note {
         News::Failed(why) if clean(why).is_empty() => "It stopped".into(),
         News::Failed(why) => format!("It stopped: {why}"),
         News::Question(question) if clean(question).is_empty() => "Needs you".into(),
-        News::Question(question) => question.clone(),
+        News::Question(asks) | News::Worker(asks) => asks.clone(),
         News::Permission(tool) => format!("It wants to use {tool}"),
     };
     Note::new(if words { title } else { NAMELESS }, &body)

@@ -12,7 +12,7 @@ has to run for it. On a Mac it is look, which this model has and gets no picture
 import platform
 
 from handler.agent.providers.base import images_of
-from handler.agent.subagent import AgentSpec, run as run_agent
+from handler.agent.ephemeral import AgentSpec, run as run_agent
 
 SYSTEM = """You are looking at an image on behalf of a model that cannot see it.
 It asked one question. Answer that question.

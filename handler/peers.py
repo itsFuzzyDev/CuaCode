@@ -201,6 +201,8 @@ def roster(sid: str) -> list[dict]:
         # Newest first from list_sessions, and one project can hold several sessions
         # under the same title, so the first sighting of a title wins.
         if not other or other == sid or other in seen: continue
+        # A child answers to the chat that started it, and to nobody else.
+        if meta.get("parent"): continue
         there = str(meta.get("cwd") or "")
         if not _same_dir(there, mine): continue
         if not reachable(other): continue
@@ -270,9 +272,9 @@ def target(to: str) -> dict | None:
     want = (to or "").strip()
     if not want: return None
     for meta in store.list_sessions():
-        if str(meta.get("id") or "") == want: return meta
+        if str(meta.get("id") or "") == want: return None if meta.get("parent") else meta
     hits = [m for m in store.list_sessions()
-            if name(str(m.get("id") or ""), m).lower().startswith(want.lower())]
+            if not m.get("parent") and name(str(m.get("id") or ""), m).lower().startswith(want.lower())]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -318,8 +320,8 @@ def drain(sid: str) -> list[dict]:
     land in an agent that is not the one being talked to.
     """
     try:
-        from handler.agent import subagent
-        if subagent.depth() > 0: return []
+        from handler.agent import ephemeral
+        if ephemeral.depth() > 0: return []
     except Exception as e:
         # The guard that keeps a subagent out of its parent's mailbox could not
         # run, so it did not guard: said rather than assumed to have worked.

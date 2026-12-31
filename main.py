@@ -34,4 +34,6 @@ if "--wire" in argv:
     print(json.dumps(wire_doc(), indent=2))
     sys.exit(0)
 
-serve(Worker(IPC(), detached="--detached" in argv))
+# A worker that another one runs, for an agent that chat started: `--child <that chat>`.
+parent = argv[argv.index("--child") + 1] if "--child" in argv[:-1] else ""
+serve(Worker(IPC(), detached="--detached" in argv, parent=parent))

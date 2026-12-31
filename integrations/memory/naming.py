@@ -104,7 +104,7 @@ def _opening(records: list, limit: int = 8) -> str:
     return "\n\n".join(parts)[:4000]
 
 def _work(sid: str, opening: str, current: str, provider: str, model: str):
-    from handler.agent.subagent import AgentSpec, run as run_agent
+    from handler.agent.ephemeral import AgentSpec, run as run_agent
     out = {"sid": sid, "title": "", "confident": False}
     try:
         prompt = (f"Current label: {current!r}\n\n" if current else "") + \

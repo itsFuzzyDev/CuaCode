@@ -18,7 +18,7 @@ import threading
 
 from handler import catalog
 from handler.agent import flow
-from handler.agent.subagent import AgentSpec, run as run_agent
+from handler.agent.ephemeral import AgentSpec, run as run_agent
 
 # A runaway loop in a workflow spends real money, and the loop that does it is
 # usually a while() whose exit condition never became true. This is the backstop,

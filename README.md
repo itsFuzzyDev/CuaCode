@@ -237,8 +237,8 @@ and yours win if the names clash.
 
 - **a skill**, `skills/<name>/SKILL.md`: instructions it loads only when they are
   needed, or when you type `$name`
-- **a subagent**, `subagents/<name>.md`: one model run with its own job, tools and
-  answer shape
+- **a subagent**, `subagents/<name>.md`: one step of a workflow, a model run with its
+  own job, tools and answer shape
 - **a workflow**, `workflows/<name>.py`: several subagents in a fixed order
 - **an MCP server**, `mcp/servers.json`: tools somebody else wrote
 - **a scheduled agent**, `scheduled/<name>/`: a prompt, a trigger, and its own

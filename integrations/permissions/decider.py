@@ -12,7 +12,7 @@ provider that cannot be reached, all of them refuse. The cost of a needless
 prompt is one less tool call; the cost of a missed one is whatever the call did.
 """
 import json
-from handler.agent.subagent import AgentSpec, run as run_agent
+from handler.agent.ephemeral import AgentSpec, run as run_agent
 
 
 SYSTEM = """You check tool calls for safety. Decide whether one tool call may run without

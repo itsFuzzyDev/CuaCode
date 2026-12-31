@@ -2,8 +2,12 @@
 
 Three ways to extend the agent without touching its code. A **subagent** is one
 model run with its own system prompt, its own tools and a schema it has to
-fill. A **workflow** is a script that runs several of them in a fixed order. A
-**skill** is instructions the agent loads when it needs them.
+fill. A **workflow** is a script that runs several of them in a fixed order, and
+the only thing that runs one. A **skill** is instructions the agent loads when it
+needs them.
+
+None of these is a worker, the full agent in its own chat that the child tool
+starts. Nothing has to be written for one. See `handler/children.py`.
 
 All three load from two places: the ones here ship with the app, the ones in
 `~/.cuacode/` are yours, and a name collision goes to yours. Everything is
@@ -26,7 +30,7 @@ tool's `Description.md` uses.
 ```markdown
 ---
 name: reviewer
-description: One line. The main agent reads this to decide whether to call you.
+description: One line. What it does and what it returns.
 tools: [file, shell]      # names from tools/. [] means none. "*" means all.
 model: gpt-5.6-mini       # optional -- a smaller model than the conversation's
 provider: openai          # optional -- a different configured provider entirely

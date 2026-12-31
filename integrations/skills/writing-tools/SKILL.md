@@ -6,7 +6,7 @@ A tool is a folder in `tools/` with three files. It is loaded the next time
 the worker starts, without registration.
 
 Write a tool only when the agent needs to do something it cannot do yet. For a
-job the user wants to repeat, write a subagent or a workflow.
+job the user wants to repeat, write a skill or a workflow.
 
 ```
 tools/<name>/
@@ -74,7 +74,7 @@ def run(args: dict, ctx) -> dict:
 
 ### Runtime description and schema
 
-If the tool depends on the machine, such as on which subagents are installed,
+If the tool depends on the machine, such as on which workflows are installed,
 define one of these in `main.py`:
 
 ```python
@@ -85,7 +85,7 @@ def schema() -> dict: ...             # replaces InputSchema.json
 Both are called every turn, so changes show up without a restart. Keep them fast,
 and never let them raise. To vary one part of the text, put a slot such as
 `{opening_apps}` in `Description.md` and fill it in `describe`. `tools/shell` does
-this, and `tools/agent/main.py` is a complete example.
+this, and `tools/workflow/main.py` is a complete example.
 
 ## Check it
 

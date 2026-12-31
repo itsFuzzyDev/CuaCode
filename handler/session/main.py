@@ -107,12 +107,15 @@ class Session:
     # Every record is stamped when it happens, so no second field is needed.
     # replay only reads the keys it knows, so `ts` never reaches the provider.
     def add_user(self, text: str, images: list = None, note: bool = False,
-                 said: list = None, show: str = None, clock: str = "", voice: bool = False):
+                 said: list = None, show: str = None, clock: str = "", voice: bool = False,
+                 sender: str = ""):
         # Asked before the record is appended, and at all because add_user also carries
         # runtime notices: a background job finishing must not name the conversation.
         first = not any(r.get("t") == "user" for r in self._records) and \
                 not any(r.get("t") == "user" for r in self._pending)
         rec = {"t": "user", "ts": store.now_iso(), "text": text}
+        # Who wrote it, where that is not the person: `agent` for the one that started this chat.
+        if sender == "agent": rec["sender"] = sender
         # Runtime text the worker put in front of the model rather than the person's own
         # words: a stale todo, a steer note, a job that finished. Still a user record,
         # because that is the turn the provider was handed -- but a reopened

@@ -313,13 +313,13 @@ def report(sess, settings: dict, ctx=None, messages: list = None, last: dict = N
 
 # Blocks the runtime writes into a user message, which are not the person's words.
 _NOTES = re.compile(r"<(recall-memories|recall-sessions|project_docs|background_jobs|todo_status|interrupted"
-                    r"|connection_lost|skill|peer_message)\b.*?</\1>", re.S)
+                    r"|connection_lost|skill|peer_message|child_update|child_question|computer_use|subagents|subagents_running|subagent_settings)\b.*?</\1>", re.S)
 _SUMMARY = re.compile(r"<compacted>.*?</compacted>", re.S)
 
 # What came back from a tool, said as what it is. Any other tool goes by its name.
 RESULTS = {"file": "Files it read and changed", "shell": "Command output", "WebFetch": "Web pages",
            "WebSearch": "Web searches", "memory": "Memories it opened", "todo": "To-do list",
-           "agent": "Subagent answers", "skill": "Skills it opened", "history": "Older parts it reopened",
+           "child": "Results from subagents", "agent": "Subagent answers", "skill": "Skills it opened", "history": "Older parts it reopened",
            "mcp": "MCP results", "background": "Background command output",
            "describe_image": "Image descriptions"}
 

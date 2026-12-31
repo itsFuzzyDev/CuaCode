@@ -19,14 +19,14 @@ tools:
 - [x] shell (command, cwd, timeout) - login shell, cwd persists across calls
 - [x] WebFetch (url, goal, mode) - fetched here, trafilatura only turns html into md. digest mode runs a subagent over the page and returns a validated dict instead of the page
 - [ ] WebSearch (query) - stub, returns not-implemented
-- [x] agent (agent, prompt) - runs one subagent from integrations/subagents or ~/.cuacode/subagents
+- [x] child (action, task, ...) - other agents, each in its own chat and worker, run by handler/children.py
 - [x] workflow (workflow, args) - runs one script from integrations/workflows or ~/.cuacode/workflows
 - [x] skill (skill) - loads one SKILL.md from integrations/skills or ~/.cuacode/skills
 - [x] mcp (action: list/load/call/stop) - reaches MCP servers registered in ~/.cuacode/mcp/servers.json. load returns one server's tool schemas, call runs one; only server names are in context until then. See integrations/mcp/README.md
 
 A tool whose options only exist at runtime can define describe(body) and/or
 schema() in main.py; the loader calls them instead of reading Description.md's
-body and InputSchema.json. That is how agent and workflow offer the model an
+body and InputSchema.json. That is how workflow and skill offer the model an
 enum of what is actually installed on this machine. Tools that define neither
 load exactly as before.
 

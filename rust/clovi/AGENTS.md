@@ -34,7 +34,8 @@ The mockups are written out in `docs/clovi-plan.md`.
    and never characters or places, and what is over is still. Anything new that moves is
    in `App::moving`, or it stops halfway.
 5. **Borders are for the message, the pill, a panel that needs an answer, the preview
-   beside the rail and a picture.** Lists, help and settings have none.
+   beside the rail, a picture and the box that says how many subagents there are.** Lists, help and
+   settings have none.
 6. **Nothing is made up.** A time, a count or an ending the worker did not send is left
    out. An estimate has a `~`.
 7. **Nothing that was typed is lost.** Not to a resize, a panel, an update or a failed
@@ -56,6 +57,8 @@ The mockups are written out in `docs/clovi-plan.md`.
 - `chat.rs`, `blocks.rs` - the turns as lines at a width.
   A frame lays out only what changed since the last one. What a block is drawn from is in
   `Made`, so anything new that changes how one looks goes in there, or it stays as it was.
+- `kids.rs` - the subagents of this chat: what each of them is doing in words, and the lines of
+  the board that lists them.
 - `composer.rs` - the message: characters and chips, the caret, wrapping.
 - `restart.rs` - `/restart`. The newest version is tried with a copy of the chat before this
   one leaves, and one that breaks later goes back to the copy of the one before.
@@ -101,6 +104,8 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
 
 - **The marks of `needs_you()` and `answered()` are not written here.** Some terminals show them
   as text. quik and fastrs still write them.
+- **The settings are in three groups**: what the agent does, how the app behaves, and this chat. The
+  version is under them on a small line (`Item::small`), which enter still updates or checks.
 - **A setting with several parts is one row and one list.** "Model & permissions", "Compaction", "Computer use",
   "Date & time" and "Notifications" open a list that stays when something in it is chosen, and esc goes back
   to the settings.
@@ -118,17 +123,28 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
   it read and its skills, one line each, with as many names as fit. Opened, it shows the note and all
   of the paths. The worker sends the same lists it gave the model (`compacted` in `WIRE.md`).
 - **What a message asks for by its name hangs from it**: each skill that was loaded, and computer
-  use, on a `└` line. "Also sent" is for what nobody asked for. "computer use" and
-  requests such as "use my computer" light up as they are written (`composer::named`,
-  `draw::glow`). The light moves until the agent has finished with the message. Every mention is lit,
-  and the first has the icon. `handler/computer.py` matches the same words. Change both together, and
-  `rust/fixtures/computer_use.json`, which the tests of both read.
+  use and subagents, on a `└` line. "Also sent" is for what nobody asked for. "computer use",
+  requests such as "use my computer", and "subagents" light up as they are written (`composer::Topic`,
+  `draw::glow`), each in colours and with an icon of its own. The light moves until the agent has finished
+  with the message. Every mention is lit, and the first has the icon. `handler/computer.py` and
+  `handler/subagents.py` match the same words. Change both sides together, and
+  `rust/fixtures/computer_use.json` or `subagents.json`, which the tests of both read.
 - **What a message loads has a colour of its own in it**, with a little of it behind the words: a
   file (`theme::file`) and a skill (`theme::skill`), only one that there is. Something new that a
-  message can load by its name gets one too, and a `└` line. Those are still. Only computer use moves.
+  message can load by its name gets one too, and a `└` line. Those are still. Only a `Topic` moves.
   `/goal` is the only command with a colour (`theme::goal`), because it is the only one that changes
   what the model does. `goal:` has it too, once words follow (`composer::goal`). `inline.parse` has the
   same rule. Change both together, and `rust/fixtures/goal.json`, which the tests of both read.
+- **A subagent is a chat like any other** and is drawn by the same code. `App::view` says whether the chat,
+  the board or a subagent is on the screen. What belongs to one chat is in a `Room`, and the chat waits
+  in `App::parked` while another view is up, so its events are taken in there and its questions are
+  asked there. A new field of `App` that is about one chat goes in `Room` too.
+- **Going back stops nothing.** Esc leads from a subagent to the board and from there to the chat. Only
+  ctrl+x stops a subagent, and only that one. An esc that comes too soon after going back is dropped.
+- **A subagent is only ever asked about in its own chat.** The box at the message, the board and a notification
+  say that it waits. Opened, it asks at once.
+- **What subagents came back with is a line for each** in the chat, which opens on all it said
+  (`chat::updates`). What another agent wrote as a message has the robot before it.
 - **A goal is a pill over the chat** (`draw::goal_pill`) for as long as it is set. It starts in the empty
   row under the name. The person can drag it anywhere over the chat, and `goal_at` in `clovi.json`
   keeps the place as a share of the room, so that it fits any window. Under the pointer it shows the

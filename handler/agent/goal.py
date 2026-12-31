@@ -158,7 +158,7 @@ def said_since(goal: str, records: list) -> list[str]:
 
 def check(goal: dict, records: list, spent: str, ctx=None) -> dict:
     """Ask the checker. Returns `{"verdict", "reason"}`, or `{"error"}` when it gave no answer."""
-    from handler.agent.subagent import AgentSpec, run as run_agent
+    from handler.agent.ephemeral import AgentSpec, run as run_agent
     provider, model = config.goal_checker()
     spec = AgentSpec(name="goal-checker", tools=[], effort="low", max_rounds=2, system=SYSTEM, schema=SCHEMA,
                      provider=provider or None, model=model or None)

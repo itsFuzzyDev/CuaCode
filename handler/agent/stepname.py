@@ -192,7 +192,7 @@ def prompt(asked: str, think: str, ran: str, called: str = "") -> str:
 def _name(send, asked: str, thought: str, ran: str, provider: str, model: str, called: str, keep):
     """One naming. Never raises: a name is a nicety."""
     try:
-        from handler.agent.subagent import AgentSpec, run as run_agent
+        from handler.agent.ephemeral import AgentSpec, run as run_agent
         r = run_agent(AgentSpec(name="step-namer", tools=[], effort="off", max_rounds=1,
                                 system=SYSTEM, schema=SCHEMA,
                                 provider=provider, model=model or None),

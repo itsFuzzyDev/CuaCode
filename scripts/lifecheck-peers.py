@@ -101,7 +101,7 @@ cmd = peers.as_cmds(mine.id)
 check("an idle agent gets a chat cmd", len(cmd), 1)
 check("shaped as a cmd", cmd[0].type, "cmd")
 check("action is chat", cmd[0].data["action"], "chat")
-check("it says a peer sent it", "agent peers-demo" in cmd[0].data["text"])
+check("it says a peer sent it", cmd[0].data["text"].startswith(peers.head(back)) and back["from_name"] in peers.head(back))
 check("the sender rides in the tag", f'from="{back["from_name"]}"' in cmd[0].data["text"])
 check("the envelope id is the message id", cmd[0].id, back["id"])
 
@@ -127,11 +127,11 @@ check("and not twice", peers.drain(mine.id), [])
 print("a subagent does not read the worker's mailbox")
 # A subagent shares its parent's ctx, session_dir included, so a seam that trusted ctx
 # would hand a peer's words to an agent that is not the one being talked to.
-from handler.agent import subagent
+from handler.agent import ephemeral
 peers.send(mine.id, "only the worker should see this", colleague.id)
-token = subagent._depth.set(1)
+token = ephemeral._depth.set(1)
 check("the seam is silent at depth", peers.drain(mine.id), [])
-subagent._depth.reset(token)
+ephemeral._depth.reset(token)
 check("and reads again at depth 0", len(peers.drain(mine.id)), 1)
 peers.ack([r["id"] for r in peers.claimed()])
 
@@ -175,7 +175,7 @@ print("init")
 init = call({"action": "init"})
 check("init reports me", init["me"]["id"], mine.id)
 check("init reports peers", [p["id"] for p in init["peers"]], [colleague.id])
-check("init is one call not two tools", set(tools).issuperset({"roster"}) and "agent" in tools)
+check("init is one call not two tools", set(tools).issuperset({"roster", "child"}) and "agent" not in tools)
 
 print("the same directory written another way")
 # The bug this covers: cwd used to be compared as a string. A session opened from
