@@ -1,9 +1,11 @@
 # cuacode-rs
 
-CuaCode's frontend half, in Rust: three frontends over one worker, which is the
-Python process in the parent directory. The shared part is a port of the Go
-side's `core/protocol`, `core/session` and `core/runner`. No frontend is
-built into it, and it draws nothing.
+CuaCode's screens, in Rust: four of them over one worker, which is the Python
+process in the parent directory. Clovi is the default and the one that new work goes
+into. The shared part draws nothing, and no screen is built into it.
+
+[AGENTS.md](AGENTS.md) has the rules and the commands, and [NOTES.md](NOTES.md) the
+reasons behind them.
 
 ## Where things are
 
@@ -118,12 +120,13 @@ verbatim, secrets and paths included, and hand-editing it afterwards proves noth
 
 ```bash
 python3 fixtures/record.py ../main.py <session-id>   # record a stream
-cargo test --workspace                              # hold the types to it
+cargo test --workspace                               # hold the types to it
 rust/target/release/fastrs --print --fixture fixtures/replay.jsonl
 ```
 
-The reasoning behind that exact test command, and the rest of the traps, are in
-`AGENTS.md`. It is worth the two minutes before the first change.
+`--workspace` does not reach the window app, which is outside the workspace.
+[AGENTS.md](AGENTS.md) has its command, and the traps. It is worth the two minutes
+before the first change.
 
 ## The app
 
