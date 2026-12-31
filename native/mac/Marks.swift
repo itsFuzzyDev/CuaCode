@@ -1,15 +1,23 @@
 // What the agent draws over a window to show somebody something, and the card it says something on
 // where the chat is not in view. All of it is over the window and none of it in the way: a click
-// goes through to what is under it. Pictures of a window are of that window alone, so the agent
-// never sees its own drawings in one.
+// goes through to what is under it. Pictures of a window are of that window alone, so what was
+// drawn is painted into the one that `show` gives back, for the agent to check. What has no window
+// to be on is drawn on a board of its own (`Canvas.swift`).
 import AppKit
 import ApplicationServices
 
 /// One thing to draw. Places are in the window, from its top left corner.
 struct Mark {
-    enum Kind { case circle, arrow, line, note }
+    enum Kind { case circle, box, highlight, underline, arrow, line, note }
     var kind: Kind
     var note = ""
+    /// Words inside a box.
+    var label = ""
+    /// One of `Paint.names`, or none for the colour of the cursor.
+    var color: String?
+    var fill = false
+    /// A note that is to be at its place, and not beside it.
+    var exact = false
     /// What it is on, in words, for the agent.
     var about = ""
     /// What it is around or points at. A note without a place has none.
@@ -20,11 +28,46 @@ struct Mark {
     var anchor: AXUIElement?
     /// Whether a click on what it is on is what it asks for.
     var press = false
+
+    /// What words should not be put on. A line covers where it goes and not the whole of its frame:
+    /// an upright one has a frame with no width, and notes were put right over it.
+    var covers: [CGRect] {
+        guard kind == .line || kind == .arrow, path.count > 1 else { return on.map { [$0] } ?? [] }
+        return zip(path, path.dropFirst()).flatMap { a, b -> [CGRect] in
+            let n = max(1, min(80, Int(hypot(b.x - a.x, b.y - a.y) / 14)))
+            return (0...n).map { let k = CGFloat($0) / CGFloat(n); return CGRect(x: a.x + (b.x - a.x) * k - 8, y: a.y + (b.y - a.y) * k - 8, width: 16, height: 16) }
+        }
+    }
+    /// Where its words go, among what is there already.
+    func card(_ of: String, in size: CGSize, not taken: [CGRect], board: Bool = false) -> CGRect {
+        let s = Note.size(note, of, dot: color != nil)
+        if exact, let on { return Note.inside(CGRect(x: on.midX - s.width / 2, y: on.midY - s.height / 2, width: s.width, height: s.height), size) }
+        let mid = path.count == 2 ? CGPoint(x: (path[0].x + path[1].x) / 2, y: (path[0].y + path[1].y) / 2) : nil
+        return Note.place(s, by: on, tail: kind == .arrow ? (board ? mid : path.first) : nil, in: size, not: taken)
+    }
+    /// In words, for the agent.
+    var name: String {
+        let what = ["\(kind)", label.isEmpty ? "" : "\"\(label.prefix(40))\"", about.isEmpty ? "" : "on \(about)"].filter { !$0.isEmpty }.joined(separator: " ")
+        return note.isEmpty ? what : "\(what) saying \"\(note.prefix(60))\""
+    }
+    /// From the edge of one thing to the edge of another. Nil when they are too close.
+    static func between(_ from: CGRect, _ to: CGRect) -> [CGPoint]? {
+        func edge(_ r: CGRect, _ dx: CGFloat, _ dy: CGFloat) -> CGPoint {
+            guard r.width > 0 || r.height > 0 else { return CGPoint(x: r.midX, y: r.midY) }
+            let k = min(1, min((r.width / 2 + 6) / max(abs(dx), 0.01), (r.height / 2 + 6) / max(abs(dy), 0.01)))
+            return CGPoint(x: r.midX + dx * k, y: r.midY + dy * k)
+        }
+        let dx = to.midX - from.midX, dy = to.midY - from.midY
+        let a = edge(from, dx, dy), b = edge(to, -dx, -dy)
+        // Past each other, the two of them overlap.
+        guard (b.x - a.x) * dx + (b.y - a.y) * dy > 0, hypot(b.x - a.x, b.y - a.y) > 14 else { return nil }
+        return [a, b]
+    }
 }
 
 /// The marks on one window. Only the queue of `Marks` touches these.
 private final class Board {
-    struct One { let id: Int, mark: Mark, from: CGPoint, clip: AXUIElement?, page: AXUIElement?; var card = CGRect.zero, shift = CGPoint.zero, shown = false, later = false, hidden = false, series = 0, turn = 0, lost: Date? }
+    struct One { let id: Int, mark: Mark, from: CGPoint, clip: AXUIElement?, page: AXUIElement?; var of = "", card = CGRect.zero, shift = CGPoint.zero, shown = false, later = false, hidden = false, series = 0, turn = 0, lost: Date? }
     let id: UInt32, pid: pid_t, root: AXUIElement, window: AXUIElement, sheet = Sheet()
     var frame: CGRect, marks: [One] = [], missed: Date?
     init(_ t: Target) { id = t.id; pid = t.pid; window = t.window; frame = t.frame; root = AXUIElementCreateApplication(t.pid); AXUIElementSetMessagingTimeout(root, 0.4) }
@@ -36,27 +79,28 @@ final class Marks {
     private var boards: [UInt32: Board] = [:], ended: [Int: String] = [:]
     private var count = 0, chat = "", touched = Date(), timer: DispatchSourceTimer?, quickUntil = Date.distantPast, quick = false, checked = Date.distantPast
     /// More than this is a mess and not an explanation. The oldest go first.
-    static let most = 12
+    static let most = 40
     /// How long they stay with nobody saying anything in the chat.
     private static let longest = 1800.0
 
     // MARK: asked from the queue of requests
 
     /// The chat a request is from. What another one drew is not for this one.
-    func from(_ c: String) { queue.sync { if c != chat { chat = c; drop { _ in true } }; touched = Date() } }
+    func from(_ c: String) { queue.sync { if c != chat { chat = c; drop { _ in true }; Canvas.shared.clear() }; touched = Date() } }
 
-    /// Puts them up, each once the one before it was clicked where that is asked for.
-    func add(_ marks: [Mark], to t: Target, inTurn: Bool) -> [Int] {
+    /// Puts them up, each once the one before it was clicked where that is asked for. Says how many
+    /// older ones had to go for it.
+    func add(_ marks: [Mark], to t: Target, inTurn: Bool) -> (ids: [Int], gone: Int) {
         queue.sync {
             touched = Date()
             let b = boards[t.id] ?? Board(t); boards[t.id] = b; b.frame = t.frame
-            var ids: [Int] = [], taken = b.marks.flatMap { [$0.card, $0.mark.on ?? .null] }.filter { !$0.isEmpty }
+            var ids: [Int] = [], taken = b.marks.flatMap { one in ([one.card] + one.mark.covers).map { $0.offsetBy(dx: one.shift.x, dy: one.shift.y) } }.filter { !$0.isEmpty }
             let turns = marks.filter(\.press).count
             // Nothing is put on top of what the others are about.
-            taken += inTurn ? [] : marks.compactMap(\.on)
+            taken += inTurn ? [] : marks.flatMap(\.covers)
             var turn = 0
             let first = count + 1
-            for m in marks {
+            for (n, m) in marks.enumerated() {
                 count += 1; ids.append(count)
                 if m.press { turn += 1 }
                 let from = m.anchor.flatMap(place).map { CGPoint(x: $0.minX - b.frame.minX, y: $0.minY - b.frame.minY) } ?? .zero
@@ -68,18 +112,26 @@ final class Marks {
                 if inTurn { (one.series, one.turn) = (first, max(turn, 1)) }
                 let of = inTurn && turns > 1 && m.press ? "\(turn) of \(turns)" : ""
                 if !m.note.isEmpty {
-                    one.card = Note.place(Note.size(m.note, of), by: m.on, tail: m.kind == .arrow ? m.path.first : nil, in: b.frame.size, not: taken)
+                    one.of = of
+                    one.card = m.card(of, in: b.frame.size, not: taken)
                     if !inTurn { taken.append(one.card) }
                 }
-                let id = count, card = one.card
+                let id = count, card = one.card, after = inTurn ? 0 : Double(n) * min(0.2, 2.4 / Double(marks.count))
                 b.marks.append(one)
-                DispatchQueue.main.async { b.sheet.make(id, m, of: of, card: card) }
+                DispatchQueue.main.async { b.sheet.make(id, m, of: of, card: card, after: after) }
             }
             let all = boards.values.flatMap { b in b.marks.map { $0.id } }.sorted()
-            if all.count > Marks.most { let old = Set(all.dropLast(Marks.most)); drop { old.contains($0) } }
+            let gone = max(0, all.count - Marks.most)
+            if gone > 0 { let old = Set(all.dropLast(Marks.most)); drop { old.contains($0) } }
             tick(); run(); tell()
-            return ids
+            return (ids, gone)
         }
+    }
+
+    /// The picture of a window with what is drawn on it.
+    func painted(_ window: UInt32, _ image: CGImage, _ scale: Double) -> CGImage? {
+        let up = queue.sync { boards[window].map { b in b.marks.filter { $0.shown && !$0.later }.map { ($0.mark, $0.card, $0.of, $0.shift) } } } ?? []
+        return Paint.picture(up, over: image, wide: image.width, high: image.height, scale: scale)
     }
 
     /// Those that wait for a click, of these or of all there are.
@@ -88,13 +140,10 @@ final class Marks {
     func end(_ id: Int) -> String? { queue.sync { ended[id] } }
     /// What is up, in words.
     var names: [String] {
-        queue.sync { boards.values.flatMap(\.marks).sorted { $0.id < $1.id }.filter { !$0.later }.map { one in
-            let what = ["\(one.mark.kind)", one.mark.about].filter { !$0.isEmpty }.joined(separator: " on ")
-            return one.mark.note.isEmpty ? what : "\(what) saying \"\(one.mark.note.prefix(60))\""
-        } }
+        queue.sync { boards.values.flatMap(\.marks).sorted { $0.id < $1.id }.filter { !$0.later }.map(\.mark.name) } + Canvas.shared.names
     }
     /// Not waited for: the Stop on the pill does this, and an app that hangs would hold that up.
-    func clear() { queue.async { self.drop { _ in true } }; DispatchQueue.main.async { Card.shared.hide() } }
+    func clear() { queue.async { self.drop { _ in true } }; Canvas.shared.clear(); DispatchQueue.main.async { Card.shared.hide() } }
     func turnOver() { queue.sync { touched = Date() } }
 
     // MARK: on its own queue
@@ -254,25 +303,29 @@ final class Marks {
 /// Words on a dark card, the same one as the pill.
 enum Note {
     static let font = NSFont.systemFont(ofSize: 13, weight: .medium), most: CGFloat = 250, air = CGSize(width: 12, height: 8)
-    static func words(_ s: String, _ of: String, _ size: CGFloat = 13) -> NSAttributedString {
+    static func words(_ s: String, _ of: String, _ size: CGFloat = 13, dot: CGColor? = nil) -> NSAttributedString {
         let out = NSMutableAttributedString()
+        // Ties the words to the mark of that colour.
+        if let dot { out.append(NSAttributedString(string: "\u{25cf} ", attributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold), .foregroundColor: NSColor(cgColor: dot)!])) }
         if !of.isEmpty { out.append(NSAttributedString(string: of + "  ", attributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold), .foregroundColor: NSColor(cgColor: Arrow.light)!])) }
         out.append(NSAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: size, weight: .medium), .foregroundColor: NSColor.white]))
         return out
     }
-    static func size(_ s: String, _ of: String, _ size: CGFloat = 13, _ widest: CGFloat = most) -> CGSize {
-        let r = words(s, of, size).boundingRect(with: CGSize(width: widest, height: 2000), options: [.usesLineFragmentOrigin, .usesFontLeading])
+    static func size(_ s: String, _ of: String, _ size: CGFloat = 13, _ widest: CGFloat = most, dot: Bool = false) -> CGSize {
+        let r = words(s, of, size, dot: dot ? .white : nil).boundingRect(with: CGSize(width: widest, height: 2000), options: [.usesLineFragmentOrigin, .usesFontLeading])
         // The label wants a little more than the words do.
         return CGSize(width: ceil(r.width) + 5 + 2 * air.width, height: ceil(r.height) + 2 * air.height)
     }
+    private static let edge: CGFloat = 10
+    static func inside(_ r: CGRect, _ window: CGSize) -> CGRect {
+        let whole = CGRect(origin: .zero, size: window).insetBy(dx: edge, dy: edge)
+        var r = r
+        r.origin.x = max(whole.minX, min(r.minX, whole.maxX - r.width)); r.origin.y = max(whole.minY, min(r.minY, whole.maxY - r.height))
+        return r
+    }
     /// Beside what it is about, where it covers the least of everything else.
     static func place(_ s: CGSize, by on: CGRect?, tail: CGPoint?, in window: CGSize, not taken: [CGRect]) -> CGRect {
-        let edge: CGFloat = 10, whole = CGRect(origin: .zero, size: window).insetBy(dx: edge, dy: edge)
-        func inside(_ r: CGRect) -> CGRect {
-            var r = r
-            r.origin.x = max(whole.minX, min(r.minX, whole.maxX - r.width)); r.origin.y = max(whole.minY, min(r.minY, whole.maxY - r.height))
-            return r
-        }
+        func inside(_ r: CGRect) -> CGRect { Note.inside(r, window) }
         // Scrolled out of view for now, it has its words where they will be right once it is back.
         if let on, !CGRect(origin: .zero, size: window).contains(CGPoint(x: on.midX, y: on.midY)) {
             return CGRect(x: max(edge, on.midX - s.width / 2), y: on.maxY + 20, width: s.width, height: s.height)
@@ -281,29 +334,33 @@ enum Note {
         if let tail { r = CGRect(x: tail.x - 4, y: tail.y - 4, width: 8, height: 8); gap = 4 } else if let on { r = on; gap = 20 } else {
             return inside(CGRect(x: (window.width - s.width) / 2, y: window.height - s.height - 28, width: s.width, height: s.height))
         }
-        let spots = [CGPoint(x: r.midX - s.width / 2, y: r.maxY + gap), CGPoint(x: r.midX - s.width / 2, y: r.minY - gap - s.height),
-                     CGPoint(x: r.maxX + gap, y: r.midY - s.height / 2), CGPoint(x: r.minX - gap - s.width, y: r.midY - s.height / 2)].map { inside(CGRect(origin: $0, size: s)) }
+        // Straight beside it first, then at its corners, then the same a little further out.
+        let spots = [gap, gap + 26, gap + 60].flatMap { g -> [CGPoint] in
+            let left = r.minX - g - s.width, right = r.maxX + g, up = r.minY - g - s.height, down = r.maxY + g, x = r.midX - s.width / 2, y = r.midY - s.height / 2
+            return [CGPoint(x: x, y: down), CGPoint(x: x, y: up), CGPoint(x: right, y: y), CGPoint(x: left, y: y),
+                    CGPoint(x: right, y: down), CGPoint(x: left, y: down), CGPoint(x: right, y: up), CGPoint(x: left, y: up)]
+        }.map { inside(CGRect(origin: $0, size: s)) }
         func cost(_ c: CGRect) -> CGFloat {
             (taken + [r.insetBy(dx: -gap / 2, dy: -gap / 2)] + (on.map { [$0] } ?? [])).reduce(0) { let i = $1.intersection(c); return $0 + (i.isNull ? 0 : i.width * i.height) }
         }
         return spots.min { cost($0) < cost($1) }!
     }
 
-    static func view(_ s: String, _ of: String, _ frame: CGRect, size: CGFloat = 13, round: CGFloat = 11) -> NSView {
+    static func view(_ s: String, _ of: String, _ frame: CGRect, size: CGFloat = 13, round: CGFloat = 11, dot: CGColor? = nil) -> NSView {
         let v = Upright(frame: frame); v.wantsLayer = true
         v.layer!.backgroundColor = NSColor(white: 0.08, alpha: 0.95).cgColor; v.layer!.cornerRadius = round; v.layer!.cornerCurve = .continuous
         v.layer!.borderColor = NSColor(white: 1, alpha: 0.14).cgColor; v.layer!.borderWidth = 0.5
         v.layer!.shadowColor = .black; v.layer!.shadowOpacity = 0.35; v.layer!.shadowRadius = 9; v.layer!.shadowOffset = CGSize(width: 0, height: 3)
-        let l = NSTextField(wrappingLabelWithString: ""); l.attributedStringValue = words(s, of, size); l.isSelectable = false
+        let l = NSTextField(wrappingLabelWithString: ""); l.attributedStringValue = words(s, of, size, dot: dot); l.isSelectable = false
         l.frame = NSRect(x: air.width, y: air.height, width: frame.width - 2 * air.width, height: frame.height - 2 * air.height)
         v.addSubview(l)
         return v
     }
 }
 
-private final class Upright: NSView { override var isFlipped: Bool { true } }
+final class Upright: NSView { override var isFlipped: Bool { true } }
 
-private func clear(_ frame: NSRect) -> NSPanel {
+func clearPanel(_ frame: NSRect) -> NSPanel {
     let p = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
     p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false; p.animationBehavior = .none
@@ -315,11 +372,11 @@ private func clear(_ frame: NSRect) -> NSPanel {
 private final class Sheet {
     /// Room around the window, so that a circle at its edge is a whole one.
     private static let room: CGFloat = 26
-    private var panel: NSPanel?, views: [Int: NSView] = [:], drawn: Set<Int> = []
+    private var panel: NSPanel?, views: [Int: NSView] = [:], afters: [Int: Double] = [:], drawn: Set<Int> = []
     private(set) var number = 0
 
     private func build() -> NSPanel {
-        let p = clear(.zero)
+        let p = clearPanel(.zero)
         p.ignoresMouseEvents = true; p.isFloatingPanel = false; p.level = .normal
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
         let v = Upright(); v.wantsLayer = true; p.contentView = v
@@ -336,82 +393,25 @@ private final class Sheet {
     func away() { if panel?.isVisible == true { panel?.orderOut(nil) } }
     func close() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in panel?.orderOut(nil); panel = nil } }
 
-    func make(_ id: Int, _ m: Mark, of: String, card: CGRect) {
+    func make(_ id: Int, _ m: Mark, of: String, card: CGRect, after: Double) {
         let p = panel ?? build(), v = Upright(frame: NSRect(x: Sheet.room, y: Sheet.room, width: 4000, height: 4000))
         v.wantsLayer = true; v.alphaValue = 0
-        let deep = Arrow.deep
-        for path in Sheet.paths(m) {
-            // White under the colour, so that it shows on any colour.
-            for (color, wide) in [(CGColor(gray: 1, alpha: 0.85), 6.5), (deep, 3.5)] as [(CGColor, CGFloat)] {
-                let l = CAShapeLayer()
-                l.path = path; l.fillColor = nil; l.strokeColor = color; l.lineWidth = wide; l.lineCap = .round; l.lineJoin = .round
-                if color !== deep { l.shadowColor = .black; l.shadowOpacity = 0.3; l.shadowRadius = 4; l.shadowOffset = CGSize(width: 0, height: 1) }
-                v.layer!.addSublayer(l)
-            }
-        }
-        if !m.note.isEmpty { v.addSubview(Note.view(m.note, of, card)) }
-        p.contentView!.addSubview(v); views[id] = v
+        Paint.fill(v, m, of, card, board: false)
+        p.contentView!.addSubview(v); views[id] = v; afters[id] = after
     }
 
     func move(_ id: Int, by d: CGPoint, shown: Bool) {
         guard let v = views[id] else { return }
         v.setFrameOrigin(NSPoint(x: Sheet.room + d.x, y: Sheet.room + d.y))
         if shown, drawn.insert(id).inserted {
-            // Drawn as a hand would, the first time it is seen.
-            for l in v.layer?.sublayers ?? [] where l is CAShapeLayer {
-                let a = CABasicAnimation(keyPath: "strokeEnd"); a.fromValue = 0; a.duration = 0.42; a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                l.add(a, forKey: "draw")
-            }
+            Paint.animate(v, after: afters[id] ?? 0)
         }
         NSAnimationContext.runAnimationGroup { $0.duration = 0.18; v.animator().alphaValue = shown ? 1 : 0 }
     }
     func drop(_ id: Int) {
         guard let v = views.removeValue(forKey: id) else { return }
+        afters[id] = nil
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.22; v.animator().alphaValue = 0 }, completionHandler: { v.removeFromSuperview() })
-    }
-
-    private static func paths(_ m: Mark) -> [CGPath] {
-        let p = CGMutablePath()
-        switch m.kind {
-        case .note: return []
-        case .circle:
-            guard let on = m.on else { return [] }
-            let long = max(on.width, on.height) / max(1, min(on.width, on.height))
-            guard long < 2.4, max(on.width, on.height) < 260 else {
-                let r = on.insetBy(dx: -8, dy: -7), c = min(14, r.height / 2, r.width / 2)
-                p.addRoundedRect(in: r, cornerWidth: c, cornerHeight: c)
-                return [p]
-            }
-            // Past where it began and a little further out, as one drawn with a pen is.
-            let a = max(17, on.width * 0.64 + 5), b = max(17, on.height * 0.64 + 5)
-            for i in 0...72 {
-                let x = Double(i) / 72, t = -2.0 + x * (2 * .pi + 0.45), k = 1 + 0.07 * x
-                let q = CGPoint(x: on.midX + a * k * cos(t), y: on.midY + b * k * sin(t))
-                if i == 0 { p.move(to: q) } else { p.addLine(to: q) }
-            }
-            return [p]
-        case .arrow:
-            guard m.path.count == 2 else { return [] }
-            let a = m.path[0], b = m.path[1], dx = b.x - a.x, dy = b.y - a.y, far = max(1, hypot(dx, dy)), bow = min(34, far * 0.16)
-            let c = CGPoint(x: (a.x + b.x) / 2 - dy / far * bow, y: (a.y + b.y) / 2 + dx / far * bow)
-            p.move(to: a); p.addQuadCurve(to: b, control: c)
-            let turn = atan2(b.y - c.y, b.x - c.x), side = min(15, far * 0.4), head = CGMutablePath()
-            head.move(to: CGPoint(x: b.x - side * cos(turn - 0.52), y: b.y - side * sin(turn - 0.52)))
-            head.addLine(to: b)
-            head.addLine(to: CGPoint(x: b.x - side * cos(turn + 0.52), y: b.y - side * sin(turn + 0.52)))
-            return [p, head]
-        case .line:
-            guard m.path.count > 1 else { return [] }
-            p.move(to: m.path[0])
-            for i in 1..<m.path.count {
-                let q = m.path[i]
-                if i == m.path.count - 1 { p.addLine(to: q) } else {
-                    let n = m.path[i + 1]
-                    p.addQuadCurve(to: CGPoint(x: (q.x + n.x) / 2, y: (q.y + n.y) / 2), control: q)
-                }
-            }
-            return [p]
-        }
     }
 }
 
@@ -428,7 +428,7 @@ final class Card: NSObject {
         guard let screen = NSScreen.main else { return }
         let s = Note.size(text, "", 14, 400), top = Pill.shared.foot(screen)
         let room: CGFloat = 20, f = NSRect(x: top.x - s.width / 2 - room, y: top.y - 10 - s.height - room, width: s.width + 2 * room, height: s.height + 2 * room)
-        let p = clear(f)
+        let p = clearPanel(f)
         p.level = .statusBar; p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let whole = Upright(frame: NSRect(origin: .zero, size: f.size)), v = Note.view(text, "", CGRect(x: room, y: room, width: s.width, height: s.height), size: 14, round: 14)
         v.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(hide)))

@@ -635,12 +635,29 @@ def test_a_mark_is_understood_however_it_is_written():
                        ({"type": "circle", "at": [3, 4]}, {"circle": [3, 4]}),
                        ({"circle": 5, "at": 6}, {"circle": 5}),
                        ({"note": "Here", "at": "7"}, {"note": "Here", "at": 7}),
-                       ({"arrow": ["[1, 2]", "9"]}, {"arrow": [[1, 2], 9]})):
+                       ({"arrow": ["[1, 2]", "9"]}, {"arrow": [[1, 2], 9]}),
+                       ({"box": [1, 2, 30, 40], "label": "Worker", "color": "Red", "fill": True}, {"box": [1, 2, 30, 40], "color": "red", "label": "Worker", "fill": True}),
+                       ({"arrow": ["Worker", "Helper"]}, {"arrow": ["Worker", "Helper"]})):
         assert _mark(said) == want, (said, _mark(said))
-    for bad in ({}, {"circle": 1, "line": [[1, 2], [3, 4]]}, {"note": "x" * 300}, {"type": "star"}):
+    for bad in ({}, {"circle": 1, "line": [[1, 2], [3, 4]]}, {"note": "x" * 300}, {"type": "star"}, {"circle": 1, "color": "mauve"}, {"circle": 1, "label": "x"}):
         try: got = _mark(bad)
         except ValueError: continue
         raise AssertionError((bad, got))
+
+
+def test_a_mark_that_is_wrong_is_named_and_the_others_are_drawn():
+    from tools.show import main as show
+    sent, had = [], show._mac.ask
+    def ask(ctx, op, **a): sent.append(a); return {"showing": ["circle"], "failed": ["Mark 3: There is no [99] in the last look at this window."]}
+    show._mac.ask = ask
+    try:
+        got = show.run({"app": "Safari", "marks": [{"circle": 1}, {"circle": 2}, {"circle": 99}, {"type": "star"}]}, {})
+        assert [m["n"] for m in sent[0]["marks"]] == [1, 2, 3], sent
+        assert [w[:7] for w in got["failed"]] == ["Mark 3:", "Mark 4:"] and got["next"].startswith("2 of the 4 marks are missing"), got
+        # Of a list of steps all are there or none.
+        got = show.run({"app": "Safari", "in_turn": True, "marks": [{"circle": 1}, {"type": "star"}]}, {})
+        assert "Mark 2" in got["error"] and len(sent) == 1, got
+    finally: show._mac.ask = had
 
 
 def test_a_spoken_message_says_where_it_was_said():
