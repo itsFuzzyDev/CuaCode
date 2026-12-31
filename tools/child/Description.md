@@ -43,6 +43,10 @@ in two to four words.
 starts again with everything it knew, under a new `task_id`. Use it when the work builds on what that
 child did. Spawn a new one for anything else, and to review what another child made.
 
+Send a working child what it needs to know, such as a fact you found or a change to its task. Do not tell it
+to wrap up, to hurry or to return what it has. That you are done or waiting is no reason, and such a message
+is refused. If the user asked for it, set `user_asked: true`.
+
 ## status, list, cancel
 
 `status` takes a `task_id` and returns the whole result, for one that was cut short in its update.

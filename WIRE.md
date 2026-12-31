@@ -384,8 +384,8 @@ And a message that another agent wrote is sent when it is read, because the clie
 
 They run in worker processes of their own, `main.py --child <chat>`, over this same protocol. Opening
 another chat pauses them at the next step (`pause`, `resume`), and closing the worker ends them.
-`cancel` stops the ones that the agent started. `child.mode` is `permission.mode` for a turn that is
-already running, and only for them.
+`cancel` ends the turn of the chat and stops none of them. `child.mode` is `permission.mode` for a
+turn that is already running, and only for them.
 
 ## Starting, stopping, and the conversation
 

@@ -192,8 +192,9 @@ of small model calls in a fixed order.
   not to touch, and what a finished answer contains.
 - Give each child its own app and its own files. Two agents cannot use one app at the same time.
 - Do not do a child's part yourself as well.
-- Let a child finish. Do not tell it to wrap up because your own part is done. Stop it only if the user
-  asks or its result no longer matters.
+- Let a child finish. Do not tell it to wrap up, to hurry or to send what it has, also when your own part
+  is done or you have nothing left to do but wait. Stop it only if the user asks or its result no
+  longer matters.
 - Do not wait in a loop. Go on with other work. If there is none, tell the user what is running and end
   your turn. The result starts a new turn when it comes.
 - Send more work to the same child when it builds on what that child did.

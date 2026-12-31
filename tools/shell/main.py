@@ -1,8 +1,9 @@
-import os, platform, signal, subprocess, threading, time
+import os, platform, re, signal, subprocess, threading, time
 from pathlib import Path
 
 from tools import _window
 from handler import faults
+from handler.agent import ephemeral
 from tools._safety import shell as safety
 
 
@@ -201,10 +202,37 @@ def safe(args: dict, ctx) -> bool:
     """
     return safety.is_read_only(args.get("command") or "")[0]
 
+# A command made of these and nothing else only passes the time.
+_SLEEP = re.compile(r"(?:sleep|start-sleep(?:\s+-s(?:econds)?)?)\s+(\d+(?:\.\d+)?)([smhd]?)", re.I)
+_IDLE = re.compile(r"(?:echo|printf|date|true|:)(?:\s[^|<>`$]*)?", re.I)
+_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+# Seconds that are still a pause for something on the screen, and not a wait for a subagent.
+PAUSE = 5
+
+
+def _idles(command: str) -> float:
+    """The seconds a command only sleeps for, or 0 if it does anything else."""
+    secs = 0.0
+    for part in filter(None, (p.strip() for p in re.split(r"&&|\|\||[;&\n]", command))):
+        if slept := _SLEEP.fullmatch(part): secs += float(slept[1]) * _UNITS[slept[2].lower()]
+        elif not _IDLE.fullmatch(part): return 0
+    return secs
+
+
+def _waits_for(command: str, ctx) -> list:
+    """The subagents that this command would only wait for. Their results start a turn, so a sleep
+    keeps the chat busy for nothing. A workflow's agents have no turn to end."""
+    owed = ctx.get("owed") if hasattr(ctx, "get") else None
+    return owed() if owed and ephemeral.depth() == 0 and _idles(command) > PAUSE else []
+
+
 def run(args: dict, ctx) -> dict:
     global _cwd
     command = (args.get("command") or "").strip()
     if not command: return {"error": "command required"}
+    if names := _waits_for(command, ctx):
+        return {"error": f"Not run: do not sleep while subagents work ({', '.join(names)}). If you have no other work, "
+                         "tell the user what is running and end your turn now. Each result starts a new turn by itself."}
 
     if _cwd is None: _cwd = _start_dir(ctx)
     if args.get("cwd"):

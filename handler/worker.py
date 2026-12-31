@@ -166,6 +166,18 @@ class Worker:
         if family := self.children: family.enter()
         elif self.shows_children: self.ipc.send("children", {"children": []})
 
+    def owed(self) -> list:
+        """The titles of the children at work whose results will come to this chat by themselves."""
+        family = self.children
+        return family.owed() if family else []
+
+    def interrupted(self) -> str:
+        """The note about the turn that was stopped, with the children that a stop leaves running."""
+        if not self.pending_note or not (names := self.owed()): return self.pending_note
+        return (f"{self.pending_note}\n\n<subagents_running>\nThe stop was only for you. These subagents are still "
+                f"at work: {', '.join(names)}. Do not start them again. Their results come to you by themselves.\n"
+                "</subagents_running>")
+
     def leave_children(self):
         if family := self.families.get(self.sess.id): family.leave()
 
@@ -908,7 +920,7 @@ class Worker:
         about = [] if peer_tag or news else [computer.note(text, self.sess.records()), self.goals.note(text)]
         if self.shows_children and not self.parent:
             about += [subagents.changed(self.messages), "" if peer_tag or news else subagents.note(text, self.sess.records())]
-        for extra in (self.pending_note, take_news(), *notes, docs, skill_block, *about):
+        for extra in (self.interrupted(), take_news(), *notes, docs, skill_block, *about):
             if not extra: continue
             self.sess.add_recall(extra)
             providers.append_user_text(self.messages[-1], extra)
@@ -946,6 +958,8 @@ class Worker:
         over = self.ctx["turn_over"] = threading.Event()
         # How the `child` tool gets at this chat's children. There are none to get at in a child.
         self.ctx["children"] = self.raise_children if self.shows_children and not self.parent else None
+        # Which of them it would be waiting for, for a tool that can only pass the time.
+        self.ctx["owed"] = self.owed
         # The session itself, so the round loop can fold the conversation it is about
         # to send. An object, not an import: generate() is also the subagent loop,
         # which runs for callers with no session at all.

@@ -390,8 +390,7 @@ def _stop(w, env):
 
 def _cancel(w, env):
     # The run itself was already stopped by the flag IPC set on the reader thread;
-    # this is only the acknowledgement, and what the run had started.
-    if w.children: w.children.cancel_turn()
+    # this is only the acknowledgement. The children go on: `child.cancel` stops one.
     w.ipc.reply(env, "status", {"state": "cancel_ack"})
 
 

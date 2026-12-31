@@ -16,6 +16,7 @@
     "effort": {"type": "string", "description": "spawn: another effort than yours"},
     "child_id": {"type": "string", "description": "send: which child"},
     "text": {"type": "string", "description": "send: the message"},
+    "user_asked": {"type": "boolean", "description": "send: true only if the user asked you to have it finish early"},
     "task_id": {"type": "string", "description": "status, answer, cancel: which task"},
     "question_id": {"type": "string", "description": "answer: which question"},
     "answer": {"type": "string", "description": "answer: the answer"}

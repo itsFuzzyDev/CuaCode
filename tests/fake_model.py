@@ -49,9 +49,9 @@ def call(verb: str, rest: str, messages: list):
         return "child", {"action": "spawn", "title": title, "task": "DO: " + task.replace(" & ", " ; "),
                          **json.loads(more or "{}"), **({"wait": True} if verb == "SPAWNWAIT" else {})}
     if verb == "CHILD": return "child", json.loads(rest)
-    if verb == "SEND":
+    if verb in ("SEND", "SENDASKED"):
         child = re.findall(r'child_id\W+([\w-]+)', json.dumps(messages))[0]
-        return "child", {"action": "send", "child_id": child, "text": "DO: " + rest}
+        return "child", {"action": "send", "child_id": child, "text": "DO: " + rest, **({"user_asked": True} if verb == "SENDASKED" else {})}
     if verb == "ANSWER":
         ids = {k: re.search(rf'{k}="([^"]*)"', rest).group(1) for k in ("task_id", "question_id")}
         return "child", {"action": "answer", "answer": "Blue", **ids}

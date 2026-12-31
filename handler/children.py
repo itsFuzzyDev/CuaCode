@@ -38,6 +38,16 @@ PACE = 0.25
 CLOSED = ("CuaCode closed while this was running. What it had done is in its chat, and a message to it "
           "continues from there.")
 
+# A message that has a child stop short: "wrap up", "time check", "return your best picks now".
+_HURRIES = re.compile(r"\bwrap(?:ping)?(?: \w+)? up\b|\btime check\b|\bhurry\b|\bas soon as possible\b|\basap\b"
+                      r"|\bfinish (?:up|now|early|quickly)\b|\bstop (?:research|search|look|work|brows)ing\b"
+                      r"|\b(?:return|reply|respond|report|send|give|answer|summari[sz]e|finish|stop)\b[^.\n]{0,80}"
+                      r"\b(?:right now|now(?! that)|immediately|right away)\b", re.I)
+_NOT = re.compile(r"(?:\bnot|n't|\bnever|\bno need to)(?: \w+)?\s*$", re.I)
+UNHURRIED = ("Not sent: it tells a subagent that is still working to stop short. That you are done or waiting is no reason. "
+             "Let it finish, and do not cancel it either. If you have no other work, tell the user what is running and "
+             "end your turn. Only if the user asked for this, send it again with user_asked: true.")
+
 # What a status line draws, wherever in the child's events it comes from.
 ABOUT = ("session_id", "title", "provider", "model", "effort", "mode", "own", "goal", "msg_count",
          "context_used", "context_max", "context_left", "cache_ends", "replied")
@@ -58,6 +68,11 @@ def briefing(meta: dict) -> str:
             "- If something is missing that only the user or your parent knows, ask with ask_user.\n"
             "- You cannot start other agents.\n"
             "</child_agent>")
+
+
+def hurries(text: str) -> bool:
+    """Whether a message tells a child to stop short. "Do not wrap up yet" does not."""
+    return any(not _NOT.search(text[:found.start()]) for found in _HURRIES.finditer(text))
 
 
 def narrower(a: str, b: str) -> str:
@@ -277,10 +292,11 @@ class Children:
         task, by_user = self._last(child_id), message.get("sender") != "agent"
         if task.get("priority") and not by_user: raise ValueError("the user started that worker, and only they write to it")
         if by_user and child_id == self._watched and message.get("id"): self._has.add(message["id"])
-        child = self._open(child_id)
+        child, asked = self._open(child_id), message.pop("user_asked", False)
         if child is None or child.stopped_by:
             keep = ("child_id", "title", "priority", "provider", "model", "effort", "mode", "tools", "cwd")
             return self._begin({k: task.get(k) for k in keep}, dict(message))
+        if not by_user and not asked and hurries(message["text"]): raise ValueError(UNHURRIED)
         id_ = message.pop("id", "") or uuid.uuid4().hex
         # Counted before it is written, so that an ending which is on its way does not end the task.
         child.messages[id_] = message
@@ -510,15 +526,6 @@ class Children:
     def cancel_child(self, child_id: str): self.cancel(self._last(child_id)["task_id"], by="user")
 
     @_locked
-    def cancel_turn(self):
-        """The person stopped the parent, so what it had started stops too. That is no reason for
-        the parent to start again: it hears of these with the next message."""
-        for child in (*self._live.values(), *self._queue):
-            if child.over.is_set() or child.task.get("priority"): continue
-            child.task["wake"] = False
-            self.cancel(child.task["task_id"], by="user")
-
-    @_locked
     def leave(self):
         """Another chat is on the screen. Everyone holds before the next step."""
         self._here, self._watched, self._views = False, "", self._views + 1
@@ -688,6 +695,12 @@ class Children:
     def listed(self) -> list:
         return [{"task_id": t["task_id"], "child_id": t["child_id"], "title": t["title"], "state": self._state(t)}
                 for t in self.tasks if not t.get("priority")]
+
+    @_locked
+    def owed(self) -> list:
+        """The titles of those at work whose result comes to the parent by itself."""
+        return [c.task["title"] for c in (*self._live.values(), *self._queue)
+                if not c.over.is_set() and not c.stopped_by and not c.task.get("priority")]
 
     # ---- what the person sees ----
 

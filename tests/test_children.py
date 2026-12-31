@@ -248,21 +248,82 @@ def test_stopping_one_at_any_moment_stops_it():
     s.close()
 
 
-def test_a_cancel_of_the_parent_stops_what_it_started():
+def test_a_cancel_of_the_parent_leaves_its_children_working():
     s = Screen(mode="off")
-    s.cmd("child.new", text="DO: SLOW 40 ; SAY mine")
-    id_ = s.cmd("chat", text="DO: SPAWN Its own => SLOW 200 ; SLOW 200")
-    s.rows(lambda r: len(r) == 2 and all(x.get("doing", {}).get("what") == "writing" for x in r))
+    id_ = s.cmd("chat", text="DO: SPAWN Its own => SLOW 60 & SAY all of it ; SLOW 200")
+    s.rows(lambda r: len(r) == 1 and r[0].get("doing", {}).get("what") == "writing")
     s.cmd("cancel")
     s.until(lambda e: e["id"] == id_ and e["data"].get("state") == "cancelled")
-    s.states("running", "cancelled")
-    s.states("done", "cancelled")
-    time.sleep(1)
-    turns = [e for e in s.heard if e["type"] == "token" and e["data"].get("state") == "done"]
-    assert not turns, "being stopped is no reason for the parent to start again"
+    # The person writes while it works. The agent is told that it still does.
     s.ask("DO: SAY go on")
-    assert any("Its own was stopped" in n for n in s.notices()), s.notices()
+    assert any("<interrupted>" in n and "still at work: Its own." in n for n in s.notices()), s.notices()
+    assert s.states("running")
+    # And its result starts a turn, as it does after any other.
+    s.states("done")
+    s.until(lambda e: e["type"] == "token" and e["data"].get("state") == "done" and "heard Its own" in e["data"]["result"]["text"])
+    assert "all of it" in tasks(s.id)[0]["result"] and not any("was stopped\n" in n for n in s.notices()), s.notices()
     s.close()
+
+
+def test_a_child_that_ends_after_a_cancel_wakes_the_parent():
+    s = Screen(mode="off")
+    id_ = s.cmd("chat", text="DO: SPAWNWAIT Its own => SLOW 30 & SAY all of it ; SAY ok")
+    s.rows(lambda r: len(r) == 1 and r[0].get("doing", {}).get("what") == "writing")
+    s.cmd("cancel")
+    s.until(lambda e: e["id"] == id_ and e["data"].get("state") == "cancelled")
+    s.until(lambda e: e["type"] == "token" and e["data"].get("state") == "done" and "heard Its own" in e["data"]["result"]["text"])
+    s.close()
+
+
+def test_the_agent_cannot_sleep_until_a_child_is_done():
+    s = Screen(mode="off")
+    at = time.monotonic()
+    s.ask("DO: SPAWN Its own => SLOW 40 ; SHELL sleep 30; echo waited ; SAY it is on its way")
+    assert time.monotonic() - at < 15
+    assert any("do not sleep while subagents work (Its own)" in r for r in s.refusals()), s.refusals()
+    s.states("done")
+    s.close()
+
+
+def test_the_agent_cannot_hurry_a_child_that_works():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Its own => SLOW 60 ; SEND SAY wrap up now ; SEND SAY skip Kaveret ; SAY ok")
+    assert sum("tells a subagent that is still working to stop short" in r for r in s.refusals()) == 1, s.refusals()
+    s.states("done")
+    kept = store.read_jsonl(store.path(tasks(s.id)[0]["child_id"]) / "messages.jsonl")
+    sent = " ".join(r["text"] for r in kept if r["t"] == "user")
+    assert "skip Kaveret" in sent and "wrap up" not in sent, sent
+    s.close()
+
+
+def test_a_child_is_hurried_when_the_user_asked_for_it():
+    s = Screen(mode="off")
+    s.ask("DO: SPAWN Its own => SLOW 40 ; SENDASKED SAY wrap up now ; SAY ok")
+    s.states("done")
+    assert not s.refusals(), s.refusals()
+    kept = store.read_jsonl(store.path(tasks(s.id)[0]["child_id"]) / "messages.jsonl")
+    assert any("wrap up now" in r["text"] for r in kept if r["t"] == "user"), kept
+    s.close()
+
+
+def test_what_hurries_a_child():
+    from handler.children import hurries
+    for text in ("Time check: wrap up and return your best 6-8 picks now with whatever you have verified.",
+                 "Please wrap up now with whatever verified leads you have.", "Return a compact summary now.",
+                 "Wrap this up.", "Stop researching and send what you have.", "Finish up please", "Reply immediately with your list"):
+        assert hurries(text), text
+    for text in ("Taste update: they already follow Alon Eder. Avoid those acts. Still return 2-3 playlists.",
+                 "More context: skip those two acts as well.", "Do not wrap up yet, there is more to find.", "Don't hurry.",
+                 "Return the full list with sources when you are actually done.", "Reply in Hebrew now that the user asked for it.",
+                 "The file is now in ~/out. Return its path too."):
+        assert not hurries(text), text
+
+
+def test_what_is_only_a_sleep():
+    from tools.shell.main import _idles
+    for command, secs in {"sleep 30; echo waited": 30, "sleep 1m && date": 60, "sleep 20\nsleep 20": 40, "Start-Sleep -Seconds 30": 30,
+                          "sleep 30; curl localhost": 0, "sleep 30; echo $(cat log)": 0, "make": 0, "echo hi": 0}.items():
+        assert _idles(command) == secs, command
 
 
 def test_two_children_ask_at_once_and_each_gets_its_own_answer():

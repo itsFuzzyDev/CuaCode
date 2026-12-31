@@ -4,7 +4,7 @@ from handler.agent import ephemeral
 # Seconds that `wait` waits. The task goes on after it.
 WAIT = 45
 # Said with every answer about a task that goes on, because a rule further up is easily forgotten.
-GOES_ON = ("Its result comes to you by itself. Do not check on it and do not sleep. Go on with other work, or say "
+GOES_ON = ("Its result comes to you by itself. Do not check on it, do not hurry it and do not sleep. Go on with other work, or say "
            "what is running and end your turn.")
 
 
@@ -25,7 +25,8 @@ def _do(family, args: dict, stop) -> dict:
         about = {k: args[k] for k in ("provider", "model", "effort", "mode", "tools", "cwd") if args.get(k)}
         started = family.spawn(args.get("task"), args.get("title"), **about)
         return family.wait(started["task_id"], WAIT, stop) if args.get("wait") else started
-    if action == "send": return family.message(args.get("child_id"), {"text": args.get("text") or "", "sender": "agent"})
+    if action == "send": return family.message(args.get("child_id"), {"text": args.get("text") or "", "sender": "agent",
+                                                                               "user_asked": args.get("user_asked") is True})
     if action == "status": return family.status(args.get("task_id"))
     if action == "list": return {"children": family.listed()}
     if action == "answer": return family.answer(args.get("task_id"), args.get("question_id"), args.get("answer"))
