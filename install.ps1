@@ -134,7 +134,7 @@ if ($LASTEXITCODE -ne 0) {
 # than listed here, so adding a frontend stays a single file (see build.sh).
 function Get-Frontends {
     # The GPUI app is not on the Windows path: doctor --upgrade builds the three
-    # below and WINDOWS.md documents the same three. One token to remove if it ships.
+    # below and setup/windows.md documents the same three. One token to remove if it ships.
     $skip = @('cuacode-app')
 
     # rust\Cargo.toml plus one level down, the same two globs build.sh reads. Read
