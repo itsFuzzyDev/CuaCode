@@ -56,6 +56,44 @@ check("the notice marks the job as reported", [j.id for j in told] == [job.id], 
 check("and the next list says so", row()["reported"] is True, row())
 check("it is only announced once", reg.newly_finished() == [])
 
+# Stopping one stops the command, and not only the job that stands for it.
+from handler.agent import interrupt
+from tools.shell import main as shell
+
+mark = tempfile.mktemp(prefix="cuacode-job-")
+token = interrupt.Token()
+ctx = {"cwd": tempfile.gettempdir(), "cancel": token}
+job = reg.start("shell", {"command": "x"}, lambda: {"result": shell.run({"command": f"sleep 2; touch {mark}"}, ctx)}, token, "chat", True)
+time.sleep(0.5)
+check("it is what the chat waits for", reg.owed("chat") == ["x"] and not reg.owed("other"), reg.owed("chat"))
+reg.kill(job.id)
+job.call.thread.join(5)
+time.sleep(2)
+check("a killed command has ended", job.call.done and not os.path.exists(mark), job.full())
+check("one that was stopped starts no turn", not reg.wakes("chat"))
+check("and it is still told", "was stopped" in reg.news("chat") and reg.news("chat") == "")
+
+# Only the chat that started it hears of it, with how the command ended and the end of what it said.
+job = reg.start("shell", {"command": "make all"}, lambda: {"result": {"exit_code": 2, "stdout": "a" * 5000 + "the end", "stderr": ""}}, None, "chat", True)
+job.call.thread.join(5)
+check("another chat does not hear of it", not reg.wakes("other") and reg.newly_finished("other") == [] and reg.wakes("chat"))
+news = reg.news("chat")
+check("the news has all that matters", news.startswith("Finished in the background: make all\n") and "exit code 2" in news and "the end" in news and len(news) < 3000, news)
+
+# The time a command has goes by whether somebody waits for it, also when that changes.
+token = interrupt.Token()
+limit = shell._limit(0, token)
+check("in front of somebody it is short", limit() == shell.DEFAULT_TIMEOUT and shell._limit(9999, token)() == shell.MAX_TIMEOUT)
+token.background = True
+check("moved to the background it has an hour", limit() == 3600 and shell._limit(9999, token)() == 9999)
+
+for command in ("sleep 30; gh run view 5", "cd x && sleep 15 && gh run list", "for i in $(seq 1 45); do gh run view 5; sleep 10; done", "sleep 60",
+                "while true; do\n x\n sleep 1m\ndone"):
+    check(f"this checks again and again: {command!r}", shell._polls(command))
+for command in ("sleep 5; ls", "for i in 1 2 3; do curl localhost && break; sleep 1; done", "npm start & sleep 3; curl localhost",
+                "cat > a.sh <<'E'\nsleep 60; ls\nE", "grep 'sleep 30' x", "echo sleep 30"):
+    check(f"this does not: {command!r}", not shell._polls(command))
+
 if FAILS:
     print(f"\n{len(FAILS)} check(s) failed: " + ", ".join(FAILS))
     sys.exit(1)

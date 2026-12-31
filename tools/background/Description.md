@@ -19,9 +19,13 @@ Actions:
           read it as often as you like.
   kill    Asks a job to stop. Some tools stop within a moment. Others run to the end, and their result
           is thrown away. The answer says which of the two happened.
-  wait    Waits until one job finishes, up to timeout seconds (default 30). Use it when you have no
-          other work. Do not call list in a loop.
+  wait    Waits until one job finishes, up to timeout seconds (default 600). It stops early when the
+          user writes something. Use it when the note of the job tells you to, or for a job that is
+          done in a moment.
 
-When a job finishes you get one line with its id. Read the result only if your work needs it.
+A job reports back by itself, so do not call list in a loop, and do not sleep and check. The note you
+get with a job says how. In most chats its result starts a new turn, so you can end yours while it
+runs. While you are working you get one line with its id and how it ended. Read the whole result only
+if your work needs it.
 
 A job ends when the app closes, and job ids are not valid in a later run of the app.

@@ -9,12 +9,18 @@ import time
 
 from handler.agent.background import JOBS
 
-DEFAULT_WAIT = 30
-MAX_WAIT = 300
+DEFAULT_WAIT = 600
+MAX_WAIT = 3600
 POLL = 0.1
 
 
-def _wait(job, timeout: float, cancel) -> dict:
+def _read(job) -> dict:
+    """The job with its result. Whoever has read that need not be told that it is there."""
+    if job.call.done: job.reported = True
+    return job.full()
+
+
+def _wait(job, timeout: float, cancel, spoke=None) -> dict:
     """Sit on one job until it ends.
 
     Polled rather than joined, so the cancel in ctx is read on the way round:
@@ -25,11 +31,13 @@ def _wait(job, timeout: float, cancel) -> dict:
     while not job.call.done:
         if cancel is not None and cancel.cancelled():
             return {**job.brief(), "waited": True, "cancelled": True}
+        if spoke and spoke():
+            return {**job.brief(), "waited": True, "note": "The user wrote something, so this stopped waiting. The job goes on"}
         if time.monotonic() >= deadline:
             return {**job.brief(), "waited": True, "timeout": True,
                     "note": f"still running after {timeout}s. Wait again or leave it"}
         time.sleep(POLL)
-    return job.full()
+    return _read(job)
 
 
 def run(args: dict, ctx) -> dict:
@@ -48,7 +56,7 @@ def run(args: dict, ctx) -> dict:
         return {"error": f"no job {jid!r}" + (f" (have {known})" if known else ", because nothing has run in the background")}
 
     if action == "output":
-        return job.full()
+        return _read(job)
 
     if action == "kill":
         if job.call.done:
@@ -60,6 +68,7 @@ def run(args: dict, ctx) -> dict:
         # believing something false.
         deadline = time.monotonic() + 2.0
         while not job.call.done and time.monotonic() < deadline: time.sleep(POLL)
+        if job.call.done: job.reported = True
         return {**job.brief(),
                 "note": "stopped" if job.call.done else
                         "asked to stop, but this tool does not check for that, so it will run to the end "
@@ -67,6 +76,6 @@ def run(args: dict, ctx) -> dict:
 
     if action == "wait":
         timeout = max(1.0, min(float(args.get("timeout") or DEFAULT_WAIT), MAX_WAIT))
-        return _wait(job, timeout, cancel)
+        return _wait(job, timeout, cancel, ctx.get("message_waits") if hasattr(ctx, "get") else None)
 
     return {"error": f"unknown action: {action!r}"}

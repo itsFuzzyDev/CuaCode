@@ -7,7 +7,8 @@ line that starts with `DO:` is the script, one step for each request, with ` ; `
 
 `=>` ends the title of a child and `&` separates the steps in its task. After the last step it
 says `finished`. `SLOW` writes a word every 0.1 seconds, and then runs `true` if there is another
-step, because a round without a call ends the turn. A message with a report from a child is answered with `heard`, and what was asked
+step, because a round without a call ends the turn. `BG` runs a command in the background, and `JOB`
+is a call of the background tool. A message with a report from a child is answered with `heard`, and what was asked
 of the model is kept in `REQUESTS`.
 """
 import json, re, threading, time
@@ -24,7 +25,7 @@ def words(message: dict) -> str:
 
 def step(messages: list) -> tuple:
     """What to do now: a verb and what it is about."""
-    asked = [i for i, m in enumerate(messages) if m["role"] == "user" and re.search(r"^(DO:|<child_)", words(m), re.M)]
+    asked = [i for i, m in enumerate(messages) if m["role"] == "user" and re.search(r"^(DO:|<child_|This started a turn)", words(m), re.M)]
     if not asked: return "SAY", "nothing to do"
     said = words(messages[asked[-1]])
     if "<child_question" in said and "ANSWER" in json.dumps(messages):
@@ -42,6 +43,8 @@ def step(messages: list) -> tuple:
 def call(verb: str, rest: str, messages: list):
     """The tool call a step is, or None for one that is only words."""
     if verb == "SHELL": return "shell", {"command": rest}
+    if verb == "BG": return "shell", {"command": rest, "background": True}
+    if verb == "JOB": return "background", json.loads(rest)
     if verb == "ASK": return "ask_user", {"questions": [{"question": rest, "options": ["Red", "Blue"]}]}
     if verb in ("SPAWN", "SPAWNWAIT"):
         title, _, task = rest.partition(" => ")

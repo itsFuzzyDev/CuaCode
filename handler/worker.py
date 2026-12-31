@@ -169,6 +169,12 @@ class Worker:
         family = self.children
         return family.owed() if family else []
 
+    @property
+    def jobs_wake(self) -> bool:
+        """Whether a job that ends starts a turn here. Only where a screen shows a turn that nobody asked
+        for: a program that sent one message is gone when it is answered, and so is a child."""
+        return self.shows_children and not self.parent
+
     def interrupted(self) -> str:
         """The note about the turn that was stopped, with the children that a stop leaves running."""
         if not self.pending_note or not (names := self.owed()): return self.pending_note
@@ -734,7 +740,7 @@ class Worker:
                 "session": self.sess.id}
 
     def turn(self, text: str, peer_tag: dict = None, attached: list = None,
-             policy: dict = None, voice=False, sender: str = "", news: tuple = ()):
+             policy: dict = None, voice=False, sender: str = "", news: tuple = (), by_job: bool = False):
         """Run one turn, yielding `(envelope type, payload)` for what it produced.
 
         Events rather than envelopes: this has no id to answer on, and a caller with
@@ -750,7 +756,9 @@ class Worker:
 
         `sender` is `agent` for a message from the chat that started this one. `news` is for a turn
         that this chat's children started: what `Children.take_news` gave, in place of a message.
+        `by_job` is for one that a job in the background started.
         """
+        woke = bool(news) or by_job
         policy = policy or {}
         began = store.now_iso()
         allow = policy.get("tools")
@@ -797,7 +805,7 @@ class Worker:
         # A blocking inline command is the whole answer and stops the turn; a
         # read-only one is shown and the rest still goes. Neither reaches the model.
         # What a child reports is not a message, and no command in it is one.
-        text, notices = (text, []) if news else self.inline(text)
+        text, notices = (text, []) if woke else self.inline(text)
         for notice, tone in notices:
             # No run state claimed: nothing is generating, so a frontend timing this
             # would be timing a loop that does not exist.
@@ -847,12 +855,12 @@ class Worker:
         # the attachments, so replay rebuilds the same line.
         providers.append_user_text(turn, providers.attachment_note(attached))
         # Another agent's message says when it was sent, and news is from just now.
-        clock = "" if peer_tag or news else environment.clock() + self._on_screen()
+        clock = "" if peer_tag or woke else environment.clock() + self._on_screen()
         providers.append_user_text(turn, clock)
         self.messages.append(turn)
         # A peer's words are the peer's record and are not drawn as the person's line;
         # anything else here was typed by the person, so it is theirs.
-        if news:
+        if woke:
             self.sess.add_user(text, note=True)
             yield "token", {"state": "notice", "token": text, "status": "running"}
         elif not peer_tag:
@@ -866,7 +874,7 @@ class Worker:
         memory.set_cwd(self.ctx.get("cwd") or "")
         memory.set_apps([self.ctx.get("frontmost_app") or ""])
         # What the notes below are looked up by. A report from a child asks for none of them.
-        asked = "" if news else text
+        asked = "" if woke else text
         # Notes ride beside the user's message, not as a second one: two in a row is a
         # 400 on anthropic. None of these may fail a turn -- but one that did is said
         # out loud, in the transcript and on stderr: a turn that goes without the
@@ -913,9 +921,9 @@ class Worker:
         # The block itself still rides beside the message for the model; on a peer turn
         # the peer state already said all of it, and drawing it twice is a row nobody
         # can read.
-        about = [] if peer_tag or news else [computer.note(text, self.sess.records()), self.goals.note(text)]
+        about = [] if peer_tag or woke else [computer.note(text, self.sess.records()), self.goals.note(text)]
         if self.shows_children and not self.parent:
-            about += [subagents.changed(self.messages), "" if peer_tag or news else subagents.note(text, self.sess.records())]
+            about += [subagents.changed(self.messages), "" if peer_tag or woke else subagents.note(text, self.sess.records())]
         for extra in (self.interrupted(), take_news(), *notes, docs, skill_block, *about):
             if not extra: continue
             self.sess.add_recall(extra)
@@ -956,6 +964,7 @@ class Worker:
         self.ctx["children"] = self.raise_children if self.shows_children and not self.parent else None
         # Which of them it would be waiting for, for a tool that can only pass the time.
         self.ctx["owed"] = self.owed
+        self.ctx["jobs_wake"] = self.jobs_wake
         # The session itself, so the round loop can fold the conversation it is about
         # to send. An object, not an import: generate() is also the subagent loop,
         # which runs for callers with no session at all.

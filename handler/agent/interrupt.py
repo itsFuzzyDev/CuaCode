@@ -14,10 +14,12 @@ POLL = 0.02          # how often the flags are read while a call is in flight
 class Token:
     """The cancel a running tool can see, handed to handlers through ctx["cancel"]. Looking at
     it is optional: a handler that never does still works, it just cannot finish early.
-    """
-    __slots__ = ("_event",)
 
-    def __init__(self): self._event = threading.Event()
+    `background` is whether nothing waits for the call, from the start or since the person moved it.
+    """
+    __slots__ = ("_event", "background")
+
+    def __init__(self): self._event, self.background = threading.Event(), False
     def cancel(self): self._event.set()
     def cancelled(self) -> bool: return self._event.is_set()
     def wait(self, timeout=None) -> bool: return self._event.wait(timeout)

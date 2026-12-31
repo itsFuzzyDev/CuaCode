@@ -180,7 +180,9 @@ replayed `user` token has it too, with `picture` only `true`. A typed `answer` t
      `result` is what a row says about it. The full result is in the
      conversation, not on the wire: a tool declares its own `brief`. An edit says
      how many lines it `added` and `removed`.
-   - `{"state":"background"}` — a call moved to a job. `token` is the job id.
+   - `{"state":"background"}` — a call moved to a job. `token` is the job id. In a client that
+     has sent `child.list`, a job that ends when no turn is running starts one by itself. Its first
+     token is a `notice` with a `<background_jobs>` block.
    - `{"state":"peer"}` / `{"state":"peer_waiting"}` — another agent spoke,
      or a message is queued behind the round in flight.
    - `{"state":"step_name"}` — the worker's small model named a step of the run.

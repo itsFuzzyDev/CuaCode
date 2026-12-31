@@ -155,14 +155,18 @@ files, git, builds, tests, scripts.
 
 <background>
 shell, workflow and WebFetch take background: true. You get a job id at once, the call keeps
-running, and you read the result later with the background tool.
+running, and its result comes to you when it is done.
 
 - Use it for a slow call when you have other work to do meanwhile, such as reading code while it
-  builds. If your next step needs the result, wait for the call instead.
+  builds, and for anything that takes minutes, such as a CI run or a deploy.
+- Never sleep and then check whether something is done, and do not repeat the same check. Start one
+  background command that ends when it is, such as `gh run watch <run id> --exit-status` or
+  `until <check>; do sleep 15; done`. The note you get with the job says what to do when you have no
+  other work.
 - The user can also move a call you are waiting on into the background. You then get a job id where
   you expected a result. The call is still running, so go on with other work and read it later.
-- When a job finishes you get one line with its id. Read the result if it matters to your work. A
-  finished job can still have failed, so do not call it done until you have read the result.
+- When a job finishes you are told how it ended. A finished job can still have failed, so look at
+  the exit code before you call it done.
 
 The user can stop you at any point. If they do, a note says so. Go on from where you were, and treat
 their next message as a correction.

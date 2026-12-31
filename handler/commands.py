@@ -360,9 +360,9 @@ def _child_detail(w, env):
         w.ipc.reply(env, "detail", tool_detail(Session.open(sid), index))
 
 
-def _wake(w, env, text: str, news: list):
-    """A turn that the children started, because the agent had ended its own."""
-    for kind, payload in w.turn(text, news=news): w.ipc.reply(env, kind, payload)
+def _wake(w, env, text: str, **by):
+    """A turn that the children or a job started, because the agent had ended its own."""
+    for kind, payload in w.turn(text, **by): w.ipc.reply(env, kind, payload)
 
 
 # ---- and what a child is told by the worker that runs it ----
@@ -991,7 +991,12 @@ def serve(w):
         # by a cancel, which is about the turn that it ended.
         if (family := w.children) and family.wakes():
             text, news = family.take_news()
-            _answer(w, Envelope("cmd", uuid.uuid4().hex, {"action": "child.news"}), lambda w, env: _wake(w, env, text, news))
+            _answer(w, Envelope("cmd", uuid.uuid4().hex, {"action": "child.news"}), lambda w, env: _wake(w, env, text, news=news))
+        # The same for a command that went on in the background. A job of another chat waits until
+        # that one is open again.
+        if w.jobs_wake and JOBS.wakes(w.sess.id):
+            told = JOBS.news(w.sess.id)
+            _answer(w, Envelope("cmd", uuid.uuid4().hex, {"action": "background.news"}), lambda w, env: _wake(w, env, told, by_job=True))
         # Fifty wakeups a second, not a thousand. Nothing a person does waits on this
         # loop: a turn runs inside `chat()` and a key arrives on the reader thread. At
         # 1ms this loop, which stats a peer mailbox and a session's own files on every
