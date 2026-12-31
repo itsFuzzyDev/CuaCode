@@ -28,6 +28,16 @@ def irreversible(args: dict) -> str:
     """
     return safety.destructive(str(args.get("command") or ""))
 
+
+def runs_in(args: dict, ctx) -> str:
+    """The directory this command would run in, which is not always the chat's own: a `cd` holds."""
+    return os.path.expanduser(str(args.get("cwd") or "")) or _cwd or _start_dir(ctx)
+
+
+def person_only(args: dict, ctx) -> str:
+    """Why only the user may approve this command, or ""."""
+    return safety.person_only(str(args.get("command") or ""), runs_in(args, ctx))
+
 def brief(result: dict) -> dict:
     """The row says how much came back, not what it said.
 

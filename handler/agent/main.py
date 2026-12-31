@@ -228,8 +228,12 @@ def _tail(messages, limit: int = 6) -> str:
             return " ".join(x for x in out if x)
         return ""
 
+    # What the user asked for is what a call is judged by, and a long run of calls pushes it out.
+    recent = messages[-limit:]
+    if not any(m.get("role") == "user" and text_of(m.get("content")) for m in recent):
+        recent = [m for m in messages[:-limit] if m.get("role") == "user" and text_of(m.get("content"))][-1:] + recent
     parts = []
-    for m in messages[-limit:]:
+    for m in recent:
         role = m.get("role")
         if role not in ("user", "assistant"): continue
         t = text_of(m.get("content"))

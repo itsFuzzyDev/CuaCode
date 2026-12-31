@@ -1274,15 +1274,15 @@ pub fn model_history(home: &Path) -> std::collections::HashMap<String, Vec<(Stri
 ///
 ///   ask     puts each call to the user
 ///   auto    hands them to a small model
-///   bypass  asks nothing either, but keeps the irreversible calls and puts
-///           those to the user
+///   bypass  lets all through but the irreversible calls, which the same model
+///           checks first
 ///   off     never asks
 ///
 /// An unknown value lands on `ask` there, so this is the whole vocabulary.
 pub const PERMISSIONS: [(&str, &str); 4] = [
     ("ask", "every call is put to you"),
     ("auto", "a small model decides"),
-    ("bypass", "only irreversible calls ask"),
+    ("bypass", "asks only before a delete that looks wrong"),
     ("off", "never asks"),
 ];
 
