@@ -147,12 +147,12 @@ fn frame(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) -> Option<Posit
         let most = match m.kind {
             Kind::Models => 14.min(room.saturating_sub(7)).max(ROWS),
             Kind::Config => 17.min(room.saturating_sub(5)).max(ROWS),
-            Kind::Clock | Kind::Computer | Kind::Apps | Kind::Size => 12.min(room.saturating_sub(5)).max(ROWS),
+            Kind::Clock | Kind::Computer | Kind::Apps | Kind::Size | Kind::Agents | Kind::Work => 12.min(room.saturating_sub(5)).max(ROWS),
             _ => ROWS,
         };
         let rows = m.slots().len().clamp(1, most);
         // The effort goes with the chat's own model, and has a row and some air of its own.
-        m.tuned = m.role.is_none() && m.models.tunes() && m.ready && room >= rows + 7;
+        m.tuned = m.role.is_none() && m.line.is_none() && m.models.tunes() && m.ready && room >= rows + 7;
         // A picker has a line across the top, its title and the keys, with air between
         // where there is room. A list for a word being typed is only its rows.
         let extra = match m.anchor {
@@ -1282,7 +1282,9 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
                 Kind::Apps if menu.chosen().is_none_or(|i| i.value != crate::menu::BYPASS) => "enter to take it back, ".into(),
                 Kind::Allow => "enter to allow it always, ".into(),
                 Kind::Block => "enter to block it, ".into(),
-                Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Agents => "enter to change, ".into(),
+                Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Agents | Kind::Listed => "enter to change, ".into(),
+                Kind::Work if menu.chosen().is_some_and(|i| ![crate::menu::BOX, crate::menu::SAVE].contains(&i.value.as_str())) => "enter to put it in the box, ".into(),
+                Kind::Work => "type to write, enter to save, ".into(),
                 _ if menu.sets() => format!("{KEYS}, "),
                 _ => "enter to choose, ".into(),
             };
@@ -1304,7 +1306,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
         icon.into_iter().for_each(|icon| icons::put(buf, edge, title, icon, icons::SMALL));
         let start = edge + if icon.is_some() { 3 } else { 0 };
         let end = buf.set_stringn(start, title, menu.title(), room, bold(theme::bright())).0;
-        if !menu.typed.is_empty() {
+        if !menu.typed.is_empty() && menu.kind != Kind::Work {
             put(buf, end + 2, title, &format!("{}▏", menu.typed), theme::text());
         }
         // How far down a list that goes on this is.
@@ -1334,7 +1336,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     let widest = all().filter(|i| !i.small).map(|i| columns(&named(i)) + if i.now { 2 } else { 0 }).max().unwrap_or(0);
     // How long an app is still allowed is short, and is what that list is for. So is how
     // each kind of notification is set.
-    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Compaction | Kind::Agents)) && all().any(|i| !i.hint.is_empty());
+    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Compaction | Kind::Agents | Kind::Listed)) && all().any(|i| !i.hint.is_empty());
     let most = room.saturating_sub((text - edge) as usize + mark);
     let first = if hints { widest.min(most * 3 / 5) } else { most };
     let hint = text + (mark + first) as u16 + 3;
@@ -1354,6 +1356,24 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
         }
         if item.small {
             put(buf, text, y, &dots(&item.label, most), if on { theme::text() } else { theme::gray() });
+            hits.push((Rect { y, height: 1, ..at }, Hit::Row(n)));
+            continue;
+        }
+        if menu.kind == Kind::Work && item.value == crate::menu::BOX {
+            buf.set_style(Rect { x: text, y, width: most as u16, height: 1 }, Style::new().bg(theme::band()));
+            // The end of it is where it is being written.
+            let mut from = item.label.len();
+            for (at, _) in item.label.char_indices().rev() {
+                if columns(&item.label[at..]) + 2 > most {
+                    break;
+                }
+                from = at;
+            }
+            let end = buf.set_stringn(text, y, &item.label[from..], most, Style::new().fg(theme::bright())).0;
+            put(buf, end, y, "▏", theme::bright());
+            if item.label.is_empty() {
+                put(buf, end + 1, y, &dots("What is this model good at?", most.saturating_sub(1)), theme::gray());
+            }
             hits.push((Rect { y, height: 1, ..at }, Hit::Row(n)));
             continue;
         }
@@ -4077,6 +4097,91 @@ a \| b | long<br>one | 1
         assert!(rows.iter().any(|r| r.contains("> Recommended maximum   6")), "{rows:#?}");
         app.key(KeyCode::Esc.into());
         assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Subagents") && r.contains("often, maximum 6")));
+    }
+
+    #[test]
+    fn a_model_for_subagents_is_added_and_changed_in_the_settings() {
+        let mut app = working();
+        let says = |models: Value| json!({ "state": "subagents", "maximum": 4, "use": "often", "models": models });
+        let deep = json!({ "provider": "ollama", "model": "deepseek", "effort": "high", "for": "search and reading" });
+        feed(&mut app, "commands", json!({ "commands": [{ "name": "effort", "description": "", "choices": ["low", "high", "max"] }] }));
+        feed(&mut app, "status", says(json!([deep])));
+        "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        "subag".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("deepseek") && r.contains("high effort, search and reading")), "{rows:#?}");
+        // A new one: the provider, then its model, and then the rest of it once the worker has it.
+        app.key(KeyCode::Up.into());
+        app.key(KeyCode::Enter.into());
+        feed(&mut app, "providers", json!({ "active": "ollama", "providers": [{ "name": "ollama" }, { "name": "openai" }] }));
+        app.menu.as_mut().unwrap().select("ollama");
+        assert!(!app.menu.as_ref().unwrap().sets(), "it is not the chat's own");
+        app.key(KeyCode::Enter.into());
+        let models = |who: &str| json!({ "provider": who, "models": ["deepseek", "kimi"], "active": "deepseek", "efforts": ["low", "high"] });
+        feed(&mut app, "models", models("openai"));
+        assert!(!app.menu.as_ref().unwrap().ready, "another provider's list");
+        feed(&mut app, "models", models("ollama"));
+        app.menu.as_mut().unwrap().select("kimi");
+        app.key(KeyCode::Enter.into());
+        assert_eq!(app.menu.as_ref().map(|m| (m.kind, m.line, m.ready)), Some((Kind::Listed, Some(1), false)));
+        feed(&mut app, "status", says(json!([deep, { "provider": "ollama", "model": "kimi", "effort": "", "for": "" }])));
+        let rows = seen(&mut app, 100, 40);
+        for said in [["Model", "kimi (ollama)"], ["Effort", "same as the chat"], ["What it is for", "not said"]] {
+            assert!(rows.iter().any(|r| said.iter().all(|s| r.contains(s))), "{said:?} in {rows:#?}");
+        }
+        assert_eq!(app.menu.as_ref().unwrap().chosen().map(|i| i.value.clone()), Some("effort".into()), "what is next for a new one");
+        // What it is for can be typed, over what is there already.
+        app.menu.as_mut().unwrap().select("for");
+        app.key(KeyCode::Enter.into());
+        let blank = seen(&mut app, 100, 40);
+        assert!(blank.iter().any(|r| r.contains("Leave blank")) && row_of(&blank, "Recommended") < row_of(&blank, "In your own words"), "{blank:#?}");
+        "hard sums ".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        let rows = seen(&mut app, 100, 40);
+        assert!(rows.iter().any(|r| r.contains("> hard sums ▏")) && !rows.iter().any(|r| r.contains("Leave blank")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("images and charts")), "writing hides nothing");
+        // One that is recommended goes in the box after that, and once.
+        for _ in 0..2 {
+            app.menu.as_mut().unwrap().select("hard coding");
+            app.key(KeyCode::Enter.into());
+            assert_eq!(app.menu.as_ref().map(|m| (m.kind, m.typed.as_str())), Some((Kind::Work, "hard sums, hard coding")));
+        }
+        // A long one shows its end.
+        app.paste(&format!("{} the end", " word".repeat(40)));
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("the end▏")));
+        app.menu.as_mut().unwrap().select("save");
+        app.key(KeyCode::Enter.into());
+        assert_eq!(app.menu.as_ref().map(|m| m.kind), Some(Kind::Listed));
+        app.menu.as_mut().unwrap().select("for");
+        app.key(KeyCode::Enter.into());
+        // Esc leads back a list at a time, to the row it came from.
+        let on = |app: &App| app.menu.as_ref().map(|m| (m.kind, m.chosen().map(|i| i.value.clone()).unwrap_or_default()));
+        app.key(KeyCode::Esc.into());
+        assert_eq!(on(&app), Some((Kind::Listed, "for".into())));
+        app.menu.as_mut().unwrap().select("effort");
+        app.key(KeyCode::Enter.into());
+        assert_eq!(on(&app), Some((Kind::Level, "".into())), "it opens on what is set");
+        app.key(KeyCode::Esc.into());
+        app.key(KeyCode::Esc.into());
+        assert_eq!(on(&app), Some((Kind::Agents, "line.1".into())));
+        app.menu.as_mut().unwrap().select("line.0");
+        app.key(KeyCode::Enter.into());
+        app.menu.as_mut().unwrap().select("for");
+        app.key(KeyCode::Enter.into());
+        assert_eq!(app.menu.as_ref().unwrap().typed, "search and reading");
+        app.key(KeyCode::Esc.into());
+        // One that is held down opens the line and does not also remove it.
+        app.menu.as_mut().unwrap().select("remove");
+        app.took = Some(Instant::now());
+        app.key(KeyCode::Enter.into());
+        assert_eq!(on(&app), Some((Kind::Listed, "remove".into())));
+        app.took = None;
+        app.key(KeyCode::Enter.into());
+        assert_eq!(on(&app).map(|(kind, _)| kind), Some(Kind::Agents));
+        // A worker that has no such list has no rows for it.
+        feed(&mut app, "status", json!({ "state": "subagents", "maximum": 4, "use": "often" }));
+        assert!(!seen(&mut app, 100, 40).iter().any(|r| r.contains("Add a model")));
     }
 
     /// A chat with a title and these workers.

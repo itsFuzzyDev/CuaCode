@@ -45,6 +45,12 @@ pub enum Kind {
     Computer,
     /// The agents a chat starts: how readily, and how many.
     Agents,
+    /// One of the models listed for subagents: which it is, how hard it thinks and what it is for.
+    Listed,
+    /// How hard that one thinks.
+    Level,
+    /// What that one is for. What is typed goes in a box in the list, and does not search it.
+    Work,
     /// Talking to the chat.
     Voice,
     /// The apps it can use for longer than one chat, and the ones it never can.
@@ -87,6 +93,9 @@ impl Kind {
             Kind::Size => "Choose a size",
             Kind::Computer => "Computer use",
             Kind::Agents => "Subagents",
+            Kind::Listed => "Model for subagents",
+            Kind::Level => "Choose an effort",
+            Kind::Work => "What is it for?",
             Kind::Voice => "Dictation",
             Kind::Apps => "Apps it can use",
             Kind::Allow => "Choose an app to allow",
@@ -209,6 +218,8 @@ pub struct Menu {
     pub role: Option<&'static Role>,
     /// The part of compaction a size is being chosen for.
     pub part: Option<&'static Part>,
+    /// The line of the models for subagents it is about. A new one comes after the last.
+    pub line: Option<usize>,
     /// How many of its rows it was given. The ones after them are made of what is typed.
     given: usize,
     /// The folder a list of folders was asked for.
@@ -238,6 +249,7 @@ impl Menu {
             provider: String::new(),
             role: None,
             part: None,
+            line: None,
             given: 0,
             asked: None,
             dial: false,
@@ -266,7 +278,13 @@ impl Menu {
                 let new: Vec<_> = part.sizes(typed).into_iter().filter(|size| self.items.iter().all(|i| i.value != *size)).collect();
                 self.items.extend(new.into_iter().map(|size| Item::new(part.name(&size), "", size)));
             }
+            if self.kind == Kind::Work {
+                self.items = works(typed);
+            }
             self.sort(recent);
+            if self.kind == Kind::Work {
+                self.select(BOX);
+            }
         }
     }
 
@@ -277,7 +295,11 @@ impl Menu {
 
     /// What is matched against: a path being walked has only its last part to match.
     fn needle(&self) -> &str {
-        if self.kind == Kind::Dirs { self.typed.rsplit('/').next().unwrap_or("") } else { &self.typed }
+        match self.kind {
+            Kind::Dirs => self.typed.rsplit('/').next().unwrap_or(""),
+            Kind::Work => "",
+            _ => &self.typed,
+        }
     }
 
     /// The folder being walked, for a list of folders.
@@ -354,7 +376,7 @@ impl Menu {
         let mut out = Vec::with_capacity(self.shown.len());
         let mut last = "";
         for n in 0..self.shown.len() {
-            let group = self.item(n).filter(|_| self.typed.is_empty()).map_or("", |i| i.group);
+            let group = self.item(n).filter(|_| self.needle().is_empty()).map_or("", |i| i.group);
             if group != last {
                 out.extend((!out.is_empty()).then_some(Slot::Gap));
                 out.extend((!group.is_empty()).then_some(Slot::Head(group)));
@@ -396,7 +418,7 @@ impl Menu {
     /// provider for a side job only leads on to its models.
     pub fn sets(&self) -> bool {
         let leads_on = self.role.is_some() && self.kind == Kind::Providers && self.chosen().is_some_and(|i| !i.value.is_empty());
-        self.kind.setting().is_some() && !leads_on
+        self.kind.setting().is_some() && !leads_on && self.line.is_none()
     }
 }
 
@@ -1107,13 +1129,113 @@ fn maximum(agents: &Value) -> String {
     }
 }
 
+/// The row that adds a model for subagents, and the one that takes one away.
+pub const ADD: &str = "add";
+pub const REMOVE: &str = "remove";
+
+/// What the row of a line in that list means.
+pub fn line(n: usize) -> String {
+    format!("line.{n}")
+}
+
+/// The line a row of the settings about subagents leads to.
+pub fn line_of(value: &str, agents: &Value) -> Option<usize> {
+    if value == ADD {
+        return Some(rows(agents, "models").count());
+    }
+    value.strip_prefix("line.")?.parse().ok()
+}
+
+/// One of its lines, once the worker has it.
+fn listed_at(agents: &Value, line: usize) -> Option<&Value> {
+    rows(agents, "models").nth(line)
+}
+
+/// The parts of one line, and none while the worker does not have it yet.
+pub fn listed(agents: &Value, line: usize) -> Vec<Item> {
+    let Some(row) = listed_at(agents, line) else { return Vec::new() };
+    let or = |said: &str, none: &str| if said.is_empty() { none.to_string() } else { said.to_string() };
+    let model = match (text(row, "model"), text(row, "provider")) {
+        (model, "") => readable(model),
+        (model, who) => format!("{} ({who})", readable(model)),
+    };
+    vec![
+        Item { also: "provider", ..Item::new("Model", model, "model") },
+        Item::new("Effort", or(text(row, "effort"), SAME), "effort"),
+        Item::new("What it is for", or(text(row, "for"), "not said"), "for"),
+        Item { also: "delete", ..Item::new("Remove from the list", "", REMOVE) },
+    ]
+}
+
+/// The effort of a subagent when its line names none.
+const SAME: &str = "same as the chat";
+
+/// The efforts for a line.
+pub fn levels(all: &[String], agents: &Value, line: usize) -> Vec<Item> {
+    let now = listed_at(agents, line).map_or("", |row| text(row, "effort"));
+    let mut out = vec![Item::new("same", "As hard as the chat that starts it.", "").current(now.is_empty())];
+    out.extend(efforts(all, now));
+    out
+}
+
+/// The row that is the box for what a model is for, and the one that keeps what is in it.
+pub const BOX: &str = "box";
+pub const SAVE: &str = "save";
+
+/// What a model could be for, to put in the box, and the box with what is `typed` in it.
+pub fn works(typed: &str) -> Vec<Item> {
+    let mut out: Vec<Item> = ["search and reading", "hard coding", "small edits and tests", "images and charts"]
+        .map(|work| Item { group: "Recommended", ..Item::new(work, "", work) })
+        .to_vec();
+    let group = "In your own words";
+    out.push(Item { group, ..Item::new(typed, "", BOX) });
+    let save = if typed.trim().is_empty() { "Leave blank and let the agent decide" } else { "Save" };
+    out.push(Item { group, ..Item::new(save, "", SAVE) });
+    out
+}
+
+/// What is in the box once one of those is put in it, after the words that are there.
+pub fn with_work(typed: &str, work: &str) -> String {
+    match typed.trim() {
+        "" => work.to_string(),
+        there if there.contains(work) => there.to_string(),
+        there => format!("{there}, {work}"),
+    }
+}
+
+/// What is written there now.
+pub fn work(agents: &Value, line: usize) -> &str {
+    listed_at(agents, line).map_or("", |row| text(row, "for"))
+}
+
+/// A list made for the chat, with the mark on what this line has.
+pub fn for_line(kind: Kind, provider: &str, items: Vec<Item>, agents: &Value, line: usize) -> Vec<Item> {
+    let (who, model) = listed_at(agents, line).map_or(("", ""), |row| (text(row, "provider"), text(row, "model")));
+    let now = if kind == Kind::Providers { who } else if who == provider { model } else { "" };
+    let mark = |i: Item| {
+        let on = !now.is_empty() && i.value == now;
+        i.current(on)
+    };
+    items.into_iter().map(mark).collect()
+}
+
 /// The settings about subagents, as the worker says them.
 pub fn agents(agents: &Value) -> Vec<Item> {
     let (much, note) = eager(agents);
-    vec![
+    let mut out = vec![
         Item { also: "eager delegate", note, ..Item::new("Use them", much, "use") },
         Item { also: "count limit parallel", note: "It can go over this when a task needs more", ..Item::new("Recommended maximum", maximum(agents), "maximum") },
-    ]
+    ];
+    if agents["models"].is_array() {
+        let group = "Models it can choose for them";
+        out.extend(rows(agents, "models").enumerate().map(|(n, row)| {
+            let effort = Some(text(row, "effort")).filter(|e| !e.is_empty()).map(|e| format!("{e} effort"));
+            let said: Vec<String> = effort.into_iter().chain(Some(text(row, "for").to_string()).filter(|s| !s.is_empty())).collect();
+            Item { group, ..Item::new(readable(text(row, "model")), said.join(", "), line(n)) }
+        }));
+        out.push(Item { group, also: "new", ..Item::new("Add a model...", "", ADD) });
+    }
+    out
 }
 
 /// The settings about talking to the chat. `there` is it while it is on, and knows the microphones.

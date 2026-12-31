@@ -78,7 +78,10 @@ There are five groups:
   `subagents.list` answers with a `status` whose `state` is `subagents`: `use`, which is `balanced`,
   `often`, `most` or `asked`, and `maximum`, how many the agent is told to run at the same time at
   most, or 0 for no number. `subagents.step` takes one of the two as its `key`, turns it on to its
-  next choice and answers the same.
+  next choice and answers the same. `models` in it is the list of models that the agent can choose
+  from for them, each with `provider`, `model`, `effort` and `for`, and "" for what is not set.
+  `subagents.model` changes the ones it names on the `line` with that index, or adds a line when
+  there is no `line`. With `remove` it takes that line away. It answers the same.
   `model.list` takes a provider's `name`, or none for the one in use. It is answered up to
   three times: with the list from last time, with the provider's own, and once more when new
   models have been looked up. All but the last have `more`. `info` has each model's `window`

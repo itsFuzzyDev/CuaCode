@@ -23,6 +23,7 @@ def test_a_fresh_file_shows_every_option():
     assert cfg["permission"]["mode"] == "ask"
     assert cfg["steps"] == {"provider": "", "model": ""}
     assert cfg["compact"] is None
+    assert cfg["subagents"]["models"] == [{"provider": "", "model": "", "effort": "", "for": ""}]
     assert set(cfg["providers"]) == set(config.providers.PROVIDERS)
     for name, entry in cfg["providers"].items():
         assert entry == {"model": "", "api_key": "", "params": {}, "model_params": {}}, name
