@@ -213,6 +213,7 @@ def rollup(days: int = 0, metas: list[dict] = None) -> dict:
         "models": [{"name": k, **v} for k, v in sorted(models.items(), key=lambda kv: -(kv[1]["in"] + kv[1]["out"]))],
         "days": [{"day": d, **v} for d, v in sorted(per_day.items())],
         "top": sessions[:8],
+        "most": sorted(sessions, key=fresh, reverse=True)[:8],
     }
 
 
@@ -311,67 +312,80 @@ HELPERS = {"step-namer": "step names", "namer": "chat names", "compactor": "chat
            "decider": "auto approvals", "goal-checker": "goal checks", "eyes": "images"}
 
 
-def _spent_rows(u: dict, largest: str) -> list:
-    est = "~" if u.get("est") else ""
-    cached = f"{pages.share(u['cache'], u['in'])} from cache" if u.get("cache") and u.get("in") else ""
-    out = [pages.row("Sent to the model", amount(u.get("in", 0)), cached),
-           pages.row("Written by the model", amount(u.get("out", 0)),
-                     f"{est}{pages.share(u['think'], u['out'])} thinking" if u.get("think") and u.get("out") else ""),
-           pages.row("Requests", f"{u.get('rounds', 0):,}")]
-    if (u.get("secs") or 0) >= 1: out.append(pages.row("Time spent writing", _dur(u["secs"]), f"{tps(u):.0f} tokens/s"))
-    if u.get("peak"): out.append(pages.row(largest, amount(u["peak"])))
-    return out
+def fresh(u: dict) -> int:
+    """What was new: written, or sent and not read again from the cache. The whole chat goes up
+    with every request, so counting the cached part says how often it was sent."""
+    return max((u.get("in") or 0) - (u.get("cache") or 0), 0) + (u.get("out") or 0)
+
+
+# The most models and chats the page names.
+MOST = 3
+
+
+def _mood(today: int, before: list) -> tuple:
+    """Today against the days before it that had anything in them, or nothing when they are too
+    few to say what is usual. `so far`, because a day that is not over can only grow."""
+    busy = [n for n in before if n]
+    if len(busy) < 3: return "", ""
+    usual = sum(busy) / len(busy)
+    word = "Nothing yet today" if not today else "Quiet day so far" if today < usual * 0.5 else \
+           "Busy day" if today > usual * 1.5 else "A usual day"
+    return word, f"usually {amount(usual)} a day"
 
 
 def page(rep: dict) -> list:
-    """The report as a page: this chat, every chat, then where it went."""
-    from datetime import date, datetime, timedelta, timezone
-    total, mine = rep["total"], rep.get("session") or {}
-    both = lambda u: (u.get("in") or 0) + (u.get("out") or 0)
-    out = []
-    if mine.get("rounds"):
-        out += [pages.head("This chat", amount(both(mine)), "chat"), *_spent_rows(mine, "Largest it got"), pages.GAP]
-    if not total["rounds"]:
-        return out or [pages.say("Nothing has been counted yet.")]
-    since = f" since {_day(date.fromisoformat(rep['since']))}" if rep.get("since") else ""
-    out += [pages.head(f"{pages.plural(rep['sessions'], 'chat')}{since}", amount(both(total)), "chat"),
-            *_spent_rows(total, "Largest chat")]
-    # Every request sends the chat again, which is why the sum is so far over any one chat.
-    out.append(pages.say("Every request sends the whole chat again, so these add up fast.", "quiet"))
-
-    # By UTC, which is what a record's day is.
+    """The report as a page: how today compares, three totals, and where they went."""
+    from datetime import datetime, timedelta, timezone
+    mine = rep.get("session") or {}
+    if not rep["total"]["rounds"] and not mine.get("rounds"): return [pages.say("No usage yet")]
+    # By UTC, which is what a record's day is. Oldest first, the way a chart is read.
     today = datetime.now(timezone.utc).date()
-    spent = {d["day"]: both(d) for d in rep["days"]}
-    days = [today - timedelta(days=n) for n in range(14)]
-    last = [(d, spent.get(d.isoformat(), 0)) for d in days]
-    if any(n for _, n in last):
-        top = max(n for _, n in last)
-        names = {0: "Today", 1: "Yesterday"}
-        out += [pages.GAP, pages.head("Last 14 days", amount(sum(n for _, n in last)), "chat")]
-        out += [pages.row(names.get(i) or _day(d), amount(n), "", n / top) for i, (d, n) in enumerate(last)]
+    spent = {d["day"]: fresh(d) for d in rep["days"]}
+    days = [spent.get((today - timedelta(days=n)).isoformat(), 0) for n in range(13, -1, -1)]
+    week, top = days[-7:], max(days[-7:])
+    word, usual = _mood(days[-1], days[:-1])
+    out = [pages.say(word, "strong", usual)] if word else []
+    out.append(pages.stats([("This chat", amount(fresh(mine))), ("Today", amount(days[-1])), ("7 days", amount(sum(week)))],
+                           [n / top for n in week] if top else []))
+    if rep["total"].get("cache") or mine.get("cache"): out.append(pages.say("New tokens only, without the cache", "quiet"))
 
-    def group(label, rows, tone):
-        if not rows: return
-        top = max(both(u) for _, u in rows) or 1
-        out.extend([pages.GAP, pages.head(label, "", tone)])
-        out.extend(pages.row(name, amount(both(u)), pages.plural(u.get("rounds", 0), "request"), both(u) / top, tone)
-                   for name, u in rows)
-
-    group("Models", [(m["name"], m) for m in rep["models"][:6]], "chat")
-    helpers = sorted((total.get("srcs") or {}).items(), key=lambda kv: -both(kv[1]))
-    group("Subagents and helpers", [(HELPERS.get(k, k).capitalize() if k in HELPERS else k, u) for k, u in helpers[:6]], "fixed")
-
-    chats = [s for s in rep["top"] if s.get("peak")][:6]
-    if chats:
-        out += [pages.GAP, pages.head("Largest chats", "", "chat")]
-        out += [pages.row((s["title"] or s["id"])[:48], amount(s["peak"]), pages.plural(s["rounds"], "request"),
-                          s["peak"] / chats[0]["peak"]) for s in chats]
-    if n := rep.get("unmeasured"):
-        out += [pages.GAP, pages.say(f"{pages.plural(n, 'chat')} recorded no usage and {'is' if n == 1 else 'are'} not counted.", "quiet")]
+    # The model without its provider, which is one row for a model used through two.
+    models = defaultdict(int)
+    for m in rep["models"]: models[m["name"].split(" ", 1)[-1]] += fresh(m)
+    whole = sum(models.values())
+    models = sorted(models.items(), key=lambda m: -m[1])
+    if len(models) > MOST: models = models[:MOST - 1] + [("Others", sum(n for _, n in models[MOST - 1:]))]
+    chats = [((s["title"] or s["id"])[:32], fresh(s)) for s in rep["most"][:MOST]]
+    for label, rows, value in (("Models", models, lambda n: pages.share(n, whole)), ("Biggest chats", chats, amount)):
+        if not (top := max((n for _, n in rows), default=0)): continue
+        out += [pages.GAP, pages.head(label, "", "strong", "all time")]
+        out += [pages.row(name, value(n), "", n / top) for name, n in rows]
     return out
 
 
-def _day(d) -> str: return f"{d:%a} {d.day} {d:%b}"
+def more(rep: dict) -> list:
+    """What to add under the page: how this chat went, what ran beside the chats, and each day."""
+    from datetime import datetime, timedelta, timezone
+    mine, groups = rep.get("session") or {}, []
+    if mine.get("rounds"):
+        rows = [pages.row("Requests", f"{mine['rounds']:,}")]
+        if mine.get("cache"): rows.append(pages.row("From cache", pages.share(mine["cache"], mine.get("in")), "usually costs less"))
+        if mine.get("think"): rows.append(pages.row("Thinking", ("~" if mine.get("est") else "") + pages.share(mine["think"], mine.get("out")), "of what it wrote"))
+        if rate := tps(mine): rows.append(pages.row("Speed", f"{rate:.0f}", "tokens a second"))
+        if mine.get("peak"): rows.append(pages.row("Largest context", amount(mine["peak"])))
+        groups.append([pages.head("This chat", "", "strong"), *rows])
+    helpers = sorted(((HELPERS.get(k, k), fresh(u)) for k, u in (rep["total"].get("srcs") or {}).items()), key=lambda h: -h[1])
+    if helpers and helpers[0][1]:
+        groups.append([pages.head("Subagents and helpers", amount(sum(n for _, n in helpers)), "strong", "all time"),
+                       *(pages.row(name[:1].upper() + name[1:], amount(n), "", n / helpers[0][1], "fixed") for name, n in helpers[:5])])
+    # By UTC, as on the page.
+    today = datetime.now(timezone.utc).date()
+    spent = {d["day"]: fresh(d) for d in rep["days"]}
+    week = [(today - timedelta(days=n), spent.get((today - timedelta(days=n)).isoformat(), 0)) for n in range(7)]
+    if top := max(n for _, n in week):
+        groups.append([pages.head("7 days", amount(sum(n for _, n in week)), "strong"),
+                       *(pages.row("Today" if d == today else f"{d:%a} {d.day} {d:%b}", amount(n), "", n / top) for d, n in week)])
+    return [row for i, group in enumerate(groups) for row in ([pages.GAP] if i else []) + group]
 
 
 def render(rep: dict) -> str:

@@ -40,7 +40,7 @@ def _limit(label: str, used: float, note: str = "", value: str = "") -> dict:
 
 def _ollama(d: dict) -> list:
     inc, out = d.get("included") or {}, []
-    for key, label in (("session", "Session limit"), ("weekly", "Weekly limit")):
+    for key, label in (("session", "Session"), ("weekly", "Weekly")):
         if isinstance(w := inc.get(key), dict) and w.get("remaining_percent") is not None:
             out.append(_limit(label, 1 - w["remaining_percent"] / 100, _in(w.get("resets_at"))))
     if inc.get("allowance_usd"):
@@ -110,11 +110,14 @@ def _one(name: str, key: str) -> list:
     with _lock:
         at, k, rows = _kept.get(name, (0, "", None))
     if rows is not None and k == key and time.monotonic() - at < KEEP: return rows
-    try: rows = read(_get(url, key)) or [pages.say("It has no limits or balance to show.", "quiet")]
+    try: rows = read(_get(url, key)) or [pages.say("No limits", "quiet")]
     except Exception as e:
         why = str(e) if isinstance(e, ValueError) and str(e).startswith("it") else "it could not be reached"
-        return [pages.head(f"Your {title} account", "", "chat"), pages.say(f"Could not check it: {why}.", "warn")]
-    rows = [pages.head(f"Your {title} account", "", "chat"), *rows]
+        return [pages.head(title, "", "strong"), pages.say(why[0].upper() + why[1:], "warn")]
+    # The limit that is closest decides, since it is the one that stops the work.
+    gone = max((r["bar"] for r in rows if r.get("track")), default=None)
+    note = "" if gone is None else "all used" if gone >= 1 else "running low" if gone >= 0.8 else "plenty left" if gone < 0.5 else ""
+    rows = [pages.head(title, "", "warn" if gone is not None and gone >= 0.8 else "strong", note), *rows]
     with _lock: _kept[name] = (time.monotonic(), key, rows)
     return rows
 
@@ -127,7 +130,7 @@ def standing(active: str) -> list:
     if all(k and k[1] == _key(n) and time.monotonic() - k[0] < KEEP for n, k in kept.items()): return None
     out = []
     for k in kept.values(): out += [*k[2], pages.GAP] if k else []
-    return out or [pages.say("Checking your account...", "quiet"), pages.GAP]
+    return out or [pages.say("Checking limits...", "quiet"), pages.GAP]
 
 
 def _names(active: str) -> list:
@@ -139,8 +142,6 @@ def page(active: str) -> list:
     """Every account there is a key for, as rows."""
     names = _names(active)
     out = []
-    if active and active not in READERS:
-        out += [pages.say(f"{active} has no account figures CuaCode can read.", "quiet"), pages.GAP]
     if names:
         with ThreadPoolExecutor(len(names)) as pool:
             for rows in pool.map(lambda n: _one(n, _key(n)), names): out += [*rows, pages.GAP]

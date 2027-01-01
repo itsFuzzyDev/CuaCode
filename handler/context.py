@@ -172,11 +172,11 @@ LABELS = {
     "system": "System prompt",
     "instructions": "Your instructions",
     "environment": "Environment",
-    "tools": "Tool definitions",
-    "skills": "Skill list",
+    "tools": "Tools",
+    "skills": "Skills",
     "skills_on": "Always-on skills",
-    "memory": "Memory list",
-    "mcp": "MCP server list",
+    "memory": "Memory",
+    "mcp": "MCP servers",
     "messages": "Messages",
     "images": "Images",
 }
@@ -302,6 +302,7 @@ def report(sess, settings: dict, ctx=None, messages: list = None, last: dict = N
         # that quietly presented one as the other would be the misleading kind.
         "measured": measured, "estimated": estimate, "calibrated": scaled,
         "chat": _shares(chat_parts(clean), next(p["tokens"] for p in parts if p["key"] == "messages")),
+        "biggest": biggest(clean, next(p["tokens"] for p in parts if p["key"] == "messages")),
         "parts": [part for part in parts if part["tokens"] > 0 or part["key"] == "messages"],
         "sections": [
             {"key": "tools", "count": tool_count, "noun": "tool", "tokens": tools_left + sum(sidecar.values())},
@@ -377,6 +378,44 @@ def chat_parts(messages: list) -> dict:
     return out
 
 
+def _about(name: str, args) -> str:
+    """What one call was on, short enough for a row: a file, a command, a page."""
+    if isinstance(args, str):
+        try: args = json.loads(args)
+        except ValueError: args = {}
+    args = args if isinstance(args, dict) else {}
+    if path := args.get("path"): return "/".join(str(path).rstrip("/").split("/")[-2:])
+    said = args.get("command") or args.get("url") or args.get("query") or args.get("title") or args.get("skill") or args.get("tool")
+    said = " ".join(str(said or name or "tool").split()).removeprefix("https://")
+    return said if len(said) <= 40 else said[:39] + "\u2026"
+
+
+def biggest(messages: list, whole: int) -> list:
+    """What takes the most of the chat, one file or command at a time: what was asked and what
+    came back, for every time it was. Scaled as the parts of the chat are."""
+    calls, sums = {}, {}
+
+    def add(label, value, times=0):
+        n, seen = sums.get(label, (0, 0))
+        sums[label] = (n + tokens(value), seen + times)
+
+    def call(id_, name, args):
+        calls[id_] = _about(name, args)
+        add(calls[id_], args, 1)
+
+    for m in messages or []:
+        if m.get("role") == "tool" and m.get("tool_call_id") in calls: add(calls[m["tool_call_id"]], m.get("content"))
+        for b in m["content"] if isinstance(m.get("content"), list) else []:
+            if not isinstance(b, dict): continue
+            if b.get("type") == "tool_use": call(b.get("id"), b.get("name"), b.get("input"))
+            elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls: add(calls[b["tool_use_id"]], b.get("content"))
+        for c in m.get("tool_calls") or []:
+            call(c.get("id"), (c.get("function") or {}).get("name"), (c.get("function") or {}).get("arguments"))
+    total = sum(chat_parts(messages).values()) or 1
+    top = sorted(sums.items(), key=lambda kv: -kv[1][0])[:5]
+    return [{"label": k, "tokens": round(n * whole / total), "times": times} for k, (n, times) in top]
+
+
 def _shares(parts: dict, whole: int) -> list:
     """The parts scaled to add up to what the messages were counted at, largest first."""
     total = sum(parts.values())
@@ -384,55 +423,72 @@ def _shares(parts: dict, whole: int) -> list:
     return [{"label": k, "tokens": round(n * whole / total)} for k, n in sorted(parts.items(), key=lambda kv: -kv[1])]
 
 
-# The most rows of one group. What is under them is small, and is one row together.
-ROWS = 9
+# What a chat is made of, in few enough kinds to tell apart, each in the colour the chat
+# itself gives that work. Results of any other tool are one kind together.
+KINDS = {
+    "Files": ("read", ("Files it read and changed",)),
+    "Command output": ("run", ("Command output", "Background command output")),
+    "Thinking": ("think", ("Thinking",)),
+    "Messages": ("chat", ("Your messages", "Replies", "Summary of older messages", "Notes and skills added for it")),
+    "Commands and edits": ("edit", ("Commands and edits it wrote",)),
+}
+OTHER = ("Other tools", "quiet")
+
+# The most rows of what every message carries. What is under them is one row together.
+SETUP = 5
 
 
-def page(rep: dict, compact_at: int = 0) -> list:
-    """The report as a page: how full it is, when it compacts, and what is in it."""
+def page(rep: dict, compact_at: int = 0, cache: str = "") -> list:
+    """The report as a page: whether there is room, then what is taking it. The chat and the
+    setup are apart, because only one of them shrinks. `cache` is a sentence about the cache."""
     from handler.usage import amount
     used, window = rep["used"], rep["window"]
-    about = "" if rep["calibrated"] else "About "
-    counts = {s["key"]: s for s in rep["sections"]}
-    by = {p["key"]: p for p in rep["parts"]}
-
-    chat = [(c["label"], c["tokens"]) for c in rep["chat"]]
-    if shots := by.get("images"): chat.append((f"Images, {shots['count']}", shots["tokens"]))
-    chat.sort(key=lambda r: -r[1])
-    many = {"tools": ("tool", ""), "skills": ("skill", ""), "memory": ("memory", "memories"), "mcp": ("server", "")}
-    fixed = []
+    kind_of = {label: (kind, tone) for kind, (tone, labels) in KINDS.items() for label in labels}
+    sums, setup = {}, []
+    for c in rep["chat"]:
+        kind = kind_of.get(c["label"], OTHER)
+        sums[kind] = sums.get(kind, 0) + c["tokens"]
     for p in rep["parts"]:
-        if p["key"] in ("messages", "images"): continue
-        n = p.get("count") or (counts.get(p["key"]) or {}).get("count") or 0
-        label = p["label"] + (", " + pages.plural(n, *many[p["key"]]) if n and p["key"] in many else "")
-        fixed.append((label, p["tokens"]))
-    fixed.sort(key=lambda r: -r[1])
+        if p["key"] == "images": sums["Images", "look"] = p["tokens"]
+        elif p["key"] != "messages": setup.append((p["label"], p["tokens"]))
+    chat = sorted(((name, n, tone) for (name, tone), n in sums.items() if n), key=lambda r: -r[1])
+    setup.sort(key=lambda r: -r[1])
+    if len(setup) > SETUP: setup = setup[:SETUP - 1] + [("Other", sum(n for _, n in setup[SETUP - 1:]))]
+    setup = [(name, n, f"fixed-{i}" if i else "fixed") for i, (name, n) in enumerate(setup)]
 
-    whole = window or used
-    out = []
-    in_chat, in_fixed = sum(n for _, n in chat), sum(n for _, n in fixed)
+    about = "" if rep["calibrated"] else "about "
+    # Full is where it compacts, when it does.
+    full = used / (compact_at or window) if compact_at or window else 0
+    word, tone = (("Plenty of room", "good") if full < 0.5 else ("Filling up", "strong") if full < 0.85 else
+                  ("Almost full", "warn") if full < 1 else ("Full", "warn"))
     if window:
-        out.append(pages.say(f"{about}{amount(used)} of {amount(window)} tokens used, {pages.share(used, window)}", "strong"))
-        out.append(pages.meter([(in_chat / window, "chat"), (in_fixed / window, "fixed")], compact_at / window))
+        out = [pages.say(word, tone, f"{about}{amount(used)} of {amount(window)}, {pages.share(used, window)}"),
+               pages.meter([(n / window, tone) for _, n, tone in chat + setup], compact_at / window)]
     else:
-        out.append(pages.say(f"{about}{amount(used)} tokens used", "strong"))
-        out.append(pages.say("This model's context size is not known.", "quiet"))
-    if not compact_at:
-        out.append(pages.say("Automatic compaction is off. /compact frees up space.", "quiet"))
-    elif used >= compact_at:
-        out.append(pages.say(f"Over the {amount(compact_at)} it compacts at, so the next reply starts with that.", "warn"))
-    else:
-        out.append(pages.say(f"Compacts automatically at {amount(compact_at)}, {amount(compact_at - used)} from now.", "quiet"))
-
-    most = max([n for _, n in chat + fixed] or [1])
-    for label, rows, tone in (("This chat", chat, "chat"), ("Sent with every message", fixed, "fixed")):
+        out = [pages.say(f"{about}{amount(used)} used".capitalize(), "strong"), pages.say("Context size unknown", "quiet")]
+    out.append(pages.say("Auto-compact is off" if not compact_at else "Compacts before the next reply" if used >= compact_at
+                         else f"{amount(compact_at - used)} until it compacts", "quiet"))
+    if cache: out.append(pages.say(cache, "quiet"))
+    for label, note, rows in (("This chat", "shrinks when you compact", chat), ("Setup", "always there", setup)):
         if not rows: continue
-        out += [pages.GAP, pages.head(label, amount(sum(n for _, n in rows)), tone)]
-        shown, rest = (rows, []) if len(rows) <= ROWS else (rows[:ROWS - 1], rows[ROWS - 1:])
-        if rest: shown = shown + [("Everything else", sum(n for _, n in rest))]
-        out += [pages.row(name, amount(n), pages.share(n, whole), n / most, tone) for name, n in shown]
-    out += [pages.GAP, pages.say("The total is the provider's count. How it splits is an estimate." if rep["calibrated"]
-                                 else "These are estimates until the next reply is counted.", "quiet")]
+        out += [pages.GAP, pages.head(label, amount(sum(n for _, n, _ in rows)), "strong", note)]
+        out += [pages.part(name, amount(n), tone) for name, n, tone in rows]
+    return out
+
+
+def more(rep: dict) -> list:
+    """What to add under the page: the files and commands that take the most of the chat, which
+    are what to stop reading again, and how much of everything is loaded."""
+    from handler.usage import amount
+    out = []
+    if big := rep["biggest"]:
+        out.append(pages.head("Biggest in this chat", "", "strong"))
+        out += [pages.row(b["label"], amount(b["tokens"]), f"{b['times']} times" if b["times"] > 1 else "",
+                          b["tokens"] / (big[0]["tokens"] or 1)) for b in big]
+    many = {"memory": "memories", "mcp": "MCP servers"}
+    loaded = [pages.plural(s["count"], "MCP server" if s["key"] == "mcp" else s["noun"], many.get(s["key"], ""))
+              for s in rep["sections"] if s["count"]]
+    if loaded: out += [*([pages.GAP] if out else []), pages.head("Loaded", "", "strong"), pages.say("  " + ", ".join(loaded), "quiet")]
     return out
 
 

@@ -211,6 +211,11 @@ pub fn install(few: bool) {
         warn: amber(),
         verb: bright(),
         accent: blue(),
+        read: work(Kind::Read),
+        run: work(Kind::Run),
+        think: work(Kind::Think),
+        edit: work(Kind::Edit),
+        look: work(Kind::Look),
     });
 }
 

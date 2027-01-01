@@ -180,7 +180,5 @@ def said(now: dict, at: float = None) -> str:
     left = now["ends"] - (at or time.time())
     mins = max(round(abs(left) / 60), 1)
     span = f"{mins} minute{'' if mins == 1 else 's'}" if mins < 120 else f"{round(mins / 60)} hours"
-    basis = "going by your past chats" if now["learned"] else "going by what the provider says"
-    if left > 0: return f"The cache probably lasts another {span}, {basis}. Compacting after that costs little extra."
-    return (f"The cache probably ran out {span} ago, {basis}. The next message sends all {amount(now['used'])} tokens "
-            "again, so compacting first costs little extra.")
+    return (f"Cache lasts about {span} more" if left > 0 else
+            f"Cache likely ran out. The next message resends all {amount(now['used'])}")

@@ -233,8 +233,8 @@ All three carry `result`:
 transcript reads the tokens and ignores it.
 
 `context.report` and `usage.report` are answered during a turn too, with a `context` or
-`usage` event. `page` in it is the whole answer as rows to draw (`handler/page.py` has the
-shapes). `usage` can come twice: at once, and again when the provider has said what is left
+`usage` event. `page` in it is the whole answer as rows to draw, and `more` is rows to add under
+them when the person asks (`handler/page.py` has the shapes). `usage` can come twice: at once, and again when the provider has said what is left
 on the account.
 
 A `notice` has a `tone` when it is news: `good` for something done, `warn` for something that
