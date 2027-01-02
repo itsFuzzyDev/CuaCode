@@ -1347,7 +1347,7 @@ fn menu_rows(buf: &mut Buffer, at: Rect, menu: &Menu, extra: usize, names_only: 
     let widest = all().filter(|i| !i.small).map(|i| columns(&named(i)) + if i.now { 2 } else { 0 }).max().unwrap_or(0);
     // How long an app is still allowed is short, and is what that list is for. So is how
     // each kind of notification is set.
-    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Compaction | Kind::Agents | Kind::Listed)) && all().any(|i| !i.hint.is_empty());
+    let hints = (!names_only || matches!(menu.kind, Kind::Apps | Kind::Notify | Kind::Computer | Kind::Voice | Kind::Compaction | Kind::Agents | Kind::Listed | Kind::Sure)) && all().any(|i| !i.hint.is_empty());
     let most = room.saturating_sub((text - edge) as usize + mark);
     let first = if hints { widest.min(most * 3 / 5) } else { most };
     let hint = text + (mark + first) as u16 + 3;
@@ -2688,6 +2688,61 @@ while read -r line; do echo "$line" >> told; case "$line" in *'"mic":"b"'*) echo
         // An older worker has never heard of it, which is no error to show.
         feed(&mut app, "status", json!({ "state": "error", "error": "unknown action: 'compact.list'" }));
         assert!(!app.log.rows.iter().any(|r| matches!(r, Row::Error(_))));
+    }
+
+    #[test]
+    fn old_chats_can_be_kept_whole_or_cleaned_after_30_days_or_3_months() {
+        let mut app = with_apps(apps(&[]));
+        let row = |app: &mut App| seen(app, 120, 40).into_iter().find(|r| r.contains("Old chats")).unwrap_or_else(|| panic!("the setting has no row: {:#?}", seen(app, 120, 40)));
+        let has = |app: &mut App, words: &str| seen(app, 120, 40).iter().any(|r| r.contains("Old chats") && r.contains(words));
+        let said = |days: i64| json!({ "days": days, "choices": [0, 30, 90] });
+        // A worker that does not know the setting has no row for it.
+        assert!(!seen(&mut app, 120, 40).iter().any(|r| r.contains("Old chats")));
+        feed(&mut app, "retention", said(0));
+        app.relist();
+        assert!(has(&mut app, "keep everything"), "{:#?}", row(&mut app));
+        feed(&mut app, "retention", said(30));
+        app.relist();
+        assert!(has(&mut app, "clean after 30 days, keep prompts and final answers"), "{:#?}", row(&mut app));
+        feed(&mut app, "retention", said(90));
+        app.relist();
+        assert!(has(&mut app, "clean after 3 months, keep prompts and final answers"), "{:#?}", row(&mut app));
+        // It has a list of its own. One step there never deletes more: that is asked about first,
+        // and the question opens on no.
+        let on = |app: &App| app.menu.as_ref().map(|m| (m.kind, m.chosen().map(|i| i.value.clone()).unwrap_or_default()));
+        let open = |app: &mut App| {
+            app.menu.as_mut().unwrap().select(crate::menu::RETENTION);
+            app.key(KeyCode::Enter.into());
+        };
+        let back = Some((Kind::Config, crate::menu::RETENTION.to_string()));
+        open(&mut app);
+        assert_eq!(on(&app), Some((Kind::Retention, "90".into())), "it opens on what is set");
+        app.menu.as_mut().unwrap().select("30");
+        app.key(KeyCode::Enter.into());
+        assert_eq!(on(&app), Some((Kind::Sure, "".into())));
+        for (w, h) in [(100, 40), (50, 20)] {
+            let rows = seen(&mut app, w, h);
+            for said in ["Delete the work in old chats for good?", "> No, change nothing", "Yes, clean after 30 days"] {
+                assert!(rows.iter().any(|r| r.contains(said)), "{said} {rows:#?}");
+            }
+        }
+        app.key(KeyCode::Enter.into());
+        assert_eq!(on(&app), Some((Kind::Retention, "90".into())), "no goes back and changes nothing");
+        app.menu.as_mut().unwrap().select("30");
+        app.key(KeyCode::Enter.into());
+        app.key(KeyCode::Down.into());
+        app.key(KeyCode::Enter.into());
+        assert_eq!(on(&app), back);
+        // What keeps more is not asked about.
+        open(&mut app);
+        app.menu.as_mut().unwrap().select("0");
+        app.key(KeyCode::Enter.into());
+        assert_eq!(on(&app), back);
+        // An older worker answers with unknown action, which is no error to show.
+        feed(&mut app, "status", json!({ "state": "error", "error": "unknown action: 'retention.list'" }));
+        assert!(!app.log.rows.iter().any(|r| matches!(r, Row::Error(_))));
+        app.relist();
+        assert!(!seen(&mut app, 120, 40).iter().any(|r| r.contains("Old chats")));
     }
 
     #[test]

@@ -357,6 +357,8 @@ pub struct App {
     helpers: Value,
     /// When a chat is compacted by itself, as the worker last said. None where it does not say.
     compaction: Value,
+    /// Whether old chats are cleaned down to their input and final answers, as the worker last said.
+    retention: Value,
     /// The settings about subagents, as the worker last said them. Null from one that has none.
     agents: Value,
     /// The apps it can use for longer than one chat. None where the worker has no such list.
@@ -497,6 +499,7 @@ impl App {
             panel_rx: None,
             helpers: Value::Null,
             compaction: Value::Null,
+            retention: Value::Null,
             agents: Value::Null,
             apps: Value::Null,
             forgot: None,
@@ -712,6 +715,7 @@ impl App {
             Some(Kind::Compaction) => menu::compaction(&self.compaction),
             Some(Kind::Computer) => menu::computer(&self.apps, self.recent.preview, self.pointing()),
             Some(Kind::Agents) => menu::agents(&self.agents),
+            Some(Kind::Retention) => menu::retention(&self.retention),
             // Nothing until the worker has the line that was added.
             Some(Kind::Listed) => match menu::listed(&self.agents, self.menu.as_ref().and_then(|m| m.line).unwrap_or(0)) {
                 items if items.is_empty() => return,
@@ -866,6 +870,14 @@ impl App {
         }
         if unknown(&ev, &["compact.list"]) {
             self.compaction = Value::Null;
+            return;
+        }
+        if ev.env.kind == "retention" {
+            self.retention = ev.env.data.clone();
+            return self.relist();
+        }
+        if unknown(&ev, &["retention.list"]) {
+            self.retention = Value::Null;
             return;
         }
         if ev.env.kind == "status" && ev.state() == "subagents" {
@@ -1747,6 +1759,7 @@ impl App {
             Kind::Compaction => Some(menu::compaction(&self.compaction)),
             Kind::Computer => Some(menu::computer(&self.apps, self.recent.preview, self.pointing())),
             Kind::Agents => Some(menu::agents(&self.agents)),
+            Kind::Retention => Some(menu::retention(&self.retention)),
             Kind::Voice => Some(menu::dictation(self.voice_said(), &self.recent.dictation, self.voice.as_ref())),
             Kind::Apps => Some(menu::apps(&self.apps)),
             Kind::Clock => Some(self.recent.ways()),
@@ -1762,7 +1775,7 @@ impl App {
         self.menu = Some(menu);
         self.back = match kind {
             Kind::Helpers => Some(Kind::Setup),
-            Kind::Setup | Kind::Computer | Kind::Compaction | Kind::Agents => Some(Kind::Config),
+            Kind::Setup | Kind::Computer | Kind::Compaction | Kind::Agents | Kind::Retention => Some(Kind::Config),
             Kind::Apps => Some(Kind::Computer),
             Kind::Allow | Kind::Block => Some(Kind::Apps),
             _ => None,
@@ -1783,6 +1796,9 @@ impl App {
         if matches!(kind, Kind::Config | Kind::Compaction) && self.sess.is_some() && self.host.is_none() {
             self.act("compact.list", json!({}));
         }
+        if matches!(kind, Kind::Config | Kind::Retention) && self.sess.is_some() && self.host.is_none() {
+            self.act("retention.list", json!({}));
+        }
     }
 
     fn settings(&self) -> Vec<Item> {
@@ -1798,7 +1814,7 @@ impl App {
             _ => String::new(),
         };
         let does = if matches!(self.update, Some(Step::Offered(_))) { "update" } else { "doctor" };
-        menu::config(self.snap(), &self.place_name(), &self.compaction, &self.apps, &self.agents, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy, voice: self.has_voice().then(|| self.voice_said()) })
+        menu::config(self.snap(), &self.place_name(), &self.compaction, &self.retention, &self.apps, &self.agents, &About { version: format!("{}{news}", number()), does, style: self.recent.style(), notify: self.recent.notify, copy: self.recent.copy, voice: self.has_voice().then(|| self.voice_said()) })
     }
 
     /// Choose who does one of the side jobs: a provider, then one of its models.
@@ -1921,6 +1937,7 @@ impl App {
                 (_, Kind::Setup) => "setup",
                 (_, Kind::Computer) => "computer",
                 (_, Kind::Agents) => "agents",
+                (_, Kind::Retention | Kind::Sure) => menu::RETENTION,
                 (_, Kind::Voice) => "dictation",
                 (_, Kind::Apps) => "apps",
                 (_, Kind::Allow) => menu::ALLOW,
@@ -1975,7 +1992,7 @@ impl App {
                 }
                 ("app.installed", json!({}))
             }
-            Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Agents | Kind::Listed | Kind::Level | Kind::Work | Kind::Voice | Kind::Apps | Kind::Clock | Kind::Notify => return,
+            Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Agents | Kind::Listed | Kind::Level | Kind::Work | Kind::Voice | Kind::Apps | Kind::Retention | Kind::Sure | Kind::Clock | Kind::Notify => return,
         };
         self.act(action, fields);
     }
@@ -2159,6 +2176,26 @@ impl App {
             }
             return self.relist();
         }
+        if kind == Kind::Config && value == menu::RETENTION {
+            return self.pick(Kind::Retention);
+        }
+        if matches!(kind, Kind::Retention | Kind::Sure) {
+            if let Ok(days) = value.parse::<i64>() {
+                // What it deletes is gone, so a choice that deletes more is asked about first.
+                if kind == Kind::Retention && menu::deletes_more(&self.retention, days) {
+                    let mut sure = Menu::new(Kind::Sure, None);
+                    sure.fill(menu::sure(days), &self.recent);
+                    self.menu = Some(sure);
+                    self.back = Some(Kind::Retention);
+                    return;
+                }
+                if days != menu::retention_days(&self.retention) {
+                    self.act("retention.set", json!({ "days": days }));
+                }
+                self.back = Some(Kind::Config);
+            }
+            return self.close_menu();
+        }
         if kind == Kind::Voice || kind == Kind::Computer && value == voice::POINT {
             // The list stays, for the other things in it.
             if value == "voice" {
@@ -2269,7 +2306,7 @@ impl App {
                 self.draft.finish_word(from, Fill::Chip(chip));
             }
             Kind::Dirs => self.act("session.cwd", json!({ "path": value })),
-            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Agents | Kind::Listed | Kind::Level | Kind::Work | Kind::Voice | Kind::Apps | Kind::Allow | Kind::Block | Kind::Clock | Kind::Notify => {}
+            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Agents | Kind::Listed | Kind::Level | Kind::Work | Kind::Voice | Kind::Apps | Kind::Allow | Kind::Block | Kind::Retention | Kind::Sure | Kind::Clock | Kind::Notify => {}
             Kind::Computer => {
                 self.took = Some(Instant::now());
                 self.pick(Kind::Apps);

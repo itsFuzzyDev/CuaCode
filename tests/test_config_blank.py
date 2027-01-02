@@ -17,12 +17,13 @@ from handler import config
 
 def test_a_fresh_file_shows_every_option():
     cfg = config.load()
-    for key in ("active", "effort", "vision", "steps", "permission", "compact",
+    for key in ("active", "effort", "vision", "steps", "permission", "compact", "retention",
                 "always_skills", "providers"):
         assert key in cfg, f"a fresh config does not show {key}"
     assert cfg["permission"]["mode"] == "ask"
     assert cfg["steps"] == {"provider": "", "model": ""}
     assert cfg["compact"] is None
+    assert cfg["retention"] == {"days": 0}
     assert cfg["subagents"]["models"] == [{"provider": "", "model": "", "effort": "", "for": ""}]
     assert set(cfg["providers"]) == set(config.providers.PROVIDERS)
     for name, entry in cfg["providers"].items():

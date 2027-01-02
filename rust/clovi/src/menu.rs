@@ -59,6 +59,10 @@ pub enum Kind {
     Allow,
     /// The same, to block one.
     Block,
+    /// How long old chats stay whole.
+    Retention,
+    /// Whether the person is sure, before a choice there that deletes more.
+    Sure,
     /// How the time and the date are written.
     Clock,
     /// When there is a notification, and what is in it.
@@ -100,6 +104,8 @@ impl Kind {
             Kind::Apps => "Apps it can use",
             Kind::Allow => "Choose an app to allow",
             Kind::Block => "Choose an app to block",
+            Kind::Retention => "Old chats",
+            Kind::Sure => "Delete the work in old chats for good?",
             Kind::Clock => "Date & time",
             Kind::Notify => "Notifications",
         }
@@ -761,7 +767,7 @@ pub fn from_reply(kind: &str, data: &Value, style: Style) -> Option<(Kind, Vec<I
             Kind::Sessions,
             rows(data, "sessions")
                 // One that was opened and never written in has nothing to go back to.
-                .filter(|r| !text(r, "title").trim().is_empty() || r.get("records").and_then(Value::as_i64) != Some(0) || text(r, "id") == active)
+                .filter(|r| !text(r, "title").trim().is_empty() || r.get("records").and_then(Value::as_i64) != Some(0) || r.get("pruned").is_some_and(|v| !v.is_null()) || text(r, "id") == active)
                 .map(|r| {
                     let (id, title) = (text(r, "id"), text(r, "title").trim());
                     let folder = text(r, "cwd").trim_end_matches('/').rsplit('/').next().unwrap_or("");
@@ -997,7 +1003,58 @@ pub struct About {
 /// The setting for what a selection does, in the file and on its row.
 pub const COPY: &str = "copy_select";
 
-pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, agents: &Value, about: &About) -> Vec<Item> {
+/// The setting that cleans old chats down to their input and final answers.
+pub const RETENTION: &str = "retention";
+
+/// What old chats keep, in the worker's words. None where that worker does not know the setting.
+fn retention_said(set: &Value) -> Option<String> {
+    if set.is_null() { return None; }
+    Some(match retention_days(set) {
+        0 => "keep everything".into(),
+        days => format!("clean after {}, keep prompts and final answers", spell(days)),
+    })
+}
+
+fn spell(days: i64) -> String {
+    if days == 90 { "3 months".into() } else { format!("{days} days") }
+}
+
+/// How many days old chats stay whole now.
+pub fn retention_days(set: &Value) -> i64 {
+    set["days"].as_i64().unwrap_or(0)
+}
+
+/// How long old chats can stay whole. The worker owns the list, and these three are for one that
+/// left it out.
+pub fn retention(set: &Value) -> Vec<Item> {
+    let now = retention_days(set);
+    let offered: Vec<i64> = set["choices"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+    let choices = if offered.is_empty() { vec![0, 30, 90] } else { offered };
+    let row = |days: i64| {
+        let (said, note) = match days {
+            0 => ("keep everything".into(), "Every chat stays whole"),
+            _ => (format!("clean after {}", spell(days)), "Keeps your messages and the final answers, and deletes the rest"),
+        };
+        Item::new(said, note, days.to_string()).current(days == now)
+    };
+    choices.into_iter().map(row).collect()
+}
+
+/// Whether this choice deletes something that what is set now keeps.
+pub fn deletes_more(set: &Value, days: i64) -> bool {
+    let now = retention_days(set);
+    days > 0 && (now == 0 || days < now)
+}
+
+/// The question before that. The first row, which the list opens on, changes nothing.
+pub fn sure(days: i64) -> Vec<Item> {
+    vec![
+        Item::new("No, change nothing", "", ""),
+        Item::new(format!("Yes, clean after {}", spell(days)), "Starts now, and nothing brings it back", days.to_string()),
+    ]
+}
+
+pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, retention: &Value, apps: &Value, agents: &Value, about: &About) -> Vec<Item> {
     let group = "Agent";
     let mut out = vec![Item { group, also: "provider effort permissions helper models", ..Item::new(Kind::Setup.title(), said(snap), "setup") }];
     if !agents.is_null() {
@@ -1017,6 +1074,9 @@ pub fn config(snap: &Snapshot, folder: &str, compaction: &Value, apps: &Value, a
         out.push(Item { group, also: "compress summarize limit tokens", ..Item::new(Kind::Compaction.title(), compacts(compaction), "compaction") });
     }
     let group = "App";
+    if let Some(said) = retention_said(retention) {
+        out.push(Item { group, also: "auto delete clean prune old history storage", ..Item::new("Old chats", said, RETENTION) });
+    }
     out.push(Item { group, ..Item::new(Kind::Notify.title(), about.notify.said(), "notify") });
     let (time, date) = about.style.sample();
     out.push(Item { group, ..Item::new(Kind::Clock.title(), format!("{date}, {time}"), "clock") });
@@ -1423,6 +1483,36 @@ mod tests {
         let item = Item { alias: "Compress".into(), ..Item::new("Compact", "", "") };
         assert_eq!(rank(&item, "compr"), Some((1, 0, vec![9, 10, 11, 12, 13])));
         assert_eq!(item.shown().chars().skip(9).take(5).collect::<String>(), "Compr");
+    }
+
+    #[test]
+    fn a_cleaned_chat_stays_in_the_resume_list_even_with_no_title_or_records_left() {
+        let rows = json!({ "active": "now", "sessions": [
+            { "id": "old", "title": "", "records": 0, "updated": "2026-11-01T10:00:00+00:00", "pruned": { "at": "2026-12-31T19:00:00+00:00", "days": 30 } },
+            { "id": "empty", "title": "", "records": 0, "updated": "2026-11-02T10:00:00+00:00" },
+            { "id": "named", "title": "Normal chat", "records": 5, "updated": "2026-12-30T10:00:00+00:00" },
+        ] });
+        let (kind, items) = from_reply("sessions", &rows, Recent::default().style()).unwrap();
+        assert_eq!(kind, Kind::Sessions);
+        let ids: Vec<&str> = items.iter().map(|i| i.value.as_str()).collect();
+        assert!(ids.contains(&"old") && ids.contains(&"named") && !ids.contains(&"empty"), "{ids:?}");
+    }
+
+    #[test]
+    fn old_chats_cycle_from_off_to_30_days_to_3_months_and_back() {
+        let set = |days: i64| json!({ "days": days, "choices": [0, 30, 90] });
+        let values = |set: &Value| retention(set).into_iter().map(|i| (i.value, i.now)).collect::<Vec<_>>();
+        let row = |days: &str, now: bool| (days.to_string(), now);
+        assert_eq!(values(&set(30)), [row("0", false), row("30", true), row("90", false)]);
+        for (now, days, more) in [(0, 30, true), (0, 90, true), (90, 30, true), (30, 90, false), (30, 30, false), (30, 0, false), (0, 0, false)] {
+            assert_eq!(deletes_more(&set(now), days), more, "{now} to {days}");
+        }
+        // A number somebody wrote by hand stays until the next offered one.
+        assert_eq!(values(&json!({ "days": 14, "choices": [0, 14, 30, 90] }))[1], row("14", true));
+        assert_eq!(values(&json!({ "days": 0 })), [row("0", true), row("30", false), row("90", false)]);
+        assert_eq!(retention_said(&set(0)).as_deref(), Some("keep everything"));
+        assert_eq!(retention_said(&set(30)).as_deref(), Some("clean after 30 days, keep prompts and final answers"));
+        assert_eq!(retention_said(&set(90)).as_deref(), Some("clean after 3 months, keep prompts and final answers"));
     }
 
     #[test]

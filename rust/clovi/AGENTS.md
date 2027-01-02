@@ -116,6 +116,8 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
 - **The models for subagents are the worker's to keep** (`subagents.model`). They are under "Subagents"
   in the settings, one row each, and `Menu::line` says which one a list is about. A new one is added
   once its model is chosen. What it is for comes from the list or is typed.
+- **A choice that deletes more old chats is asked about first** (`menu::deletes_more`, `Kind::Sure`). The
+  question opens on no. Nothing that deletes for good is turned with enter in a list.
 - **When a chat is compacted is the worker's to keep** (`compact.list`, `compact.set`). The list
   says what is set and, where that is another number, what it comes to with this model. A size that
   is not offered is typed (`Part::sizes`), and the worker says whether it will do. Like the apps, it

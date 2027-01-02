@@ -179,6 +179,17 @@ messages in a row.
 confident. `title_source` says who chose the title. The order is `user`, `agent`, `auto`, `stub`, and a later
 one never replaces an earlier one. `memory(action="rename_session")` sets it as `agent`.
 
+## Old chats
+
+`retention.days` in `config.json` is off at zero, and is what `/settings`, "Old chats" writes.
+The list there has off, 30 days and 90 days, and Clovi asks the person if they are sure before a choice that
+deletes more. Nothing brings back what it deletes, so never change it unless the user asks. With it on, a chat
+whose `updated` is older than that keeps only the person's input and the agent's final answers in `messages.jsonl`. Tool calls and results, thinking, runtime notes,
+peer messages, usage records, summaries, archives, screenshots, undo copies, notebooks and
+thought names go. Blobs stay only when a kept input still needs them. `meta.json` stays and
+gains `pruned`. The worker sweeps on start, when the setting is turned on, and at most once an
+hour when a turn begins. The default of zero leaves every chat whole. See `handler/retention.py`.
+
 ## Instructions and project docs
 
 Both are in `integrations/instructions/loader.py`.

@@ -67,6 +67,9 @@ def blank() -> dict:
         "compact": None,
         "compact_again": None,
         "compact_keep": None,
+        # Old chats keep only their input and final answers after this many days. Zero keeps
+        # every part of them. Off until the person turns it on. See `handler/retention.py`.
+        "retention": {"days": 0},
         # Whether the agent may use the apps on this computer at all. Only a Mac has this one.
         "computer_use": True,
         # How much the agent uses subagents, and how many it should run at the same time at most.
@@ -254,6 +257,24 @@ def set_compact(value, key: str = "compact") -> dict:
     cfg = load()
     if value is None: cfg.pop(key, None)
     else: cfg[key] = value
+    return save(cfg)
+
+
+def retention_days(cfg: dict = None) -> int:
+    """How many days a chat stays whole. Zero keeps every part of it, and is the default."""
+    value = (cfg or current()).get("retention")
+    days = value.get("days") if isinstance(value, dict) else value
+    try: days = int(days)
+    except (TypeError, ValueError): return 0
+    return days if days > 0 else 0
+
+
+def set_retention(days: int) -> dict:
+    """Turn keeping old chats on for this many days, or off with zero."""
+    if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+        raise ValueError(f"{days!r} is not a number of days.")
+    cfg = load()
+    cfg["retention"] = {"days": days}
     return save(cfg)
 
 

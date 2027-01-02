@@ -75,6 +75,14 @@ There are five groups:
   knows, and `choices` is what to offer. `window` is the model's context, 0 where nobody knows.
   `compact.set` takes a `key` and a `value`, answers the same, and holds from the next request
   of a turn that is running.
+  `retention.list` answers `retention`: `days`, how many days a chat stays whole before it keeps
+  only the person's input and the agent's final answers, and `choices`, the numbers of days to
+  offer. Zero keeps every part of every chat and is the default. The choices are 0, 30 for a
+  month and 90 for 3 months. `retention.set` takes `days`: zero turns it off, a positive number
+  turns it on and cleans what is already older at once. It answers the same. When it is on, a
+  worker also sweeps when it starts and,
+  at most once an hour, when a turn begins. A chat's `meta.json` keeps its name, dates, totals
+  and a `pruned` entry; the worker removes the rest from that folder. See `handler/retention.py`.
   `subagents.list` answers with a `status` whose `state` is `subagents`: `use`, which is `balanced`,
   `often`, `most` or `asked`, and `maximum`, how many the agent is told to run at the same time at
   most, or 0 for no number. `subagents.step` takes one of the two as its `key`, turns it on to its

@@ -17,7 +17,7 @@ import os, re, sys, threading, time
 from functools import partial
 
 
-from handler import cachelife, children, compaction, computer, config, context, environment, faults, gate, peers, subagents, usage, version
+from handler import cachelife, children, compaction, computer, config, context, environment, faults, gate, peers, retention, subagents, usage, version
 from handler.agent import compact, inline, stepname
 from handler.agent.main import compacting, failure, generate
 from handler.faults import Refused
@@ -130,6 +130,9 @@ class Worker:
         # `updated` only moves when a round commits, so without this an agent ten
         # minutes into a build is indistinguishable from one that was killed.
         peers.become(self.sess.id)
+        # Old chats lose their work when the setting is on. In the background: a chat that
+        # opens must not wait on a sweep of every folder, and a child does not sweep.
+        if not parent: retention.kick(exclude=(self.sess.id,))
         # Tools run in this process, so the memory tool retitles the object the loop
         # holds, not the file underneath it.
         naming.set_live(self.sess)
@@ -762,6 +765,8 @@ class Worker:
         """
         woke = bool(news) or by_job
         policy = policy or {}
+        # A worker kept open for weeks still cleans a chat that turns thirty days old.
+        retention.kick(exclude=(self.sess.id,))
         began = store.now_iso()
         allow = policy.get("tools")
         withheld = children.WITHHELD if self.parent else () if self.shows_children else ("child",)

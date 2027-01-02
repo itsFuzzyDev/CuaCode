@@ -16,7 +16,7 @@ import os, platform, re, subprocess, sys, threading, time, uuid
 from dataclasses import dataclass
 from typing import Callable, Tuple
 
-from handler import account, apps, cachelife, compaction, computer, config, context, looks, models, page as pages, peers, subagents, usage
+from handler import account, apps, cachelife, compaction, computer, config, context, looks, models, page as pages, peers, retention, subagents, usage
 from handler.agent import compact, inline, providers
 from handler.agent.background import JOBS
 from tools.loader import registry
@@ -656,6 +656,20 @@ def _compaction_set(w, env):
     _compaction(w, env)
 
 
+def _retention(w, env):
+    w.ipc.reply(env, "retention", retention.listed())
+
+
+def _retention_set(w, env):
+    days = env.data.get("days")
+    if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+        raise ValueError("Choose how many days old chats stay whole: 0, 30 or 90.")
+    config.set_retention(days)
+    # Turning it on cleans what is already old at once, not only at the next start.
+    if days > 0: retention.sweep(days, exclude=(w.sess.id,))
+    w.ipc.reply(env, "retention", retention.listed())
+
+
 # ---- sessions ----
 
 def _session_fields(w) -> dict:
@@ -900,6 +914,8 @@ TABLE = {
     # Answered during a turn, which is when somebody sees that the limit is near. The turn
     # reads it before its next request.
     "compact.set": Command(_compaction_set, "set one of those: first, again or keep", direct=True, fields=("key", "value")),
+    "retention.list": Command(_retention, "whether old chats keep only their input and final answers, and after how many days", direct=True),
+    "retention.set": Command(_retention_set, "set how many days old chats stay whole: 0, 30 or 90", direct=True, fields=("days",)),
     "subagents.list": Command(_subagents, "how much the agent uses subagents, and how many it should run at most", direct=True),
     "subagents.step": Command(_subagents_step, "the next choice for one of those: use or maximum", direct=True, fields=("key",)),
     "subagents.model": Command(_subagents_model, "add, change or remove one of the models listed for subagents", direct=True,
