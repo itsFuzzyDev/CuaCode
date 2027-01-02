@@ -86,6 +86,8 @@ pub enum Hit {
     Files,
     Model,
     Effort,
+    /// The word that says that nothing is asked. A press opens the permissions.
+    Yolo,
     Send,
     /// A mark of the rail, by its place in it.
     Rail(usize),
@@ -715,6 +717,7 @@ impl App {
             Some(Kind::Compaction) => menu::compaction(&self.compaction),
             Some(Kind::Computer) => menu::computer(&self.apps, self.recent.preview, self.pointing()),
             Some(Kind::Agents) => menu::agents(&self.agents),
+            Some(Kind::Trust) => menu::trust(&self.agents),
             Some(Kind::Retention) => menu::retention(&self.retention),
             // Nothing until the worker has the line that was added.
             Some(Kind::Listed) => match menu::listed(&self.agents, self.menu.as_ref().and_then(|m| m.line).unwrap_or(0)) {
@@ -1759,6 +1762,7 @@ impl App {
             Kind::Compaction => Some(menu::compaction(&self.compaction)),
             Kind::Computer => Some(menu::computer(&self.apps, self.recent.preview, self.pointing())),
             Kind::Agents => Some(menu::agents(&self.agents)),
+            Kind::Trust => Some(menu::trust(&self.agents)),
             Kind::Retention => Some(menu::retention(&self.retention)),
             Kind::Voice => Some(menu::dictation(self.voice_said(), &self.recent.dictation, self.voice.as_ref())),
             Kind::Apps => Some(menu::apps(&self.apps)),
@@ -1777,6 +1781,7 @@ impl App {
             Kind::Helpers => Some(Kind::Setup),
             Kind::Setup | Kind::Computer | Kind::Compaction | Kind::Agents | Kind::Retention => Some(Kind::Config),
             Kind::Apps => Some(Kind::Computer),
+            Kind::Trust => Some(Kind::Agents),
             Kind::Allow | Kind::Block => Some(Kind::Apps),
             _ => None,
         };
@@ -1937,6 +1942,7 @@ impl App {
                 (_, Kind::Setup) => "setup",
                 (_, Kind::Computer) => "computer",
                 (_, Kind::Agents) => "agents",
+                (_, Kind::Trust) => menu::TRUST,
                 (_, Kind::Retention | Kind::Sure) => menu::RETENTION,
                 (_, Kind::Voice) => "dictation",
                 (_, Kind::Apps) => "apps",
@@ -1992,7 +1998,7 @@ impl App {
                 }
                 ("app.installed", json!({}))
             }
-            Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Agents | Kind::Listed | Kind::Level | Kind::Work | Kind::Voice | Kind::Apps | Kind::Retention | Kind::Sure | Kind::Clock | Kind::Notify => return,
+            Kind::Goal | Kind::Efforts | Kind::Permissions | Kind::Hosts | Kind::Config | Kind::Setup | Kind::Helpers | Kind::Compaction | Kind::Size | Kind::Computer | Kind::Agents | Kind::Trust | Kind::Listed | Kind::Level | Kind::Work | Kind::Voice | Kind::Apps | Kind::Retention | Kind::Sure | Kind::Clock | Kind::Notify => return,
         };
         self.act(action, fields);
     }
@@ -2240,8 +2246,15 @@ impl App {
                 self.took = Some(Instant::now());
                 return if value == menu::ADD { self.pick_for_line(Kind::Providers, line, "") } else { self.pick_line(line, "model") };
             }
+            if value == menu::TRUST {
+                return self.pick(Kind::Trust);
+            }
             // The list stays, and says what is so once the worker has done it.
             return self.act("subagents.step", json!({ "key": value }));
+        }
+        if kind == Kind::Trust {
+            self.act("subagents.mode", json!({ "mode": value }));
+            return self.close_menu();
         }
         if matches!(kind, Kind::Clock | Kind::Notify) {
             // The list stays, for the other things in it.
@@ -2306,7 +2319,7 @@ impl App {
                 self.draft.finish_word(from, Fill::Chip(chip));
             }
             Kind::Dirs => self.act("session.cwd", json!({ "path": value })),
-            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Agents | Kind::Listed | Kind::Level | Kind::Work | Kind::Voice | Kind::Apps | Kind::Allow | Kind::Block | Kind::Retention | Kind::Sure | Kind::Clock | Kind::Notify => {}
+            Kind::Providers | Kind::Models | Kind::Efforts | Kind::Permissions | Kind::Size | Kind::Agents | Kind::Trust | Kind::Listed | Kind::Level | Kind::Work | Kind::Voice | Kind::Apps | Kind::Allow | Kind::Block | Kind::Retention | Kind::Sure | Kind::Clock | Kind::Notify => {}
             Kind::Computer => {
                 self.took = Some(Instant::now());
                 self.pick(Kind::Apps);
@@ -3054,6 +3067,7 @@ impl App {
             }
             Hit::Model => self.pick(Kind::Models),
             Hit::Effort => self.pick(Kind::Efforts),
+            Hit::Yolo => self.pick(Kind::Permissions),
             Hit::Send if self.draft.is_empty() && self.running() && self.view != View::Chat => self.stop_kid(),
             Hit::Send if self.draft.is_empty() && self.running() => self.stop(),
             Hit::Send => self.send(),

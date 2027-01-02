@@ -53,7 +53,7 @@ def test_the_agent_is_told_the_models_the_person_listed():
     chat = [{"role": "user", "content": "hello"}]
     first = {"maximum": 4, "use": "balanced"}
     blank = config.blank()["subagents"]
-    assert blank == {**first, "models": [config.NO_MODEL]}
+    assert blank == {**first, "permission": "", "models": [config.NO_MODEL]}
     for models_ in (blank["models"], [], None, "x", ["x"], [{"for": "no model"}]):
         config.save({**config.load(), "subagents": {**first, "models": models_}})
         assert subagents.picks() == [] and subagents.changed(chat) == "", models_
@@ -69,6 +69,29 @@ def test_the_agent_is_told_the_models_the_person_listed():
     # Told again once the list is gone, because the chat still has it.
     config.save({**config.load(), "subagents": blank})
     assert "big" not in subagents.changed(told) != ""
+
+
+def test_what_they_may_do_is_the_persons_choice_and_never_yolo():
+    keep = lambda kept: config.save({**config.load(), "subagents": kept})
+    most = lambda: [subagents.mode_under(chats) for chats in config.MODES]
+    for kept in (None, {}, {"permission": ""}, {"permission": None}):
+        keep(kept)
+        assert subagents.mode() == "" and most() == ["ask", "auto", "bypass", "bypass"], kept
+    for chosen in ("ask", "auto", "bypass"):
+        subagents.set_mode(chosen)
+        assert subagents.mode() == chosen and most() == [chosen] * 4
+    subagents.step("use")
+    subagents.set_pick(None, {"model": "small"})
+    assert subagents.mode() == "bypass", "another setting keeps it"
+    for no in ("off", "yolo", "x"):
+        try: subagents.set_mode(no)
+        except ValueError: assert subagents.mode() == "bypass"
+        else: raise AssertionError(no)
+    # What nobody can read in the file asks.
+    for odd in ("off", "yolo", "Bypas", 1, ["bypass"]):
+        keep({"permission": odd})
+        assert subagents.mode() == "ask", odd
+    keep(config.blank()["subagents"])
 
 
 def test_the_list_is_changed_a_line_at_a_time():

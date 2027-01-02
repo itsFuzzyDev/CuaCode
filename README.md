@@ -83,6 +83,8 @@ Writing files, running commands, fetching pages and using apps can do harm. The 
 | `bypass` | Runs everything except risky deletes. The small model checks each `rm -rf`, lets ordinary cleanup run and asks you about the rest. |
 | `yolo` | Asks nothing. Config files and scheduled jobs call it `off`. |
 
+Clovi shows a red `yolo` beside the model's name while that mode is on. Subagents have the mode of the chat, and `bypass` when that is `yolo`. To give them another one, open `/settings`, then Subagents, then Permissions.
+
 In every mode but `yolo`, only you can approve wiping a disk, your home folder or your keys. If the small model fails, you get asked.
 
 ### Make it yours

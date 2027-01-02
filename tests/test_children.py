@@ -440,7 +440,7 @@ def test_a_question_goes_to_the_parent_and_then_to_the_person():
 
 def test_the_parent_cannot_allow_anything_or_give_more_than_it_has():
     s = Screen()
-    s.ask('DO: SPAWN Open @{"mode": "off"} => SAY no ; SAY ok')
+    s.ask('DO: SPAWN Open @{"mode": "auto"} => SAY no ; SAY ok')
     s.ask('DO: SPAWN Nowhere @{"cwd": "/no/such/folder"} => SAY no ; SAY ok')
     s.ask('DO: SPAWN Who @{"provider": "nobody"} => SAY no ; SAY ok')
     s.ask('DO: SPAWN Tools @{"tools": ["roster"]} => SAY no ; SAY ok')
@@ -629,6 +629,44 @@ def test_a_stricter_mode_holds_for_a_turn_that_is_running():
     s.states("waiting_user")
     assert not (Path(HOME) / "strict.txt").exists()
     s.close()
+
+
+def test_a_child_has_the_mode_the_person_set_for_subagents():
+    s = Screen(mode="off")
+    try:
+        # A chat on yolo gives its children bypass, and the agent cannot give them more.
+        s.ask('DO: SPAWN Open @{"mode": "off"} => SAY no ; SAY ok')
+        s.until(lambda e: "must be one of ask, auto, bypass" in str((e["data"].get("result") or {}).get("error")))
+        s.cmd("subagents.list")
+        told = s.until(lambda e: e["data"].get("state") == "subagents")["data"]
+        assert (told["permission"], told["default"]) == ("", "bypass"), told
+        # One that is at work gets a stricter mode at once, and the chat keeps its own.
+        s.ask("DO: SPAWN Later => SLOW 20 & SHELL touch chosen.txt ; SAY ok")
+        s.rows(lambda r: r and r[0].get("doing", {}).get("what") == "writing")
+        s.watch(tasks(s.id)[0]["child_id"])
+        s.until(lambda e: e["type"] == "child" and '"mode": "bypass"' in json.dumps(e))
+        s.cmd("subagents.mode", mode="ask")
+        row = s.states("waiting_user")[0]
+        assert not (Path(HOME) / "chosen.txt").exists()
+        s.ask("DO: SHELL touch own.txt ; SAY ok")
+        assert (Path(HOME) / "own.txt").exists()
+        s.cmd("child.answer", child_id=row["child_id"], id=row["ask"]["id"], reply={"allow": True})
+        s.states("done")
+        s.close()
+        # More than the chat has, because the person chose it.
+        s = Screen(mode="ask")
+        s.cmd("subagents.mode", mode="bypass")
+        s.ask("DO: SPAWN Free => SHELL touch free.txt & SAY ok ; SAY ok")
+        s.states("done")
+        assert (Path(HOME) / "free.txt").exists()
+        s.cmd("subagents.mode", mode="off")
+        s.until(lambda e: "cannot have the permission mode off" in str(e["data"].get("error")))
+    finally:
+        # The config is shared with the tests after this one.
+        at = len(s.heard)
+        s.cmd("subagents.mode", mode="")
+        s.until(lambda e: e["data"].get("state") == "subagents" and e["data"]["permission"] == "", since=at)
+        s.close()
 
 
 def test_the_same_chat_in_two_windows_has_one_that_runs_them():

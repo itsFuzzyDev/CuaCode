@@ -32,8 +32,8 @@ The mockups are written out in `docs/clovi-plan.md`.
    word is changed there and never here.
 3. **Grays carry the words, colour says what kind.** Each kind of work has one colour,
    `theme::work`, for its mark, its verb and its light. White is for what matters most.
-   Amber means it is yours to act on. Green and red are what changed and what broke. Every
-   colour is in `theme.rs`.
+   Amber means it is yours to act on. Green and red are what changed and what broke, and
+   red is also yolo. Every colour is in `theme.rs`.
 4. **Light goes over what is alive.** `shimmer` for words and `orbit` for the pill's
    border, over what is being worked on, waits for you, or just ended. It changes colours
    and never characters or places, and what is over is still. Anything new that moves is
@@ -122,6 +122,10 @@ Wrapping, markdown, key parsing, the pages of `/context` and `/usage` and the pe
 - **The models for subagents are the worker's to keep** (`subagents.model`). They are under "Subagents"
   in the settings, one row each, and `Menu::line` says which one a list is about. A new one is added
   once its model is chosen. What it is for comes from the list or is typed.
+- **What subagents may do is the worker's to keep** (`subagents.mode`, `menu::trust`). The worker also says
+  what the default comes to in this chat. There is no yolo in that list.
+- **Yolo is the one mode that is on the screen**, in red by the model's name (`Hit::Yolo`). The name gets
+  shorter before it goes. A press opens the permissions.
 - **A choice that deletes more old chats is asked about first** (`menu::deletes_more`, `Kind::Sure`). The
   question opens on no. Nothing that deletes for good is turned with enter in a list.
 - **When a chat is compacted is the worker's to keep** (`compact.list`, `compact.set`). The list

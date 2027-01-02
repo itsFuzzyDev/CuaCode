@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use cuacode::cache::Cache;
 use cuacode::models::{Can, UNKNOWN, readable};
-use cuacode::setting::KEYS;
+use cuacode::setting::{KEYS, mode_name};
 use cuacode::steps::{self, JOIN};
 use cuacode::transcript::{Row, wrap_text};
 use cuacode::version::News;
@@ -1723,6 +1723,9 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
         icons::provider(buf, left, y, &snap.provider);
         // How many subagents there are goes before the effort and the end of a long name.
         let kept = if app.view == View::Chat && !app.kids.list.is_empty() { app.kids.summary().1 as u16 + 6 } else { 0 };
+        // That nothing is asked is said however small the window is, before all of those.
+        let yolo = if snap.mode == "off" { format!(" {} ", mode_name(&snap.mode)) } else { String::new() };
+        let kept = kept + if yolo.is_empty() { 0 } else { columns(&yolo) as u16 + 1 };
         let model = dots(&readable(&snap.model), end.saturating_sub(text + 1 + kept) as usize);
         buf.set_string(text, y, &model, bold(theme::bright()));
         let wide = columns(&model) as u16;
@@ -1734,6 +1737,13 @@ fn composer(buf: &mut Buffer, at: Rect, fit: &Fit, app: &mut App, rows: &[(usize
             put(buf, x, y, &effort, theme::gray());
             hits.push((Rect { x, y, width: wide, height: 1 }, Hit::Effort));
             free = x + wide + 2;
+        }
+        let wide = columns(&yolo) as u16;
+        if wide > 0 && free - 1 + wide < end {
+            let on = Rect { x: free - 1, y, width: wide, height: 1 };
+            buf.set_string(on.x, y, &yolo, bold(theme::red()).bg(theme::mix(theme::page(), theme::red(), 0.2)));
+            hits.push((on, Hit::Yolo));
+            free += wide + 1;
         }
     }
     app.hits.extend(hits);
@@ -4252,6 +4262,57 @@ a \| b | long<br>one | 1
         assert!(rows.iter().any(|r| r.contains("> Recommended maximum   6")), "{rows:#?}");
         app.key(KeyCode::Esc.into());
         assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> Subagents") && r.contains("often, maximum 6")));
+    }
+
+    #[test]
+    fn what_subagents_may_do_is_chosen_from_a_list_without_yolo() {
+        let mut app = working();
+        let says = |chosen: &str, default: &str| json!({ "state": "subagents", "maximum": 4, "use": "often", "models": [], "permission": chosen, "default": default });
+        let on = |app: &App| app.menu.as_ref().map(|m| (m.kind, m.chosen().map(|i| i.value.clone()).unwrap_or_default()));
+        feed(&mut app, "status", says("", "ask"));
+        "/settings".chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+        app.key(KeyCode::Enter.into());
+        app.menu.as_mut().unwrap().select("agents");
+        app.key(KeyCode::Enter.into());
+        let has = |app: &mut App, said: &str| seen(app, 100, 40).iter().any(|r| r.contains("Permissions") && r.contains(said));
+        assert!(has(&mut app, "default (ask)"));
+        app.menu.as_mut().unwrap().select("permission");
+        app.key(KeyCode::Enter.into());
+        assert_eq!(on(&app), Some((Kind::Trust, "".into())), "it opens on what is set");
+        let values: Vec<_> = app.menu.as_ref().unwrap().items.iter().map(|i| i.value.clone()).collect();
+        assert_eq!(values, ["", "ask", "auto", "bypass"]);
+        assert!(seen(&mut app, 100, 40).iter().any(|r| r.contains("> default (ask)")));
+        app.menu.as_mut().unwrap().select("bypass");
+        app.key(KeyCode::Enter.into());
+        assert_eq!(on(&app), Some((Kind::Agents, "permission".into())), "it goes back to the row it came from");
+        feed(&mut app, "status", says("bypass", "ask"));
+        assert!(has(&mut app, "bypass"));
+        feed(&mut app, "status", says("", "bypass"));
+        assert!(has(&mut app, "default (bypass)"));
+        // A worker that does not know the setting has no row for it.
+        feed(&mut app, "status", json!({ "state": "subagents", "maximum": 4, "use": "often" }));
+        assert!(!has(&mut app, ""));
+    }
+
+    #[test]
+    fn yolo_is_said_in_red_by_the_model_and_no_other_mode_is() {
+        for mode in ["ask", "auto", "bypass"] {
+            let mut app = working();
+            app.still.mode = mode.into();
+            assert!(!seen(&mut app, 100, 30).iter().any(|r| r.contains("yolo") || r.contains(&format!("high {mode}"))), "{mode}");
+        }
+        // The name of the model gets shorter before this goes.
+        for (w, h) in [(160, 50), (100, 30), (59, 30), (40, 16), (29, 16)] {
+            let mut app = working();
+            app.still.mode = "off".into();
+            let rows = painted(&mut app, w, h);
+            let words: Vec<String> = rows.iter().map(|r| r.iter().map(|(s, ..)| s.as_str()).collect()).collect();
+            let y = words.iter().position(|r| r.contains(" yolo ")).unwrap_or_else(|| panic!("{w}x{h} {words:#?}"));
+            let x = rows[y].windows(4).position(|c| c.iter().map(|(s, ..)| s.as_str()).eq(["y", "o", "l", "o"])).unwrap();
+            assert!(rows[y][x..x + 4].iter().all(|(_, colour, _)| *colour == theme::red()), "{w}x{h}");
+            click(&mut app, x as u16, y as u16);
+            assert_eq!(app.menu.as_ref().map(|m| m.kind), Some(Kind::Permissions));
+        }
     }
 
     #[test]

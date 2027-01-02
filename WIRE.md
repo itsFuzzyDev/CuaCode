@@ -89,7 +89,10 @@ There are five groups:
   next choice and answers the same. `models` in it is the list of models that the agent can choose
   from for them, each with `provider`, `model`, `effort` and `for`, and "" for what is not set.
   `subagents.model` changes the ones it names on the `line` with that index, or adds a line when
-  there is no `line`. With `remove` it takes that line away. It answers the same.
+  there is no `line`. With `remove` it takes that line away. It answers the same. `permission` is the
+  permission mode the person gave them, `ask`, `auto` or `bypass`, or "" for that of the chat, and
+  `default` is what "" comes to in this chat. In a chat on `off` that is `bypass`. `subagents.mode`
+  sets it with `mode`, also for the ones at work, and answers the same. A `--detached` worker refuses it.
   `model.list` takes a provider's `name`, or none for the one in use. It is answered up to
   three times: with the list from last time, with the provider's own, and once more when new
   models have been looked up. All but the last have `more`. `info` has each model's `window`
@@ -409,7 +412,8 @@ And a message that another agent wrote is sent when it is read, because the clie
 They run in worker processes of their own, `main.py --child <chat>`, over this same protocol. Opening
 another chat pauses them at the next step (`pause`, `resume`), and closing the worker ends them.
 `cancel` ends the turn of the chat and stops none of them. `child.mode` is `permission.mode` for a
-turn that is already running, and only for them.
+turn that is already running, and only for them. It is the mode of the chat, or the one set with
+`subagents.mode`, and never `off` unless the worker is `--detached`.
 
 ## Starting, stopping, and the conversation
 

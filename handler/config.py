@@ -74,8 +74,9 @@ def blank() -> dict:
         "computer_use": True,
         # How much the agent uses subagents, and how many it should run at the same time at most.
         # `models` is which model to give what work. A line without a model is not read, and the
-        # blank one is there to fill in. See `handler/subagents.py`.
-        "subagents": {"maximum": 4, "use": "balanced", "models": [dict(NO_MODEL)]},
+        # blank one is there to fill in. `permission` is ask, auto or bypass, and blank is the
+        # mode of the chat. See `handler/subagents.py`.
+        "subagents": {"maximum": 4, "use": "balanced", "permission": "", "models": [dict(NO_MODEL)]},
         "always_skills": [],
         "providers": {name: {"model": "", "api_key": "", "params": {}, "model_params": {}}
                       for name in sorted(providers.PROVIDERS)},

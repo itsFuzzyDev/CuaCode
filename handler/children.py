@@ -107,6 +107,7 @@ class Child:
         self.last = ("done", "")    # how the turn before ended, and what it said last
         self.asks = {}              # id -> a request it waits on, as it sent it
         self.about = {}
+        self.mode = ""              # the permission mode it was last given
         self.doing = {"what": "starting"}
         self.calls = []             # of the round that runs: (name, args), the oldest first
         self.events = []            # its chat so far, as `token` envelopes
@@ -144,8 +145,9 @@ class Child:
 class Children:
     """Every child of one chat.
 
-    `parent()` is what the parent's chat runs on right now: provider, model, effort, mode, cwd,
-    tools, and the terminal it is in. `send(type, data)` is the way to the frontend."""
+    `parent()` is what the parent's chat runs on right now: provider, model, effort, cwd, tools, the
+    terminal it is in, and `mode`, the most that a child of it is allowed without asking.
+    `send(type, data)` is the way to the frontend."""
 
     def __init__(self, parent_id: str, parent, send, launch=None):
         self.parent_id, self.parent, self._send = parent_id, parent, send
@@ -249,7 +251,7 @@ class Children:
         effort = config.check_effort(effort) or now["effort"]
         if mode and mode not in MODES: raise ValueError(f"there is no permission mode {mode}. Choose one of {', '.join(MODES)}")
         if mode and narrower(mode, now["mode"]) != mode:
-            raise ValueError(f"a child cannot have the mode {mode}, because yours is {now['mode']} and asks more")
+            raise ValueError(f"a child cannot have the mode {mode}, because the most it can have here is {now['mode']}, which asks more")
         if tools is None: tools = now["only"]
         elif (no := [t for t in tools if t not in now["tools"] or t in WITHHELD]):
             raise ValueError(f"a child cannot have these tools: {', '.join(no)}")
@@ -382,20 +384,25 @@ class Children:
         now = self.parent()
         child.tell("terminal", {**now["terminal"], "cwd": child.task["cwd"]})
         child.cmd("session.load", child.loading, id=child.id)
-        child.cmd("child.mode", mode=self._mode(child.task, now["mode"]))
+        self._give_mode(child, now["mode"])
         if not self._here: child.cmd("pause")
         child.ready = True
         for id_ in list(child.messages): self._say(child, id_)
 
     @staticmethod
-    def _mode(task: dict, parents: str) -> str: return narrower(task.get("mode") or parents, parents)
+    def _give_mode(child: Child, most: str):
+        """Tell a child its permission mode, if that is another one than it has."""
+        mode = narrower(child.task.get("mode") or most, most)
+        if mode != child.mode:
+            child.mode = mode
+            child.cmd("child.mode", mode=mode)
 
     @_locked
     def mode_changed(self):
-        """The parent's permission mode is another one, and a child never has more than that."""
-        mode = self.parent()["mode"]
+        """What a child may have can be another mode now, and none keeps more than that."""
+        most = self.parent()["mode"]
         for child in self._live.values():
-            if child.ready: child.cmd("child.mode", mode=self._mode(child.task, mode))
+            if child.ready: self._give_mode(child, most)
 
     # ---- what a child says ----
 

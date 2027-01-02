@@ -18,6 +18,10 @@ from handler.session import store
 # many as there is work for. The agent is told, and nothing stops it from starting more.
 CHOICES = {"maximum": (4, 6, 8, 12, 16, 0, 1, 2, 3), "use": ("balanced", "often", "most", "asked")}
 
+# The permission modes the person can give them. "" is the mode of the chat that starts them. There is
+# no `off`: a subagent in a chat that never asks still asks about what it cannot undo.
+MODES = ("", "ask", "auto", "bypass")
+
 _USE = {
     "balanced": "Start one when it helps, as <delegation> in your instructions says.",
     "often": ("Use them often. Before you begin a task, look for parts that can be done side by side, and start a "
@@ -59,6 +63,26 @@ def read() -> dict:
     """Both settings. One that is missing or is not a choice is as it was at first."""
     kept = _kept(config.current())
     return {k: kept[k] if kept.get(k) in all_ else all_[0] for k, all_ in CHOICES.items()}
+
+
+def mode() -> str:
+    """The permission mode the person gave them, or "" for that of the chat. Anything else in the
+    file is `ask`."""
+    kept = _kept(config.current()).get("permission") or ""
+    return kept if kept in MODES else "ask"
+
+
+def mode_under(chats: str, chosen: str = None) -> str:
+    """The most that a subagent is allowed without asking, in a chat with this mode."""
+    most = (mode() if chosen is None else chosen) or chats
+    return "bypass" if most == "off" else most
+
+
+def set_mode(chosen: str):
+    if chosen not in MODES: raise ValueError(f"Subagents cannot have the permission mode {chosen}. Choose default, ask, auto or bypass.")
+    with _lock:
+        cfg = config.load()
+        config.save({**cfg, "subagents": {**_kept(cfg), "permission": chosen}})
 
 
 def picks() -> list[dict]:

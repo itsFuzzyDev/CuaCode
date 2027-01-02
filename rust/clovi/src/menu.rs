@@ -45,6 +45,8 @@ pub enum Kind {
     Computer,
     /// The agents a chat starts: how readily, and how many.
     Agents,
+    /// What they may do without asking.
+    Trust,
     /// One of the models listed for subagents: which it is, how hard it thinks and what it is for.
     Listed,
     /// How hard that one thinks.
@@ -97,6 +99,7 @@ impl Kind {
             Kind::Size => "Choose a size",
             Kind::Computer => "Computer use",
             Kind::Agents => "Subagents",
+            Kind::Trust => "Permissions for subagents",
             Kind::Listed => "Model for subagents",
             Kind::Level => "Choose an effort",
             Kind::Work => "What is it for?",
@@ -1279,6 +1282,25 @@ pub fn for_line(kind: Kind, provider: &str, items: Vec<Item>, agents: &Value, li
     items.into_iter().map(mark).collect()
 }
 
+/// The row for what they may do without asking.
+pub const TRUST: &str = "permission";
+
+/// Their permission mode while none is chosen, with what that comes to in this chat.
+fn untrusted(agents: &Value) -> String {
+    match text(agents, "default") {
+        "" => "default".into(),
+        mode => format!("default ({})", mode_name(mode)),
+    }
+}
+
+/// What they may do without asking. There is no yolo, which is the most only for the chat itself.
+pub fn trust(agents: &Value) -> Vec<Item> {
+    let now = text(agents, "permission");
+    let mut out = vec![Item::new(untrusted(agents), "Same as the chat, but never more than bypass", "").current(now.is_empty())];
+    out.extend(permissions(now).into_iter().filter(|i| i.value != "off"));
+    out
+}
+
 /// The settings about subagents, as the worker says them.
 pub fn agents(agents: &Value) -> Vec<Item> {
     let (much, note) = eager(agents);
@@ -1286,6 +1308,10 @@ pub fn agents(agents: &Value) -> Vec<Item> {
         Item { also: "eager delegate", note, ..Item::new("Use them", much, "use") },
         Item { also: "count limit parallel", note: "It can go over this when a task needs more", ..Item::new("Recommended maximum", maximum(agents), "maximum") },
     ];
+    if agents["permission"].is_string() {
+        let said = Some(text(agents, "permission")).filter(|m| !m.is_empty()).map_or_else(|| untrusted(agents), |m| mode_name(m).to_string());
+        out.push(Item { also: "ask auto bypass trust", note: "What they may do without asking you", ..Item::new("Permissions", said, TRUST) });
+    }
     if agents["models"].is_array() {
         let group = "Models it can choose for them";
         out.extend(rows(agents, "models").enumerate().map(|(n, row)| {

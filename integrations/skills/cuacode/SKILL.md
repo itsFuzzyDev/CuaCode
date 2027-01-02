@@ -147,6 +147,11 @@ Clovi can show them, so the tool is not there in other frontends.
 `/settings`, Subagents says how much you use them and how many you should run at the same time (`subagents` in
 `config.json`). Nothing enforces that number. A chat is told of a change with the next message.
 
+Permissions in the same place says what they may do without asking (`subagents.permission`). It is `ask`, `auto`
+or `bypass`, also where the chat itself asks more or less. Blank is the default and follows the chat, but a chat on
+`yolo` gives them `bypass`. You can only start one with a mode that asks more than that. Agents inside a workflow
+run in the chat itself and use its mode.
+
 The user can list which model to give what work, in the same place or as `subagents.models` in `config.json`. A
 line is `{"provider": "ollama", "model": "glm-5.3-flash", "effort": "high", "for": "search and reading"}`. A new
 config has one blank line to fill in, and a line without a `model` is ignored.

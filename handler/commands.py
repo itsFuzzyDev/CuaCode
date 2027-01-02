@@ -814,11 +814,20 @@ def _app_look(w, env):
 
 
 def _subagents(w, env):
-    w.ipc.reply(env, "status", {"state": "subagents", **subagents.read(), "models": subagents.picks()})
+    w.ipc.reply(env, "status", {"state": "subagents", **subagents.read(), "permission": subagents.mode(),
+                                "default": w.mode_below(""), "models": subagents.picks()})
 
 
 def _subagents_step(w, env):
     subagents.step(env.data.get("key") or "")
+    _subagents(w, env)
+
+
+def _subagents_mode(w, env):
+    if w.detached: raise Refused("Permissions stay on yolo on this computer, because nobody is there to answer.")
+    subagents.set_mode(env.data.get("mode") or "")
+    # The ones at work too: a stricter mode does not wait for their next task.
+    if family := w.children: family.mode_changed()
     _subagents(w, env)
 
 
@@ -918,6 +927,7 @@ TABLE = {
     "retention.set": Command(_retention_set, "set how many days old chats stay whole: 0, 30 or 90", direct=True, fields=("days",)),
     "subagents.list": Command(_subagents, "how much the agent uses subagents, and how many it should run at most", direct=True),
     "subagents.step": Command(_subagents_step, "the next choice for one of those: use or maximum", direct=True, fields=("key",)),
+    "subagents.mode": Command(_subagents_mode, "the permission mode of subagents: ask, auto, bypass, or blank for the chat's", direct=True, fields=("mode",)),
     "subagents.model": Command(_subagents_model, "add, change or remove one of the models listed for subagents", direct=True,
                                fields=("line", "provider", "model", "effort", "for", "remove")),
     "app.list": Command(_apps, "apps the agent may use for longer than one chat (macOS)", direct=True),

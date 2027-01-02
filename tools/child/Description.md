@@ -9,9 +9,10 @@ active: True
 require_permissions: False
 backgroundable: False
 ---
-Starts other agents and gives them work. A child is a full agent in its own chat, with your tools, your
-model and your permissions. It works at the same time as you, and it can use an app behind the user's
-windows. What it reads and every screenshot it takes stays in its chat. You get its last message.
+Starts other agents and gives them work. A child is a full agent in its own chat, with your tools and
+your model. The user sets what it may do without asking. It works at the same time as you, and it can
+use an app behind the user's windows. What it reads and every screenshot it takes stays in its chat. You
+get its last message.
 
 Use a child for work that can go on beside yours, for long work in an app, and for anything that fills a
 context with output you do not need. Do it yourself when it takes one or two calls.
@@ -31,8 +32,9 @@ app, what not to touch, and what a finished answer contains. `title` is what the
 in two to four words.
 
 - `wait: true` waits up to 45 seconds for the result. Use it when you cannot go on without it.
-- `provider`, `model`, `effort` and `cwd` are yours if you leave them out. `mode` can only ask the user
-  more than yours does. `tools` is a shorter list of the tools it may use.
+- `provider`, `model`, `effort` and `cwd` are yours if you leave them out. Leave out `mode` too,
+  unless the child should ask the user more than it would by itself. `tools` is a shorter list of the
+  tools it may use.
 - Try not to have more than four running at the same time, or the number the user has set.
 - Two children cannot use the same app at the same time. Give each its own.
 - Two children can edit in the same folder. Say in each task which files are its own.

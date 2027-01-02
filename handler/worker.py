@@ -156,10 +156,15 @@ class Worker:
                 self.families[self.sess.id] = children.Children(self.sess.id, self.as_parent, self.ipc.send)
             return self.families[self.sess.id]
 
+    def mode_below(self, chosen: str = None) -> str:
+        """The most a child of this chat is allowed without asking. On a hosted machine nobody is
+        there to answer, so a child there asks nothing either."""
+        return "off" if self.detached else subagents.mode_under(self.mode, chosen)
+
     def as_parent(self) -> dict:
         """What a child gets from this chat when it starts."""
         return {"provider": self.sess.provider, "model": self.settings.get("model") or "", "effort": self.sess.effort,
-                "mode": self.mode, "cwd": self.ctx.get("cwd") or os.getcwd(), "terminal": dict(self.ipc.terminal_info),
+                "mode": self.mode_below(), "cwd": self.ctx.get("cwd") or os.getcwd(), "terminal": dict(self.ipc.terminal_info),
                 "tools": list(registry()), "only": self.ctx.get("only_tools")}
 
     def show_children(self):
@@ -215,7 +220,7 @@ class Worker:
         # keeps `off`: a gate there would wait for a person who is not attached.
         self.mode = ("off" if self.detached else
                      self.sess.own.get("mode") or self.standing_mode or config.permission_mode())
-        if before[2] != self.mode and (family := self.families.get(self.sess.id)): family.mode_changed()
+        if family := self.families.get(self.sess.id): family.mode_changed()
         return before != (self.settings, self.sess.effort, self.mode)
 
     def _keep(self, here: bool, **choice) -> str:
