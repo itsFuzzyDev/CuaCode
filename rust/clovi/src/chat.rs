@@ -30,6 +30,9 @@ pub enum Press {
     Toggle(usize),
     /// Show this call's whole result.
     Call(usize),
+    /// Open or close the thought being written. The second row is the line of work above it,
+    /// where the thought can go when it ends.
+    Live(usize, Option<usize>),
 }
 
 /// One line of the chat, and what is known about it.
@@ -140,8 +143,8 @@ struct Laid {
     /// Where the message ends and the first block starts.
     head: At,
     blocks: Vec<(Made, At)>,
-    /// The live thought and the ending.
-    last: (Option<String>, Option<String>),
+    /// The live thought or running call, unless the last block draws it, and the ending.
+    last: (Option<Now>, Option<String>),
 }
 
 /// Everything a block is drawn from. Rows are only ever added and a result comes once, so
@@ -156,6 +159,20 @@ struct Made {
     glow: bool,
     /// For what the runtime told the model: whether the next block goes on the same line.
     joins: bool,
+    /// The live thought or running call, drawn as the last step of an open line of work.
+    now: Option<Now>,
+}
+
+/// The thought being written or the running call, at the end of the chat.
+#[derive(PartialEq, Debug)]
+struct Now {
+    row: usize,
+    kind: Kind,
+    said: String,
+    /// The length of an open thought so far, so that new words redraw it.
+    open: Option<usize>,
+    /// The line of work above it.
+    above: Option<usize>,
 }
 
 /// The answer that is being written, as far as nothing that is still to come can change
@@ -179,6 +196,8 @@ pub struct Look<'a> {
     pub all: bool,
     /// The newest line of the thought being written.
     pub thought: &'a str,
+    /// A call with no result yet is running. False while it waits for a person's OK.
+    pub calling: bool,
     /// Words that were chips when they were sent.
     pub chips: Option<&'a HashSet<String>>,
     /// The skills there are, which a message can ask for with `$name`.
@@ -318,10 +337,20 @@ impl Chat {
     #[allow(clippy::too_many_arguments)]
     fn turn(&mut self, log: &Transcript, look: &Look, turn: Turn, n: usize, live: bool, hold: bool, width: usize) {
         let asked = turn.user.map_or((false, false), |row| (look.is_open(row), told_more(log, row)));
-        let thought = (live && !look.thought.is_empty()).then(|| look.thought.to_string());
         let ending = self.ending(&turn, look, width).filter(|_| !hold);
-        let made = made(log, look, turn.blocks, live);
-        let last = (thought, ending);
+        let mut now = if live { now(log, look, &turn.blocks) } else { None };
+        let mut made = made(log, look, turn.blocks, live);
+        // An open line of work takes it as its last step. On a closed one the light already
+        // says that a call runs, so only a thought is drawn under it.
+        if let Some(part) = made.last_mut().filter(|part| matches!(part.block, Block::Steps(_))) {
+            if part.open {
+                part.now = now.take();
+                part.glow &= part.now.is_none();
+            } else {
+                now = now.filter(|now| now.kind == Kind::Think);
+            }
+        }
+        let last = (now, ending);
         let old = self.turns.get_mut(n).filter(|t| (t.from, t.user, t.asked) == (turn.from, turn.user, asked));
         if old.as_ref().is_some_and(|t| t.last == last && t.blocks.iter().map(|(made, _)| made).eq(&made)) {
             return;
@@ -356,13 +385,12 @@ impl Chat {
             let end = self.here();
             blocks.push((part, end));
         }
-        if let Some(thought) = &last.0 {
-            if bare {
+        if let Some(now) = &last.0 {
+            // `block` puts this gap above a step, so the line does not jump when it becomes one.
+            if bare || matches!(blocks.last(), Some((Made { block: Block::Said(_) | Block::Other(_), .. }, _))) {
                 self.gap();
             }
-            let row = log.open_row().unwrap_or(log.rows.len());
-            self.one(row, None, vec![(thought.clone(), fg(theme::faint()))], width);
-            self.lines.last_mut().into_iter().for_each(|l| l.glow = Some(theme::work(Kind::Think)));
+            self.now(log, now, None, width);
         }
         if let Some(said) = &last.1 {
             self.gap();
@@ -399,7 +427,7 @@ impl Chat {
         match &made.block {
             Block::Text(row) => self.reply(log, *row, None, width),
             Block::Said(row) => self.user(log, look, *row, width),
-            Block::Steps(steps) => self.steps(log, look, steps, width),
+            Block::Steps(steps) => self.steps(log, look, steps, made.now.as_ref(), width),
             Block::Call(step) => self.call(log, step, width),
             Block::Edits(steps) => self.edits(log, look, steps, width),
             Block::Other(row) => self.other(log, look, *row, made.live, width),
@@ -607,7 +635,7 @@ impl Chat {
 
     /// A stretch of work: what it was called and what it took, or what was done when it
     /// has no name. The mark in front has the colour of the work, and turns when it opens.
-    fn steps(&mut self, log: &Transcript, look: &Look, steps: &[Step], width: usize) {
+    fn steps(&mut self, log: &Transcript, look: &Look, steps: &[Step], now: Option<&Now>, width: usize) {
         let row = steps[0].row;
         let gray = fg(theme::gray());
         let runs = match steps::name(steps) {
@@ -644,18 +672,9 @@ impl Chat {
                     runs.push((format!("   {}", said.to_lowercase()), fg(theme::faint())));
                 }
                 self.one(step.row, Some(Press::Toggle(key)), runs, width);
-                if let Some(line) = self.lines.last_mut() {
-                    line.line.spans[1] = Span::styled(if open { "▾ " } else { "▸ " }, fg(colour));
-                    line.line.spans[0] = Span::raw(" ".repeat(self.margin));
-                    line.lead = lead;
-                }
+                self.mark_in(open, colour);
                 if open {
-                    // Behind a bar, so that where a thought stops and the work goes on is
-                    // seen without reading either.
-                    let bar = [("│ ".to_string(), fg(theme::mix(theme::page(), colour, 0.45)))];
-                    for line in text.trim().split('\n') {
-                        self.flow(step.row, lead, None, &bar, &[(line.to_string(), gray)], width);
-                    }
+                    self.thought(step.row, text, lead, width);
                 }
                 continue;
             }
@@ -682,7 +701,55 @@ impl Chat {
             }
             self.line(step.row, Some(Press::Call(step.row)), lead, runs);
         }
+        if let Some(now) = now {
+            let deep = if now.kind != Kind::Think && first < steps.len() { 4 } else { 2 };
+            self.now(log, now, Some(deep), width);
+        }
         self.gap();
+    }
+
+    /// Draw the live thought or the running call. `deep` is how far to indent it as a step of
+    /// the work above, and `None` gives it its own line. An open thought shows all its words.
+    fn now(&mut self, log: &Transcript, now: &Now, deep: Option<usize>, width: usize) {
+        let (at, colour) = (self.lines.len(), theme::work(now.kind));
+        let lead = self.margin + deep.unwrap_or(0);
+        let pad = deep.map(|deep| (" ".repeat(deep), Style::new()));
+        if let Row::Thinking { text, .. } = &log.rows[now.row] {
+            // The newest words come last, so cut from the front.
+            let (said, tone) = if now.open.is_some() { (now.said.clone(), theme::soft()) } else { (last_words(&now.said, width.saturating_sub(lead).max(8)), theme::faint()) };
+            self.one(now.row, Some(Press::Live(now.row, now.above)), pad.into_iter().chain([(said, fg(tone))]).collect(), width);
+            if deep.is_some() {
+                self.mark_in(now.open.is_some(), colour);
+            } else {
+                self.mark(now.open.is_some(), colour);
+            }
+            if now.open.is_some() {
+                self.thought(now.row, text, self.margin + 2, width);
+            }
+        } else {
+            let runs = pad.into_iter().chain(verb(&now.said, colour, fg(theme::soft()))).collect();
+            self.one(now.row, Some(Press::Call(now.row)), runs, width);
+        }
+        self.lines[at].lead = lead;
+        self.lines[at].glow = Some(colour);
+    }
+
+    /// The words of a thought, behind a bar that shows where the thought stops and the work
+    /// goes on.
+    fn thought(&mut self, row: usize, text: &str, lead: usize, width: usize) {
+        let bar = [("│ ".to_string(), fg(theme::mix(theme::page(), theme::work(Kind::Think), 0.45)))];
+        for line in text.trim().split('\n') {
+            self.flow(row, lead, None, &bar, &[(line.to_string(), fg(theme::gray()))], width);
+        }
+    }
+
+    /// The mark from `mark`, for a step, which is indented by two columns.
+    fn mark_in(&mut self, open: bool, colour: Color) {
+        if let Some(line) = self.lines.last_mut() {
+            line.line.spans[1] = Span::styled(if open { "▾ " } else { "▸ " }, fg(colour));
+            line.line.spans[0] = Span::raw(" ".repeat(self.margin));
+            line.lead = self.margin + 2;
+        }
     }
 
     /// The mark in the margin of the line just laid out, which says that it opens.
@@ -937,6 +1004,22 @@ impl Chat {
     }
 }
 
+/// Find the live thought or the running call. A closed thought says its newest words. An open
+/// one says its name, because the words are under it.
+fn now(log: &Transcript, look: &Look, blocks: &[Block]) -> Option<Now> {
+    let work = |b: &&Block| matches!(b, Block::Steps(_) | Block::Call(_) | Block::Edits(_));
+    let above = blocks.iter().rev().take_while(work).find_map(|b| if let Block::Steps(steps) = b { Some(steps[0].row) } else { None });
+    if let Some(row) = log.open_row()
+        && let Row::Thinking { text, name, .. } = &log.rows[row]
+    {
+        let open = look.open.is_some_and(|open| open.contains(&thought_key(row))).then_some(text.len());
+        let said = if open.is_some() { name.as_deref().unwrap_or("Thinking") } else { look.thought };
+        return (open.is_some() || !look.thought.is_empty()).then(|| Now { row, kind: Kind::Think, said: said.into(), open, above });
+    }
+    let (step, said) = steps::running(log).filter(|_| look.calling)?;
+    Some(Now { row: step.row, kind: step.kind, said, open: None, above })
+}
+
 /// The blocks of a turn with all that each of them is drawn from.
 fn made(log: &Transcript, look: &Look, blocks: Vec<Block>, live: bool) -> Vec<Made> {
     let told: Vec<bool> = blocks.iter().map(|b| for_the_model(log, b).is_some()).collect();
@@ -960,7 +1043,7 @@ fn made(log: &Transcript, look: &Look, blocks: Vec<Block>, live: bool) -> Vec<Ma
         let glow = live && look.thought.is_empty() && n + 1 == count && matches!(block, Block::Steps(_));
         // Only what the runtime says reads differently while the turn runs.
         let live = live && matches!(block, Block::Other(_));
-        Made { block, text, open: look.is_open(leads), thoughts, live, glow, joins }
+        Made { block, text, open: look.is_open(leads), thoughts, live, glow, joins, now: None }
     }).collect()
 }
 
@@ -1076,7 +1159,7 @@ fn verb(said: &str, colour: Color, rest: Style) -> Vec<Run> {
 
 /// What stands for a thought among the rows that are open. Its row is taken by the line
 /// of the work it begins.
-fn thought_key(row: usize) -> usize {
+pub fn thought_key(row: usize) -> usize {
     usize::MAX - row
 }
 
@@ -1288,8 +1371,9 @@ fn fg(colour: Color) -> Style {
 
 /// What the live thought shows: the end of its last line with words on it, cut at a word.
 pub fn last_words(text: &str, room: usize) -> String {
-    let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    let line = line.trim_start_matches(['#', '*', '-', '>', ' ']).replace("**", "").replace('`', "");
+    // Skip a line with no words, such as a code fence.
+    let words = |line: &str| line.trim().trim_start_matches(['#', '*', '-', '>', ' ']).replace("**", "").replace('`', "");
+    let line = text.lines().rev().map(words).find(|l| !l.is_empty()).unwrap_or_default();
     if columns(&line) <= room {
         return line;
     }
@@ -1537,7 +1621,7 @@ mod tests {
                 if dice(60) == 0 {
                     (all, open) = (!all, HashSet::new());
                 }
-                let look = Look { open: Some(&open), all, thought: if dice(3) == 0 { "still thinking" } else { "" }, ..Look::default() };
+                let look = Look { open: Some(&open), all, thought: if dice(3) == 0 { "still thinking" } else { "" }, calling: dice(3) > 0, ..Look::default() };
                 chat.update(&log, &look, 83);
                 same(&chat, &log, &look, 83, &format!("event {n}"));
             }
@@ -1552,6 +1636,54 @@ mod tests {
                 same(&chat, &log, &look, 83, &format!("press {n} on {press:?}"));
             }
         }
+    }
+
+    #[test]
+    fn a_live_turn_laid_out_step_by_step_is_the_turn_laid_out_at_once() {
+        // Another test may do this meanwhile, and the colours are then others.
+        theme::install(false);
+        let mut shown = [0; 4];
+        for seed in 0..60 {
+            let (mut log, mut chat, mut open, mut dice) = (Transcript::default(), Chat::default(), HashSet::new(), dice(seed));
+            log.say("go", Vec::new());
+            let (mut all, mut owed) = (false, 0);
+            for n in 0..60 {
+                let (state, mut data) = match dice(8) {
+                    _ if owed > 0 && dice(2) == 0 => {
+                        owed -= 1;
+                        ("tool_output", serde_json::json!({ "token": "file", "result": { "result": { "content": "x" } } }))
+                    }
+                    0..=3 => ("thinking", serde_json::json!({ "token": "some words of a thought\nand more " })),
+                    4 => ("content", serde_json::json!({ "token": "An answer. " })),
+                    _ if owed > 0 => continue,
+                    k => {
+                        owed = 1 + dice(3);
+                        let action = if k == 5 { "edit" } else { "read" };
+                        ("tool_calls", serde_json::json!({ "token": vec![serde_json::json!({ "name": "file", "args": { "action": action, "path": "src/a.rs" } }); owed] }))
+                    }
+                };
+                (data["state"], data["status"]) = (state.into(), "running".into());
+                log.apply(&wire::parse(&serde_json::json!({ "type": "token", "id": "a", "data": data }).to_string()).unwrap());
+                if dice(3) == 0 && let Some(Press::Toggle(key) | Press::Live(key, _)) = chat.lines.get(dice(chat.lines.len().max(1))).and_then(|l| l.press) {
+                    let key = if dice(2) == 0 { key } else { thought_key(key.min(thought_key(key))) };
+                    if !open.remove(&key) {
+                        open.insert(key);
+                    }
+                }
+                if dice(30) == 0 {
+                    (all, open) = (!all, HashSet::new());
+                }
+                let thinking = log.open_row().is_some_and(|row| matches!(log.rows[row], Row::Thinking { .. }));
+                let look = Look { open: Some(&open), all, thought: if thinking { "and more" } else { "" }, calling: true, ..Look::default() };
+                chat.update(&log, &look, 60);
+                same(&chat, &log, &look, 60, &format!("seed {seed}, event {n}"));
+                let laid = chat.turns.last().unwrap();
+                for (k, now) in [laid.last.0.as_ref(), laid.blocks.last().and_then(|(made, _)| made.now.as_ref())].into_iter().enumerate() {
+                    now.into_iter().for_each(|now| shown[2 * k + usize::from(now.kind == Kind::Think)] += 1);
+                }
+            }
+        }
+        assert!(shown.iter().all(|&n| n > 20), "{shown:?}");
     }
 
     #[test]
@@ -1574,5 +1706,6 @@ mod tests {
         assert_eq!(last_words("alpha beta gamma delta", 14), "...gamma delta");
         assert_eq!(last_words("alpha beta gamma delta", 13), "...delta");
         assert_eq!(last_words("", 9), "");
+        assert_eq!(last_words("let a = 1;\n```\n---\n", 20), "let a = 1;");
     }
 }

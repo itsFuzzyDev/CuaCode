@@ -698,7 +698,7 @@ fn chat_rows(buf: &mut Buffer, area: Rect, fit: &Fit, app: &mut App) {
     // Held as it was while text is being selected: it must not move under the pointer.
     if !app.selecting() {
         let hold_end = app.after.as_ref().is_some_and(|a| a.pill == Pill::Done);
-        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, chips: Some(&app.chips), skills: app.skills.as_deref().unwrap_or_default(), hold_end, tight: fit.narrow, now: crate::when::now(), style: app.recent.style(), pictures: Some(&app.pictures) };
+        let look = Look { open: Some(&app.open), all: app.all, thought: &app.thought, calling: app.pill() == Some(Pill::Working), chips: Some(&app.chips), skills: app.skills.as_deref().unwrap_or_default(), hold_end, tight: fit.narrow, now: crate::when::now(), style: app.recent.style(), pictures: Some(&app.pictures) };
         app.chat.update(&app.log, &look, area.width as usize);
         app.top = app.find();
         // Everything in view is the end of it, wherever it was scrolled to.
@@ -1826,7 +1826,7 @@ mod tests {
         app.pump();
         let rows = seen(&mut app, 100, 30);
         assert!(rows.iter().any(|r| r.contains("⠋ Thinking · 1s · 3 tools")), "{rows:#?}");
-        assert!(rows.iter().any(|r| r.contains("  Okay, let me now run the next tools")));
+        assert!(rows.iter().any(|r| r.contains("▸ Okay, let me now run the next tools")));
         assert!(rows.iter().any(|r| r.contains("esc to stop")));
         call(&mut app, json!({ "action": "read", "path": "src/main.rs" }), None);
         app.pump();
@@ -3754,6 +3754,67 @@ while read -r line; do echo "$line" >> told; case "$line" in *'"mic":"b"'*) echo
         assert!(seen(&mut app, 100, 40)[y].contains("Called something else"));
     }
 
+    #[test]
+    fn open_work_lists_the_live_thought_and_the_running_call() {
+        let mut app = App::new(None);
+        app.log.say("go", Vec::new());
+        let at = |app: &mut App, what: &str| {
+            app.pump();
+            let rows = seen(app, 100, 30);
+            rows.iter().position(|r| r.contains(what)).unwrap_or_else(|| panic!("{what} {rows:#?}"))
+        };
+        let gone = |app: &mut App, what: &str| {
+            app.pump();
+            assert!(!seen(app, 100, 30).iter().any(|r| r.contains(what)), "{what}");
+        };
+        // The first thought of a turn has no line of work above it.
+        token(&mut app, "thinking", json!("First the readme.\nThen the rest"));
+        let y = at(&mut app, "▸ Then the rest");
+        gone(&mut app, "First the readme.");
+        click(&mut app, 10, y as u16);
+        assert!(at(&mut app, "▾ Thinking") < at(&mut app, "│ First the readme."));
+        token(&mut app, "thinking", json!(" of it, streamed."));
+        at(&mut app, "│ Then the rest of it, streamed.");
+        // An open thought stays when there is no preview of it.
+        app.thought.clear();
+        assert!(seen(&mut app, 100, 30).iter().any(|r| r.contains("│ Then the rest of it, streamed.")));
+
+        // It stays open after it ends, with the running call under it.
+        call(&mut app, json!({ "action": "read", "path": "README.md" }), None);
+        assert!(at(&mut app, "│ Then the rest of it, streamed.") < at(&mut app, "      Reading README.md"));
+        feed(&mut app, "token", json!({ "state": "tool_output", "status": "tooling", "token": "file", "result": { "result": { "content": "x" } } }));
+        gone(&mut app, "Reading README.md");
+        at(&mut app, "Read README.md");
+        token(&mut app, "thinking", json!("Second thought."));
+        assert!(at(&mut app, "Read README.md") < at(&mut app, "  ▸ Second thought."));
+
+        // Closed work does not name the running command. Open work does, in full.
+        let y = at(&mut app, "▾ ") as u16;
+        click(&mut app, 10, y);
+        call(&mut app, json!({ "command": "npm test" }), None);
+        let chat = |app: &mut App| { app.pump(); seen(app, 100, 30); app.chat.lines.iter().map(|l| l.line.to_string()).collect::<String>() };
+        assert!(!chat(&mut app).contains("Running npm test"));
+        click(&mut app, 10, y);
+        assert!(chat(&mut app).contains("Running npm test"));
+        // A call that waits for an OK is not running.
+        feed(&mut app, "permission", json!({ "kind": "permission", "name": "shell", "args": { "command": "npm test" } }));
+        assert!(!chat(&mut app).contains("Running npm test"));
+    }
+
+    #[test]
+    fn the_view_follows_an_open_thought_as_it_streams() {
+        let mut app = App::new(None);
+        app.log.say("go", Vec::new());
+        token(&mut app, "thinking", json!((0..60).map(|n| format!("line {n}\n")).collect::<String>()));
+        app.pump();
+        let y = seen(&mut app, 100, 24).iter().position(|r| r.contains("▸ line 59")).unwrap();
+        click(&mut app, 10, y as u16);
+        assert!(seen(&mut app, 100, 24).iter().any(|r| r.contains("│ line 59")));
+        token(&mut app, "thinking", json!("line 60\nline 61"));
+        app.pump();
+        assert!(seen(&mut app, 100, 24).iter().any(|r| r.contains("│ line 61")));
+    }
+
     /// Everything a model can write, once.
     const ALL: &str = r####"# Heading one
 
@@ -4577,6 +4638,14 @@ a \| b | long<br>one | 1
             app.log.say("go", Vec::new());
             token(&mut app, "content", json!(SAID.repeat(kb * 1024 / SAID.len())));
             time(format!("an answer of {kb} KB, writing"), &mut app, &|app| token(app, "content", json!(" word")));
+        }
+        for kb in [20, 100] {
+            let mut app = App::new(None);
+            app.log.say("go", Vec::new());
+            token(&mut app, "thinking", json!(SAID.repeat(kb * 1024 / SAID.len())));
+            app.pump();
+            app.open.insert(crate::chat::thought_key(app.log.open_row().unwrap()));
+            time(format!("an open thought of {kb} KB, writing"), &mut app, &|app| token(app, "thinking", json!(" word")));
         }
         let mut app = App::new(None);
         app.log.say("go", Vec::new());

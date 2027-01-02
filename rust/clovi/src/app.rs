@@ -30,7 +30,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::{Value, json};
 
-use crate::chat::{Chat, Press, last_words};
+use crate::chat::{Chat, Press, last_words, thought_key};
 use crate::composer::{Unit, Chip, Draft, Fill, file_chip};
 use crate::copy::{self, Select};
 use crate::draw;
@@ -3020,6 +3020,22 @@ impl App {
                 }
                 if !self.open.remove(&row) {
                     self.open.insert(row);
+                }
+            }
+            // Unlike `Toggle`, this keeps following the end, where the new words come in.
+            Hit::Line(Press::Live(row, above)) => {
+                let key = thought_key(row);
+                if !self.open.remove(&key) {
+                    self.open.insert(key);
+                    // When the thought ends it moves into one of these lines. Open them too, or
+                    // it would disappear while somebody reads it.
+                    for line in above.into_iter().chain([row]) {
+                        if self.all {
+                            self.open.remove(&line);
+                        } else {
+                            self.open.insert(line);
+                        }
+                    }
                 }
             }
             Hit::Line(Press::Call(row)) => self.open_call(row),

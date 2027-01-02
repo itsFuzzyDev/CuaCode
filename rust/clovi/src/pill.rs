@@ -1,5 +1,5 @@
-//! The pill: what is happening now, above the message. The chat is the past, so nothing
-//! that is still going on is said anywhere else.
+//! The pill: what is happening now, above the message. The chat is the past. Its
+//! last line can also show the live thought or the running call, see `chat::now`.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};

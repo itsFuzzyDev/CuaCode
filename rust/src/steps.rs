@@ -549,6 +549,24 @@ pub fn kind_now(log: &Transcript) -> Option<Kind> {
     Some(read_call(name, call).0)
 }
 
+/// The running call as a step, and the words for it in an opened line. A command is written
+/// out in full, the way `detail` writes it once it has run.
+pub fn running(log: &Transcript) -> Option<(Step, String)> {
+    let (row, n, of) = log.calling()?;
+    let Row::Tool { name, call, .. } = &log.rows[row] else { return None };
+    let (kind, target) = read_call(name, call);
+    let object = match kind {
+        Kind::Run => target.clone(),
+        Kind::Glob => format!("\"{target}\""),
+        Kind::Read | Kind::List => tidy(&target),
+        _ => object(kind, &target, false),
+    };
+    let verb = if kind == Kind::Glob { "Searching for" } else { words(kind, &target).0 };
+    let said = phrase(verb, &object);
+    let said = if of > 1 { format!("{said} ({n} of {of})") } else { said };
+    Some((Step { row, kind, target, secs: None }, said))
+}
+
 /// What is running, for the pill: `Reading hello.sh (2 of 3)`. A command goes by what the
 /// step is called, once that is known.
 pub fn now(log: &Transcript) -> Option<String> {

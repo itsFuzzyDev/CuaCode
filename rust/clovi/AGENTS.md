@@ -14,15 +14,21 @@ The mockups are written out in `docs/clovi-plan.md`.
    work starts or ends. What is being done is on the left. The figures are on the right,
    the time last, so that none of them moves another. That is on trial. `CLOVI_PILL=box` gives it a box of its own again,
    where the window has room for one.
-   There are two exceptions. The window the agent works in is one. It is over the message while the agent
+   There are three exceptions.
+   The first is the end of the chat (`chat::now`). An open line of work lists the live thought or
+   the running call as its last step. With no line of work right above, either one gets its own line.
+   Under a closed line of work only the newest words of a thought show, and a running call is just
+   the light on that line.
+   The second is the window the agent works in. It is over the message while the agent
    is in it. The pill says which app that is when there is no call or named thought to say, for
-   a terminal that draws no pictures. The words somebody is saying are the other one: they
+   a terminal that draws no pictures. The third is the words somebody is saying. They
    are in the message's box, in gray, after what is typed there.
 2. **Work is one line, called what it was for.** `Reading the news articles   10
    commands, thought for 7s`. The name is from the worker's small model and comes a moment
    late; without one the line says what was done. A long thought has one while it goes on,
    and the pill says it. A click opens it, and a thought in it
-   opens by itself. `cuacode::steps` groups the rows and owns every word for a call, so a
+   opens by itself. A thought can be opened while the model writes it, and the view then follows
+   the newest words. `cuacode::steps` groups the rows and owns every word for a call, so a
    word is changed there and never here.
 3. **Grays carry the words, colour says what kind.** Each kind of work has one colour,
    `theme::work`, for its mark, its verb and its light. White is for what matters most.
